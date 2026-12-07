@@ -749,6 +749,25 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.agentTokens.byHash(`hash-${k1}`), undefined);
   });
 
+  test(`${name}: agent control messages are taken once, oldest first, per runtime session`, async () => {
+    const s1 = id('rs');
+    const s2 = id('rs');
+    const ctl = (session: string, cid: string, at: number, kind: 'permission' | 'cancel' = 'permission') => ({
+      session_id: session,
+      id: cid,
+      kind,
+      body_json: JSON.stringify({ cid }),
+      created_at: at,
+    });
+    await r.agentControl.put(ctl(s1, 'b', T0 + 2));
+    await r.agentControl.put(ctl(s1, 'a', T0 + 1, 'cancel'));
+    await r.agentControl.put(ctl(s1, 'c', T0 + 3));
+    await r.agentControl.put(ctl(s2, 'x', T0));
+    assert.deepEqual(await r.agentControl.take(s1), [ctl(s1, 'a', T0 + 1, 'cancel'), ctl(s1, 'b', T0 + 2), ctl(s1, 'c', T0 + 3)]);
+    assert.deepEqual(await r.agentControl.take(s1), []);
+    assert.deepEqual(await r.agentControl.take(s2), [ctl(s2, 'x', T0)]);
+  });
+
   test(`${name}: deleting a project takes everything in it; deleting a user takes their projects`, async () => {
     const u = await seedUser(r);
     const p = await seedProject(r, u);

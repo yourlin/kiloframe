@@ -351,6 +351,62 @@ test('AgentCore Runtime (L1 CfnRuntime) in VPC mode; omitted without an image', 
   synth({ agentImageUri: '' }).t.resourceCountIs('AWS::BedrockAgentCore::Runtime', 0);
 });
 
+test('AgentCore wiring: runtime environment, execution role scoped to models, workspaces and the relay; API may invoke only it', () => {
+  const runtimeId = refOf('AgentRuntime', 'AWS::BedrockAgentCore::Runtime');
+  const runtimeArn = { 'Fn::GetAtt': [runtimeId, 'AgentRuntimeArn'] };
+  const bucket = refOf('DataMainBucket', 'AWS::S3::Bucket');
+  const alb = refOf('ComputeAlb', 'AWS::ElasticLoadBalancingV2::LoadBalancer');
+  const apiUrl = { 'Fn::Join': ['', ['http://', { 'Fn::GetAtt': [alb, 'DNSName'] }]] };
+  const [runtime] = Object.values(resources('AWS::BedrockAgentCore::Runtime')) as any[];
+  const env = runtime.Properties.EnvironmentVariables;
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, '1');
+  assert.equal(env.KILOFRAME_MODE, 'cloud');
+  assert.deepEqual(env.KILOFRAME_AGENT_API_URL, apiUrl);
+  assert.deepEqual(env.KILOFRAME_WORKSPACE_BUCKET, { Ref: bucket });
+  assert.equal(env.KILOFRAME_WORKSPACE_PREFIX, 'media');
+  assert.ok(env.KILOFRAME_TABLE, 'relay channel table');
+
+  // Execution role: every statement of its policies
+  const roleId = runtime.Properties.RoleArn['Fn::GetAtt'][0];
+  const rolePolicies = Object.values(resources('AWS::IAM::Policy')) as any[];
+  const of = (role: string) =>
+    rolePolicies.filter((p) => p.Properties.Roles.some((r: any) => r.Ref === role)).flatMap((p) => statements(p.Properties.PolicyDocument));
+  const exec = of(roleId);
+  const find = (sts: any[], action: string) => sts.filter((s) => [s.Action].flat().includes(action));
+  const models = find(exec, 'bedrock:InvokeModel');
+  assert.equal(models.length, 1);
+  assert.ok(models[0].Resource.some((r: any) => JSON.stringify(r).includes('foundation-model/*')));
+  const s3Objects = find(exec, 's3:GetObject');
+  assert.equal(s3Objects.length, 1);
+  assert.deepEqual([s3Objects[0].Action].flat().sort(), ['s3:GetObject', 's3:PutObject']);
+  assert.deepEqual(s3Objects[0].Resource, { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucket, 'Arn'] }, '/media/p/*/workspace/*']] });
+  const list = find(exec, 's3:ListBucket');
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0].Condition, { StringLike: { 's3:prefix': ['media/p/*/workspace/*'] } });
+  assert.equal(find(exec, 's3:DeleteObject*').length + find(exec, 's3:*').length, 0, 'no other bucket access');
+  const ddb = exec.filter((s) => JSON.stringify(s.Action).includes('dynamodb:'));
+  assert.equal(ddb.length, 1);
+  assert.deepEqual([ddb[0].Action].flat().sort(), ['dynamodb:DeleteItem', 'dynamodb:Query']);
+  assert.deepEqual(ddb[0].Condition, { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['AGENTCTL#*'] } });
+
+  // API Lambda: the runtime ARN, the bridge URL, and InvokeAgentRuntime on this runtime only
+  const [apiId] = Object.keys(resources('AWS::Lambda::Function')).filter((k) => k.startsWith('ComputeApi'));
+  const api = resources('AWS::Lambda::Function')[apiId] as any;
+  assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
+  assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENT_API_URL, apiUrl);
+  const invoke = find(of(api.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime');
+  assert.equal(invoke.length, 1);
+  assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+
+  // Without an agent image: no runtime and nothing to invoke
+  const { t: bare } = synth({ agentImageUri: '' });
+  const bareApi = Object.values(bare.findResources('AWS::Lambda::Function')).find(
+    (f: any) => f.Properties.Environment?.Variables?.KILOFRAME_STATE_MACHINE,
+  ) as any;
+  assert.equal(bareApi.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, undefined);
+  assert.ok(!JSON.stringify(bare.findResources('AWS::IAM::Policy')).includes('bedrock-agentcore:InvokeAgentRuntime'));
+});
+
 test('Cognito user pool, client and the outputs', () => {
   t.resourceCountIs('AWS::Cognito::UserPool', 1);
   t.hasResourceProperties('AWS::Cognito::UserPoolClient', { AllowedOAuthFlows: ['code'], GenerateSecret: true });

@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { getSettings } from '../settings.ts';
+import { isCloud } from '../mode.ts';
+import { availableAgents } from './agents.ts';
 import { resolveCommand } from './manager.ts';
 import { ll, type Lang } from '../lang.ts';
 
@@ -32,6 +34,8 @@ function run(cmd: string, args: string[], timeoutMs = 5000): Promise<{ code: num
 /** `lang` picks the language of the login hints (English by default). */
 export async function detectAgents(lang?: Lang) {
   const out: Record<string, { installed: boolean; viaNpx?: boolean; loggedIn?: boolean | null; loginCmd?: string; version?: string }> = {};
+  // In the cloud the agent CLI is in the AgentCore container (agentcore/Dockerfile), not where this server runs
+  if (isCloud()) return Object.fromEntries(availableAgents().map((a) => [a.id, { installed: true }])) as typeof out;
   await Promise.all(
     getSettings().agents.map(async (a) => {
       const cli = CLI[a.id];

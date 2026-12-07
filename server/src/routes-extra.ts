@@ -33,7 +33,7 @@ const profileOk = (m: string, p: unknown) => ENDPOINT_PROFILES.find((x) => x.id 
 const keepWarmOf = (v: unknown): 'none' | 'workhours' | 'always' => (v === 'workhours' || v === 'always' ? v : 'none');
 const getSettingsEndpoint = (m: 'image' | 'video' | 'music') => getSettings().modules[m].endpointName;
 import { ASSETS_DIR } from './config.ts';
-import { agentComplete } from './acp/manager.ts';
+import { agentComplete } from './acp/oneshot.ts';
 import { lyricsPrompt, stylePrompt, imagePrompt, videoDirectorPrompt, stripFences } from './acp/prompts.ts';
 
 const KIND_BY_MIME = (mime: string) =>

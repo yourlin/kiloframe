@@ -15,7 +15,8 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-agentcore-runner-'))
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { AgentCoreRunner, runtimeSessionIdOf } = await import('../src/acp/agentcore.ts');
-const { createAgentRunner } = await import('../src/acp/runner.ts');
+const { createAgentRunner, agentCoreControl } = await import('../src/acp/runner.ts');
+const { agentComplete, testAgent, setOneShotRunnerFactory } = await import('../src/acp/oneshot.ts');
 const { AgentProcess, runTurn, pickOption } = await import('../src/acp/manager.ts');
 const { scopeFromToolToken } = await import('../src/acp/tokens.ts');
 const { DEFAULT_AGENTS } = await import('../src/settings.ts');
@@ -230,4 +231,123 @@ test('runner choice: AgentCore only with KILOFRAME_MODE=cloud and a runtime ARN'
   });
   assert.ok(cloud instanceof AgentCoreRunner);
   assert.equal((cloud as InstanceType<typeof AgentCoreRunner>).runtimeSessionId, runtimeSessionIdOf('c'));
+});
+
+test('control channel: relay by default in the cloud, invoke on request, anything else refused', () => {
+  const cloud = { KILOFRAME_MODE: 'cloud', KILOFRAME_AGENTCORE_RUNTIME_ARN: ARN };
+  assert.equal(agentCoreControl(cloud), 'relay');
+  assert.equal(agentCoreControl({ ...cloud, KILOFRAME_AGENTCORE_CONTROL: 'invoke' }), 'invoke');
+  assert.throws(() => agentCoreControl({ ...cloud, KILOFRAME_AGENTCORE_CONTROL: 'both' }), /relay or invoke/);
+  const o = { agent, cwd: TEST_DATA, chatId: 'c', projectId: 'p9', decide: async () => ({ outcome: { outcome: 'cancelled' as const } }) };
+  const r = createAgentRunner(o, cloud) as any;
+  assert.equal(r.opts.control, 'relay');
+  assert.equal(r.opts.projectId, 'p9');
+});
+
+test('relay: the prompt carries a turn id; permission answers and cancels go to the table, not to another invocation', async () => {
+  const relayed: any[] = [];
+  let release!: () => void;
+  const cancelled = new Promise<void>((r) => (release = r));
+  const request = {
+    sessionId: 's1',
+    toolCall: { toolCallId: 't2', title: 'mcp__kiloframe__create_image' },
+    options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+  };
+  const client = fakeClient((b) => {
+    if (b.type === 'start') return enc([{ type: 'started', sessionId: 's1' }]);
+    if (b.type === 'close') return enc([{ type: 'ok', synced: true }]);
+    return (async function* () {
+      yield* enc([{ type: 'permission', requestId: 'perm-9', request }]);
+      await cancelled;
+      yield* enc([{ type: 'stop', stopReason: 'cancelled' }]);
+    })();
+  });
+  const r = new AgentCoreRunner(agent, {
+    runtimeArn: ARN,
+    chatId: 'chat-relay',
+    projectId: 'proj-7',
+    control: 'relay',
+    client: client as any,
+    relay: { put: async (row) => void relayed.push(row) },
+    decide: async (req) => pickOption(req, ['allow_once']),
+  });
+  const { session } = await r.newSession();
+  assert.deepEqual(client.calls[0].body.workspace, { projectId: 'proj-7' });
+  const turn = runTurn(session, 'go', {}, 5000);
+  for (let i = 0; i < 100 && !relayed.length; i++) await new Promise((res) => setTimeout(res, 5));
+  const prompt = client.calls.find((c) => c.body.type === 'prompt')!;
+  const turnId = prompt.body.relay.turnId;
+  assert.ok(turnId);
+  assert.equal(relayed[0].kind, 'permission');
+  assert.equal(relayed[0].id, 'perm-9');
+  assert.equal(relayed[0].session_id, runtimeSessionIdOf('chat-relay'));
+  assert.deepEqual(JSON.parse(relayed[0].body_json), {
+    requestId: 'perm-9',
+    response: { outcome: { outcome: 'selected', optionId: 'yes' } },
+  });
+  await r.cancel(session.sessionId);
+  assert.equal(relayed[1].kind, 'cancel');
+  assert.deepEqual(JSON.parse(relayed[1].body_json), { turnId });
+  release();
+  assert.equal(await turn, 'cancelled');
+  assert.deepEqual(
+    client.calls.map((c) => c.body.type),
+    ['start', 'prompt'],
+    'nothing else was sent to the runtime session while the stream was open',
+  );
+  // No open turn: a cancel has nothing to stop
+  await r.cancel(session.sessionId);
+  assert.equal(relayed.length, 2);
+});
+
+test('agentComplete and testAgent go through the AgentRunner: a fresh runtime session each, no tools, permissions rejected', async () => {
+  const seen: any[] = [];
+  setOneShotRunnerFactory((o) => {
+    seen.push(o);
+    const client = fakeClient((b) => {
+      if (b.type === 'start')
+        return enc([{ type: 'started', sessionId: 's1', init: { protocolVersion: 1, agentInfo: { name: 'claude-agent' } } }]);
+      if (b.type === 'prompt') return enc([update(` lyrics for ${b.prompt} `), { type: 'stop', stopReason: 'end_turn' }]);
+      return enc([{ type: 'ok' }]);
+    });
+    const r = new AgentCoreRunner(o.agent, { runtimeArn: ARN, chatId: o.chatId, decide: o.decide, client: client as any });
+    (r as any).fake = client;
+    return r;
+  });
+  try {
+    const partial: string[] = [];
+    assert.equal(await agentComplete('a song', { projectId: 'p1', onText: (t) => partial.push(t) }), 'lyrics for a song');
+    assert.equal(partial.length, 1);
+    const t = await testAgent(agent);
+    assert.equal(t.ok, true);
+    assert.equal((t as any).agentInfo.name, 'claude-agent');
+    assert.equal(seen.length, 2);
+    assert.notEqual(seen[0].chatId, seen[1].chatId);
+    assert.equal(seen[0].projectId, undefined, 'a workflow node gets no stored workspace');
+    const rejected = await seen[0].decide({
+      options: [
+        { optionId: 'ok', kind: 'allow_once' },
+        { optionId: 'no', kind: 'reject_once' },
+      ],
+    });
+    assert.deepEqual(rejected, { outcome: { outcome: 'selected', optionId: 'no' } });
+  } finally {
+    setOneShotRunnerFactory();
+  }
+});
+
+test('agentComplete on this machine: the agent process (fake ACP agent) answers the prompt', async () => {
+  const fake = { ...agent, command: process.execPath, args: [path.join(import.meta.dirname, 'fixtures', 'fake-acp-agent.mjs')] };
+  setOneShotRunnerFactory((o) => {
+    const r = createAgentRunner({ ...o, agent: fake }, {});
+    assert.ok(r instanceof AgentProcess);
+    return r;
+  });
+  try {
+    assert.equal(await agentComplete('hello', { projectId: 'p1' }), 'echo: hello');
+    const t = await testAgent(fake);
+    assert.equal((t as any).agentInfo.name, 'fake-agent');
+  } finally {
+    setOneShotRunnerFactory();
+  }
 });

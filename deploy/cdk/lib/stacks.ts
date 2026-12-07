@@ -41,7 +41,12 @@ export class KiloframeStack extends Stack {
     this.compute = new Compute(this, 'Compute', cfg, this.network, this.data);
     this.edge = new Edge(this, 'Edge', cfg, this.data, this.compute, webAclArn);
     if (cfg.agentImageUri)
-      this.agent = new AgentRuntime(this, 'Agent', { imageUri: cfg.agentImageUri, network: this.network, data: this.data });
+      this.agent = new AgentRuntime(this, 'Agent', {
+        imageUri: cfg.agentImageUri,
+        network: this.network,
+        data: this.data,
+        compute: this.compute,
+      });
 
     const out = (name: string, value: string) => new CfnOutput(this, name, { value });
     out('DistributionDomainName', this.edge.distribution.distributionDomainName);
