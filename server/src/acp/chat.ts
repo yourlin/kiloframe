@@ -603,7 +603,10 @@ function estimateTool(tool: CostlyTool, a: Record<string, any>, projectId: strin
       tool === 'run_workflow' && !a.fresh
         ? new Set(Object.keys(reusable(projectId, w.id, graph, Array.isArray(a.regenerate) ? a.regenerate.map(String) : []).states))
         : new Set<string>();
-    return { ...estimateGraph({ ...graph, nodes: graph.nodes.filter((n) => !kept.has(n.id)) }, Math.max(1, Number(a.count) || 1)), reused: kept.size };
+    return {
+      ...estimateGraph({ ...graph, nodes: graph.nodes.filter((n) => !kept.has(n.id)) }, Math.max(1, Number(a.count) || 1)),
+      reused: kept.size,
+    };
   } catch {
     return null;
   }

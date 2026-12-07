@@ -8,6 +8,7 @@
 Nothing else is ever written to STDOUT, so the Studio can parse the last line reliably.
 boto3 is imported lazily (through SESSION_FACTORY) so the scripts stay importable in unit tests.
 """
+
 from __future__ import annotations
 
 import json
@@ -31,6 +32,7 @@ def emit_error(error: str, hint: str | None = None) -> None:
 
 def _default_session(profile=None, region=None):
     import boto3
+
     return boto3.Session(profile_name=profile or None, region_name=region or None)
 
 
@@ -69,7 +71,12 @@ def hint_for(exc) -> str | None:
     text = f"{code} {exc}"
     if "ExpiredToken" in text or "Token has expired" in text or "SSO" in text and "expired" in text.lower():
         return "Local AWS credentials have expired. SSO users: run aws sso login (or aws sso login --profile <name>) and retry."
-    if "NoCredentials" in text or "Unable to locate credentials" in text or "could not be found" in text and "profile" in text:
+    if (
+        "NoCredentials" in text
+        or "Unable to locate credentials" in text
+        or "could not be found" in text
+        and "profile" in text
+    ):
         return "No AWS credentials found. Configure ~/.aws/credentials, set AWS_PROFILE, or use an IAM role on EC2/ECS."
     if "AccessDenied" in text or "UnauthorizedOperation" in text or "not authorized" in text:
         return "The current credentials lack required permissions. One-click deploy creates S3/IAM/SNS/SQS/SageMaker resources (video also needs ECR/CodeBuild); use a profile with those permissions."
@@ -96,7 +103,10 @@ def run(main, argv=None) -> int:
         return 1
     except Exception as e:  # noqa: BLE001 - every failure must end with MUSE_ERROR
         log(f"ERROR {type(e).__name__}: {e}")
-        emit_error(f"{error_code(e)}: {e}" if error_code(e) != type(e).__name__ else str(e), getattr(e, "hint", None) or hint_for(e))
+        emit_error(
+            f"{error_code(e)}: {e}" if error_code(e) != type(e).__name__ else str(e),
+            getattr(e, "hint", None) or hint_for(e),
+        )
         return 1
     emit_result(result)
     return 0

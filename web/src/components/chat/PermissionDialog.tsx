@@ -82,7 +82,9 @@ export function PermissionDialog({
                 })}
                 {permission.estimate.coldStart ? ` · ${t('ui.chatx.coldStart')}` : ''}
               </span>
-              {!!permission.estimate.reused && <span className="perm-line">{t('ui.chatx.reusedSteps', { n: permission.estimate.reused })}</span>}
+              {!!permission.estimate.reused && (
+                <span className="perm-line">{t('ui.chatx.reusedSteps', { n: permission.estimate.reused })}</span>
+              )}
               {permission.budget && (
                 <span
                   className={`perm-line${permission.budget.budgetUsd && permission.budget.spentUsd >= permission.budget.budgetUsd ? ' perm-over' : ''}`}

@@ -85,7 +85,13 @@ export function RunSteps({ task }: { task: Task }) {
   }
   const groups: Group[] = [];
   if (tl?.agentMs && tl.agentMs > 1000)
-    groups.push({ key: 'plan', title: t('ui.runsteps.plan'), sub: t('ui.runsteps.planSub'), status: 'succeeded', time: fmtDuration(tl.agentMs) });
+    groups.push({
+      key: 'plan',
+      title: t('ui.runsteps.plan'),
+      sub: t('ui.runsteps.planSub'),
+      status: 'succeeded',
+      time: fmtDuration(tl.agentMs),
+    });
   for (const [key, ids] of byKey) {
     const sts = ids.map((id) => task.nodeStates[id] ?? { status: 'pending' as const });
     const status: Status = sts.some((s) => s.status === 'failed')

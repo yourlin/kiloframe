@@ -188,7 +188,11 @@ export default function VideoModule() {
               </Space>
             </div>
             <div hidden={editorMode !== 'storyboard'}>
-              <Form.Item name="prompt" label={t('ui.mod.structuredPrompt')} rules={[{ required: true, message: t('ui.mod.promptRequired') }]}>
+              <Form.Item
+                name="prompt"
+                label={t('ui.mod.structuredPrompt')}
+                rules={[{ required: true, message: t('ui.mod.promptRequired') }]}
+              >
                 <Input.TextArea
                   autoSize={{ minRows: 8, maxRows: 16 }}
                   className="mono manuscript-text"

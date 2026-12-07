@@ -4,6 +4,7 @@ Same model_fn / input_fn / predict_fn / output_fn structure as the original Musi
 served by the AWS PyTorch inference DLC. deploy_image.py copies image_runner.py and studio_runtime.py
 next to this file inside model.tar.gz.
 """
+
 import json
 import logging
 import os

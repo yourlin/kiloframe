@@ -18,6 +18,7 @@ ACE-Step copies its own model code (*.py) into the checkpoint directory when it 
 HF copies do differ), so the engine builds a writable overlay under /tmp: real directories, weight files symlinked,
 *.py copied. Upstream auto-download is disabled: a missing component is a clear error naming the stage_weights key.
 """
+
 from __future__ import annotations
 
 import logging
@@ -31,8 +32,14 @@ logger = logging.getLogger("music.engines")
 # Components ACE-Step's initialize_service() requires in every checkpoint dir (model_downloader.MAIN_MODEL_COMPONENTS),
 # whatever DiT / LM is selected; and the files that count as "weights present" (model_downloader._contains_model_weights).
 ACE_MAIN_COMPONENTS = ("acestep-v15-turbo", "vae", "Qwen3-Embedding-0.6B", "acestep-5Hz-lm-1.7B")
-ACE_WEIGHT_FILES = ("model.safetensors", "model.safetensors.index.json", "diffusion_pytorch_model.safetensors",
-                    "diffusion_pytorch_model.safetensors.index.json", "pytorch_model.bin", "pytorch_model.bin.index.json")
+ACE_WEIGHT_FILES = (
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "diffusion_pytorch_model.safetensors",
+    "diffusion_pytorch_model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+)
 ACE_XL_COMPONENTS = ("acestep-v15-xl-sft", "acestep-v15-xl-turbo", "acestep-v15-xl-base", "acestep-5Hz-lm-4B")
 COPY_SUFFIXES = (".py",)  # files ACE-Step may overwrite in place → real copies in the overlay
 
@@ -45,8 +52,10 @@ def find_weights_root(base: Path) -> Path:
     """Directory that holds vae/ etc. (the staged layout puts it at the root; also accept one nesting level)."""
     hits = sorted(base.rglob("vae/diffusion_pytorch_model.safetensors"), key=lambda p: len(str(p)))
     if not hits:
-        raise FileNotFoundError(f"ACE-Step weights missing under {base}: vae/diffusion_pytorch_model.safetensors "
-                                "(stage them with python infra/stage_weights.py --key ace-step-15)")
+        raise FileNotFoundError(
+            f"ACE-Step weights missing under {base}: vae/diffusion_pytorch_model.safetensors "
+            "(stage them with python infra/stage_weights.py --key ace-step-15)"
+        )
     return hits[0].parent.parent
 
 
@@ -54,8 +63,10 @@ def check_components(root: Path, components) -> None:
     missing = [c for c in components if not any((root / c / f).exists() for f in ACE_WEIGHT_FILES)]
     if missing:
         keys = sorted({stage_key_for(c) for c in missing})
-        raise FileNotFoundError(f"ACE-Step weights missing under {root}: {', '.join(missing)} "
-                                f"(stage them with python infra/stage_weights.py --key {' / '.join(keys)})")
+        raise FileNotFoundError(
+            f"ACE-Step weights missing under {root}: {', '.join(missing)} "
+            f"(stage them with python infra/stage_weights.py --key {' / '.join(keys)})"
+        )
 
 
 def build_overlay(src: Path, dst: Path) -> Path:
@@ -79,6 +90,7 @@ def build_overlay(src: Path, dst: Path) -> Path:
 def gpu_memory_gb() -> float | None:
     try:
         import torch  # noqa: PLC0415
+
         if torch.cuda.is_available():
             return torch.cuda.get_device_properties(0).total_memory / 1024**3
     except Exception:  # noqa: BLE001
@@ -120,8 +132,10 @@ class DecoderStepCounter:
         return self.steps * max(1, -(-self.calls // self.steps))
 
     def attach(self, decoder):
-        return [decoder.register_forward_pre_hook(lambda m, a: self.pre()),
-                decoder.register_forward_hook(lambda m, a, o: self.post())]
+        return [
+            decoder.register_forward_pre_hook(lambda m, a: self.pre()),
+            decoder.register_forward_hook(lambda m, a, o: self.post()),
+        ]
 
 
 class AceStepEngine:
@@ -145,14 +159,17 @@ class AceStepEngine:
         return "turbo" in self.dit_model
 
     def components(self):
-        return [*ACE_MAIN_COMPONENTS, *(c for c in (self.dit_model, self.lm_model) if c and c not in ACE_MAIN_COMPONENTS)]
+        return [
+            *ACE_MAIN_COMPONENTS,
+            *(c for c in (self.dit_model, self.lm_model) if c and c not in ACE_MAIN_COMPONENTS),
+        ]
 
     def prepare(self) -> Path:
         """Check the staged weights and build the writable checkpoint overlay → checkpoints dir."""
         root = find_weights_root(self.weights_dir)
         check_components(root, self.components())
         ckpt = build_overlay(root, self.work_root / "checkpoints")
-        os.environ["ACESTEP_PROJECT_ROOT"] = str(self.work_root)       # writable: .cache/acestep/progress_estimates.json
+        os.environ["ACESTEP_PROJECT_ROOT"] = str(self.work_root)  # writable: .cache/acestep/progress_estimates.json
         os.environ["ACESTEP_CHECKPOINTS_DIR"] = str(ckpt)
         os.environ.setdefault("ACESTEP_DISABLE_TQDM", "1")
         os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -164,29 +181,47 @@ class AceStepEngine:
         import acestep.model_downloader as md  # noqa: PLC0415
 
         def refuse(repo_id, local_dir, *a, **k):
-            raise RuntimeError(f"refusing to download {repo_id} into {local_dir}: weights must be staged to S3 "
-                               f"(infra/stage_weights.py) and mounted at /opt/ml/model")
+            raise RuntimeError(
+                f"refusing to download {repo_id} into {local_dir}: weights must be staged to S3 "
+                f"(infra/stage_weights.py) and mounted at /opt/ml/model"
+            )
+
         md._smart_download = refuse
 
     def load(self):
         ckpt = self.prepare()
         self.block_downloads()
         from acestep.handler import AceStepHandler  # noqa: PLC0415 - heavy, GPU stack
+
         vram = gpu_memory_gb()
         offload = offload_wanted(self.memory, vram, self.dit_model)
-        logger.info("loading %s (GPU %.0f GB, offload=%s, lm backend=%s)", self.title, vram or 0, offload, self.lm_backend)
+        logger.info(
+            "loading %s (GPU %.0f GB, offload=%s, lm backend=%s)", self.title, vram or 0, offload, self.lm_backend
+        )
         dit = AceStepHandler()
-        msg, ok = dit.initialize_service(project_root=str(self.work_root), config_path=self.dit_model, device="auto",
-                                         use_flash_attention=False, compile_model=False, offload_to_cpu=offload,
-                                         prefer_source="huggingface")
+        msg, ok = dit.initialize_service(
+            project_root=str(self.work_root),
+            config_path=self.dit_model,
+            device="auto",
+            use_flash_attention=False,
+            compile_model=False,
+            offload_to_cpu=offload,
+            prefer_source="huggingface",
+        )
         if not ok:
             raise RuntimeError(f"ACE-Step DiT init failed: {msg}")
         lm = None
         if self.lm_model:
             from acestep.llm_inference import LLMHandler  # noqa: PLC0415
+
             lm = LLMHandler()
-            msg, ok = lm.initialize(checkpoint_dir=str(ckpt), lm_model_path=self.lm_model, backend=self.lm_backend,
-                                    device="auto", offload_to_cpu=offload)
+            msg, ok = lm.initialize(
+                checkpoint_dir=str(ckpt),
+                lm_model_path=self.lm_model,
+                backend=self.lm_backend,
+                device="auto",
+                offload_to_cpu=offload,
+            )
             if not ok:
                 raise RuntimeError(f"ACE-Step LM init failed: {msg}")
         self.dit, self.lm = dit, lm
@@ -198,12 +233,21 @@ class AceStepEngine:
     def build_params(self, r):
         """GenerationParams kwargs from a normalised request (runner.validate)."""
         lyrics = r["lyrics"] or "[Instrumental]"
-        kw = {"task_type": "text2music", "caption": r["style"], "lyrics": lyrics, "instrumental": not r["lyrics"],
-              "vocal_language": r["language"] or "unknown", "duration": float(r["duration"] or -1),
-              "inference_steps": int(r["steps"] or self.default_steps()), "seed": int(r["seed"]),
-              # LM chain-of-thought (structure / metadata / audio codes) only when an LM is loaded
-              "thinking": self.lm is not None, "use_cot_metas": self.lm is not None,
-              "use_cot_caption": self.lm is not None, "use_cot_language": self.lm is not None}
+        kw = {
+            "task_type": "text2music",
+            "caption": r["style"],
+            "lyrics": lyrics,
+            "instrumental": not r["lyrics"],
+            "vocal_language": r["language"] or "unknown",
+            "duration": float(r["duration"] or -1),
+            "inference_steps": int(r["steps"] or self.default_steps()),
+            "seed": int(r["seed"]),
+            # LM chain-of-thought (structure / metadata / audio codes) only when an LM is loaded
+            "thinking": self.lm is not None,
+            "use_cot_metas": self.lm is not None,
+            "use_cot_caption": self.lm is not None,
+            "use_cot_language": self.lm is not None,
+        }
         if r.get("bpm"):
             kw["bpm"] = int(r["bpm"])
         if r.get("key"):
@@ -216,6 +260,7 @@ class AceStepEngine:
 
     def generate(self, r, workdir, on_progress):
         from acestep.inference import GenerationConfig, GenerationParams, generate_music  # noqa: PLC0415
+
         warnings = []
         if self.turbo and r.get("guidance_scale") is not None:
             warnings.append("guidance_scale ignored: turbo models run without CFG")
@@ -235,6 +280,7 @@ class AceStepEngine:
                 except BaseException as exc:  # cancellation from on_progress: remember it, upstream swallows errors
                     abort["exc"] = exc
                     raise
+
             return call
 
         @guarded
@@ -253,13 +299,23 @@ class AceStepEngine:
         if abort:
             raise abort["exc"]
         if not getattr(res, "success", False):
-            raise RuntimeError(f"ACE-Step generation failed: {getattr(res, 'error', None) or getattr(res, 'status_message', '')}")
+            raise RuntimeError(
+                f"ACE-Step generation failed: {getattr(res, 'error', None) or getattr(res, 'status_message', '')}"
+            )
         on_progress("decoding", fraction=0.99, label="Decoding audio")
         files = [a["path"] for a in res.audios if a.get("path") and os.path.isfile(a["path"])]
         used = [int((a.get("params") or {}).get("seed", s)) for a, s in zip(res.audios, seeds, strict=False)]
-        return {"files": files, "warnings": warnings,
-                "params": {"dit_model": self.dit_model, "lm_model": self.lm_model, "steps": kw["inference_steps"],
-                           "seeds": used, "duration": kw["duration"] if kw["duration"] > 0 else None}}
+        return {
+            "files": files,
+            "warnings": warnings,
+            "params": {
+                "dit_model": self.dit_model,
+                "lm_model": self.lm_model,
+                "steps": kw["inference_steps"],
+                "seeds": used,
+                "duration": kw["duration"] if kw["duration"] > 0 else None,
+            },
+        }
 
 
 ENGINES = {"ace-step": AceStepEngine}

@@ -2,6 +2,7 @@
 
 No AWS, network or GPU: every client is an in-memory fake injected through cli_contract.SESSION_FACTORY.
 """
+
 import contextlib
 import io
 import json
@@ -64,6 +65,7 @@ class Client:
         def wrapper(**kw):
             self.w.call(f"{self.svc}.{method}", **kw)
             return impl(**kw)
+
         return wrapper
 
     # ---- sts
@@ -119,7 +121,11 @@ class Client:
         return {"Role": self.w.roles[RoleName]}
 
     def _create_role(self, RoleName, AssumeRolePolicyDocument, **kw):
-        role = {"RoleName": RoleName, "Arn": f"arn:aws:iam::{ACCOUNT}:role/{RoleName}", "AssumeRolePolicyDocument": json.loads(AssumeRolePolicyDocument)}
+        role = {
+            "RoleName": RoleName,
+            "Arn": f"arn:aws:iam::{ACCOUNT}:role/{RoleName}",
+            "AssumeRolePolicyDocument": json.loads(AssumeRolePolicyDocument),
+        }
         self.w.roles[RoleName] = role
         return {"Role": role}
 
@@ -196,8 +202,10 @@ class Client:
         return {"project": {"name": kw["name"]}}
 
     def _start_build(self, **kw):
-        self.w.builds = [{"buildStatus": "IN_PROGRESS", "currentPhase": "BUILD"},
-                         {"buildStatus": "SUCCEEDED", "currentPhase": "COMPLETED"}]
+        self.w.builds = [
+            {"buildStatus": "IN_PROGRESS", "currentPhase": "BUILD"},
+            {"buildStatus": "SUCCEEDED", "currentPhase": "COMPLETED"},
+        ]
         return {"build": {"id": f"{kw['projectName']}:1"}}
 
     def _batch_get_builds(self, ids):
@@ -219,8 +227,11 @@ class Client:
             raise ClientError("ValidationException", f"Could not find endpoint {EndpointName}")
         seq = self.w.describe_sequence
         status = seq.pop(0) if len(seq) > 1 else seq[0]
-        return {"EndpointName": EndpointName, "EndpointStatus": status,
-                "EndpointConfigName": self.w.endpoints[EndpointName]["EndpointConfigName"]}
+        return {
+            "EndpointName": EndpointName,
+            "EndpointStatus": status,
+            "EndpointConfigName": self.w.endpoints[EndpointName]["EndpointConfigName"],
+        }
 
     def _describe_endpoint_config(self, EndpointConfigName):
         return self.w.configs[EndpointConfigName]
@@ -284,7 +295,7 @@ def run_script(main, argv, world):
 def parse(lines, kind="MUSE_RESULT"):
     assert len(lines) == 1, f"expected exactly one STDOUT line, got {lines}"
     assert lines[0].startswith(kind + " "), lines[0]
-    return json.loads(lines[0][len(kind) + 1:])
+    return json.loads(lines[0][len(kind) + 1 :])
 
 
 class PrepareTests(unittest.TestCase):
@@ -293,8 +304,21 @@ class PrepareTests(unittest.TestCase):
         code, lines, err = run_script(prepare.main, ["--region", REGION], w)
         self.assertEqual(code, 0, err)
         r = parse(lines)
-        self.assertEqual(set(r), {"region", "account", "bucket", "role_arn", "success_topic_arn", "error_topic_arn",
-                                  "queue_url", "created", "reused", "policy_version"})
+        self.assertEqual(
+            set(r),
+            {
+                "region",
+                "account",
+                "bucket",
+                "role_arn",
+                "success_topic_arn",
+                "error_topic_arn",
+                "queue_url",
+                "created",
+                "reused",
+                "policy_version",
+            },
+        )
         self.assertEqual(r["bucket"], f"sagemaker-{REGION}-{ACCOUNT}")
         self.assertTrue(r["role_arn"].endswith("role/KiloframeSageMakerRole"))
         self.assertIn("iam-role:KiloframeSageMakerRole", r["created"])
@@ -319,10 +343,25 @@ class PrepareTests(unittest.TestCase):
         policy = w.policies[("KiloframeSageMakerRole", "KiloframeSageMakerAccess")]
         ecr = [st for st in policy["Statement"] if "ecr:BatchGetImage" in st["Action"]][0]["Resource"]
         own = [x for x in ecr if f":{ACCOUNT}:" in x]
-        self.assertEqual(sorted(own), sorted(f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/{p}-*" for p in ("kiloframe", "muse")))
+        self.assertEqual(
+            sorted(own), sorted(f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/{p}-*" for p in ("kiloframe", "muse"))
+        )
         # second run keeps an existing statement, does not duplicate the TLS one, and leaves the trust untouched
-        w.bucket_policies["my-bucket"] = json.dumps({"Version": "2012-10-17", "Statement": [
-            {"Sid": "Mine", "Effect": "Deny", "Principal": "*", "Action": "s3:DeleteBucket", "Resource": "arn:aws:s3:::my-bucket"}, *bp["Statement"]]})
+        w.bucket_policies["my-bucket"] = json.dumps(
+            {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Sid": "Mine",
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:DeleteBucket",
+                        "Resource": "arn:aws:s3:::my-bucket",
+                    },
+                    *bp["Statement"],
+                ],
+            }
+        )
         run_script(prepare.main, ["--region", REGION, "--bucket", "my-bucket"], w)
         sids = [st["Sid"] for st in json.loads(w.bucket_policies["my-bucket"])["Statement"]]
         self.assertEqual(sids, ["Mine", prepare.TLS_SID])
@@ -330,8 +369,11 @@ class PrepareTests(unittest.TestCase):
 
     def test_existing_role_trust_is_tightened(self):
         w = World()
-        w.roles["KiloframeSageMakerRole"] = {"RoleName": "KiloframeSageMakerRole", "Arn": f"arn:aws:iam::{ACCOUNT}:role/KiloframeSageMakerRole",
-                                             "AssumeRolePolicyDocument": prepare.trust_policy()}
+        w.roles["KiloframeSageMakerRole"] = {
+            "RoleName": "KiloframeSageMakerRole",
+            "Arn": f"arn:aws:iam::{ACCOUNT}:role/KiloframeSageMakerRole",
+            "AssumeRolePolicyDocument": prepare.trust_policy(),
+        }
         code, _, err = run_script(prepare.main, ["--region", REGION], w)
         self.assertEqual(code, 0, err)
         self.assertEqual(sum(1 for c, _ in w.calls if c == "iam.update_assume_role_policy"), 1)
@@ -342,12 +384,19 @@ class PrepareTests(unittest.TestCase):
         run_script(prepare.main, ["--region", REGION, "--bucket", "my-bucket"], w)
         policy = w.policies[("KiloframeSageMakerRole", "KiloframeSageMakerAccess")]
         stmts = {s["Sid"]: s for s in policy["Statement"]}
-        self.assertEqual(sorted(stmts["StudioObjects"]["Resource"]),
-                         sorted(f"arn:aws:s3:::my-bucket/{p}/*" for p in ("image", "video", "music", "h3", "yue2")))
-        self.assertEqual(prepare.POLICY_VERSION, 4)  # 4: ECR scoped to studio repos, trust aws:SourceAccount, TLS-only bucket
+        self.assertEqual(
+            sorted(stmts["StudioObjects"]["Resource"]),
+            sorted(f"arn:aws:s3:::my-bucket/{p}/*" for p in ("image", "video", "music", "h3", "yue2")),
+        )
+        self.assertEqual(
+            prepare.POLICY_VERSION, 4
+        )  # 4: ECR scoped to studio repos, trust aws:SourceAccount, TLS-only bucket
         # ListBucket must not carry an s3:prefix condition (SageMaker CreateEndpoint validates without one), but must be limited to this bucket
         self.assertNotIn("Condition", stmts["StudioList"])
-        self.assertTrue(stmts["StudioList"]["Resource"].endswith(":::" + "sagemaker-us-west-2-123456789012") or stmts["StudioList"]["Resource"].startswith("arn:aws:s3:::"))
+        self.assertTrue(
+            stmts["StudioList"]["Resource"].endswith(":::" + "sagemaker-us-west-2-123456789012")
+            or stmts["StudioList"]["Resource"].startswith("arn:aws:s3:::")
+        )
         self.assertNotIn("*", stmts["StudioList"]["Resource"])
         for s in policy["Statement"]:
             if any(a.startswith("s3:") for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])):
@@ -363,7 +412,9 @@ class PrepareTests(unittest.TestCase):
         r = parse(lines)
         self.assertTrue(r["dry_run"])
         self.assertEqual(len(r["created"]), 5)
-        mutating = [c for c, _ in w.calls if c.split(".")[1].startswith(("create", "put", "set", "subscribe", "delete"))]
+        mutating = [
+            c for c, _ in w.calls if c.split(".")[1].startswith(("create", "put", "set", "subscribe", "delete"))
+        ]
         self.assertEqual(mutating, [])
 
 
@@ -398,10 +449,19 @@ class BuildImageTests(unittest.TestCase):
 
     def test_zip_layout_matches_dockerfile(self):
         import zipfile
+
         names = zipfile.ZipFile(io.BytesIO(build_image.build_zip())).namelist()
-        for required in ("common/studio_runtime.py", "image/upscale.py", "video/sdcpp/Dockerfile", "video/sdcpp/buildspec.yml",
-                         "video/sdcpp/serve.py", "video/sdcpp/sd_common.py", "video/sdcpp/wan_runner.py",
-                         "video/sdcpp/entrypoint.sh", "video/sdcpp/ext/.keep"):
+        for required in (
+            "common/studio_runtime.py",
+            "image/upscale.py",
+            "video/sdcpp/Dockerfile",
+            "video/sdcpp/buildspec.yml",
+            "video/sdcpp/serve.py",
+            "video/sdcpp/sd_common.py",
+            "video/sdcpp/wan_runner.py",
+            "video/sdcpp/entrypoint.sh",
+            "video/sdcpp/ext/.keep",
+        ):
             self.assertIn(required, names)
 
 
@@ -426,7 +486,9 @@ class DeployTests(unittest.TestCase):
         self.assertTrue(r["endpoint_name"].startswith("kiloframe-image-"))
         self.assertTrue(r["autoscale_to_zero"])
         model = w.models[r["endpoint_name"]]
-        self.assertEqual(model["ExecutionRoleArn"], f"arn:aws:iam::{ACCOUNT}:role/sagemaker_execution_role")  # legacy fallback
+        self.assertEqual(
+            model["ExecutionRoleArn"], f"arn:aws:iam::{ACCOUNT}:role/sagemaker_execution_role"
+        )  # legacy fallback
         tag = [{"Key": "kiloframe:module", "Value": "image"}]
         self.assertEqual(model["Tags"], tag)
         self.assertEqual(w.configs[r["endpoint_name"]]["Tags"], tag)
@@ -469,9 +531,14 @@ class CleanupTests(unittest.TestCase):
     def _world(self):
         w = World()
         w.endpoints["kiloframe-image-1"] = {"EndpointConfigName": "kiloframe-image-1"}
-        w.configs["kiloframe-image-1"] = {"ProductionVariants": [{"ModelName": "kiloframe-image-1"}],
-                                     "AsyncInferenceConfig": {"OutputConfig": {"NotificationConfig": {
-                                         "SuccessTopic": f"arn:aws:sns:{REGION}:{ACCOUNT}:studio-success"}}}}
+        w.configs["kiloframe-image-1"] = {
+            "ProductionVariants": [{"ModelName": "kiloframe-image-1"}],
+            "AsyncInferenceConfig": {
+                "OutputConfig": {
+                    "NotificationConfig": {"SuccessTopic": f"arn:aws:sns:{REGION}:{ACCOUNT}:studio-success"}
+                }
+            },
+        }
         w.models["kiloframe-image-1"] = {}
         w.endpoints["other"] = {"EndpointConfigName": "other"}
         w.alarms.add("kiloframe-image-1-has-backlog-without-capacity")
@@ -488,7 +555,9 @@ class CleanupTests(unittest.TestCase):
 
     def test_yes_deletes_only_that_endpoint(self):
         w = self._world()
-        code, lines, err = run_script(cleanup.main, ["--region", REGION, "--endpoint-name", "kiloframe-image-1", "--yes"], w)
+        code, lines, err = run_script(
+            cleanup.main, ["--region", REGION, "--endpoint-name", "kiloframe-image-1", "--yes"], w
+        )
         self.assertEqual(code, 0, err)
         r = parse(lines)
         self.assertIn("endpoint:kiloframe-image-1", r["deleted"])
@@ -523,8 +592,12 @@ class WaitResilienceTests(unittest.TestCase):
         class EndpointConnectionError(Exception):
             pass
 
-        seq = [EndpointConnectionError("offline"), EndpointConnectionError("offline"),
-               {"EndpointStatus": "Creating"}, {"EndpointStatus": "InService"}]
+        seq = [
+            EndpointConnectionError("offline"),
+            EndpointConnectionError("offline"),
+            {"EndpointStatus": "Creating"},
+            {"EndpointStatus": "InService"},
+        ]
 
         class SM:
             def describe_endpoint(self, EndpointName):
@@ -564,6 +637,7 @@ class RollbackTests(unittest.TestCase):
                     if name == "describe_endpoint":
                         return {"EndpointStatus": "Failed", "FailureReason": "InsufficientInstanceCapacity"}
                     return {}
+
                 return f
 
         class S:
@@ -571,14 +645,27 @@ class RollbackTests(unittest.TestCase):
 
             def client(self, n):
                 return SM()
+
         return S(), calls
 
     def _create(self, session):
         import cli_contract as cli
         import deploy_common as dc
+
         cli.SLEEP = lambda s: None
-        return dc.create_async_endpoint(session, name="kiloframe-music-x", role="arn:r", image_uri="img", env={}, instance_type="ml.g6.2xlarge",
-                                        instance_count=1, bucket="b", prefix="music", notification=None, wait=True)
+        return dc.create_async_endpoint(
+            session,
+            name="kiloframe-music-x",
+            role="arn:r",
+            image_uri="img",
+            env={},
+            instance_type="ml.g6.2xlarge",
+            instance_count=1,
+            bucket="b",
+            prefix="music",
+            notification=None,
+            wait=True,
+        )
 
     def test_rollback_when_create_endpoint_fails(self):
         session, calls = self._session("create_endpoint")
@@ -591,7 +678,10 @@ class RollbackTests(unittest.TestCase):
         session, calls = self._session(None)
         with self.assertRaises(RuntimeError):
             self._create(session)
-        self.assertEqual([c for c in calls if c.startswith("delete_")][-3:], ["delete_endpoint", "delete_endpoint_config", "delete_model"])
+        self.assertEqual(
+            [c for c in calls if c.startswith("delete_")][-3:],
+            ["delete_endpoint", "delete_endpoint_config", "delete_model"],
+        )
         self.assertIn("describe_log_groups", calls)
 
 

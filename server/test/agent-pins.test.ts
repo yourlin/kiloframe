@@ -48,6 +48,12 @@ test('manually entered AWS keys must carry a session token', async () => {
 
 test('agent processes do not inherit a running Claude Code session', async () => {
   const { agentBaseEnv } = await import('../src/acp/manager.ts');
-  const env = agentBaseEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin', CLAUDE_CODE_ENTRYPOINT: 'cli' });
+  const env = agentBaseEnv({
+    CLAUDECODE: '1',
+    CLAUDE_CODE_SESSION_ID: 'x',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    PATH: '/bin',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+  });
   assert.deepEqual(env, { CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin' });
 });

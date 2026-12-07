@@ -4,6 +4,7 @@ serve.py, the ACE-Step adapter against a fake `acestep` package, build / weights
 
   cd /tmp && python3 -I /path/to/sagemaker/tests/test_music.py
 """
+
 import io
 import os
 import re
@@ -26,10 +27,23 @@ import serve  # noqa: E402
 import studio_runtime as rt  # noqa: E402
 
 __import__("logging").disable(__import__("logging").CRITICAL)  # expected failures log tracebacks; keep the output short
-PAYLOAD = {"task_id": "t1", "model": "music", "mode": "generate",
-           "request": {"style": "City Pop, female vocal, groovy bass", "lyrics": "[Verse]\n路灯眨着眼睛\n\n[Chorus]\n今晚不眠",
-                       "cot": "full", "seed": 42, "abc": None, "cfg_scale": None, "duration_seconds": 95},
-           "abc_sampling": None, "semantic_sampling": None, "output_format": "wav"}
+PAYLOAD = {
+    "task_id": "t1",
+    "model": "music",
+    "mode": "generate",
+    "request": {
+        "style": "City Pop, female vocal, groovy bass",
+        "lyrics": "[Verse]\n路灯眨着眼睛\n\n[Chorus]\n今晚不眠",
+        "cot": "full",
+        "seed": 42,
+        "abc": None,
+        "cfg_scale": None,
+        "duration_seconds": 95,
+    },
+    "abc_sampling": None,
+    "semantic_sampling": None,
+    "output_format": "wav",
+}
 
 
 def write_wav(path, seconds=1.0, sr=48000):
@@ -43,6 +57,7 @@ def write_wav(path, seconds=1.0, sr=48000):
 
 class FakeEngine:
     """Stands in for the ACE-Step pipeline: steps the diffusion loop through on_progress and writes one wav per take."""
+
     name, title = "ace-step", "fake ACE-Step"
 
     def __init__(self, steps=8, cancel_at=None):
@@ -78,21 +93,28 @@ def run(payload, engine=None, cancel_at=None, steps=8):
     storage = Recorder(d)
     engine = engine or FakeEngine(steps=steps, cancel_at=cancel_at)
     engine.cancel_flag = storage.cancel_event
-    reporter = rt.ProgressReporter("t1", storage, interval=0, cancel_interval=0, stage_ranges=runner.STAGE_RANGES,
-                                   model="music")
+    reporter = rt.ProgressReporter(
+        "t1", storage, interval=0, cancel_interval=0, stage_ranges=runner.STAGE_RANGES, model="music"
+    )
     return runner.run_job(engine, payload, storage, reporter), storage, engine
 
 
 class ValidateTests(unittest.TestCase):
     def test_studio_payload(self):
         r = runner.validate(PAYLOAD)
-        self.assertEqual((r["style"], r["duration"], r["seed"], r["variations"], r["format"], r["engine"]),
-                         ("City Pop, female vocal, groovy bass", 95.0, 42, 1, "wav", "ace-step"))
+        self.assertEqual(
+            (r["style"], r["duration"], r["seed"], r["variations"], r["format"], r["engine"]),
+            ("City Pop, female vocal, groovy bass", 95.0, 42, 1, "wav", "ace-step"),
+        )
         self.assertEqual(r["warnings"], [])  # the studio's defaults (cot=full, nulls) are not worth a warning
 
     def test_score_fields_warn(self):
-        p = {**PAYLOAD, "abc_sampling": {"temperature": 0.7}, "semantic_sampling": {},
-             "request": {**PAYLOAD["request"], "cot": "melody", "abc": "X:1\nK:C\n", "cfg_scale": 1.2}}
+        p = {
+            **PAYLOAD,
+            "abc_sampling": {"temperature": 0.7},
+            "semantic_sampling": {},
+            "request": {**PAYLOAD["request"], "cot": "melody", "abc": "X:1\nK:C\n", "cfg_scale": 1.2},
+        }
         w = runner.validate(p)["warnings"]
         for k in ("cot", "abc", "cfg_scale", "abc_sampling"):
             self.assertTrue(any(x.startswith(k) for x in w), (k, w))
@@ -104,13 +126,23 @@ class ValidateTests(unittest.TestCase):
                 runner.validate(p)
 
     def test_aliases_and_limits(self):
-        r = runner.validate({"request": {"tags": ["rock", " live "], "duration_seconds": 5000}, "variations": 9,
-                             "output_format": "MP3", "engine": "ACE-Step"})
-        self.assertEqual((r["style"], r["duration"], r["variations"], r["format"], r["engine"], r["lyrics"]),
-                         ("rock, live", runner.MAX_SECONDS, 4, "mp3", "ace-step", ""))
+        r = runner.validate(
+            {
+                "request": {"tags": ["rock", " live "], "duration_seconds": 5000},
+                "variations": 9,
+                "output_format": "MP3",
+                "engine": "ACE-Step",
+            }
+        )
+        self.assertEqual(
+            (r["style"], r["duration"], r["variations"], r["format"], r["engine"], r["lyrics"]),
+            ("rock, live", runner.MAX_SECONDS, 4, "mp3", "ace-step", ""),
+        )
         self.assertEqual(len(r["warnings"]), 2)
         self.assertIsNone(runner.validate({"request": {"style": "x", "duration_seconds": 0}})["duration"])
-        self.assertEqual(runner.validate({"request": {"style": "x", "duration_seconds": 3}})["duration"], runner.MIN_SECONDS)
+        self.assertEqual(
+            runner.validate({"request": {"style": "x", "duration_seconds": 3}})["duration"], runner.MIN_SECONDS
+        )
         self.assertTrue(0 <= runner.validate({"request": {"style": "x"}})["seed"] < 2**31)
         with self.assertRaises(ValueError):
             runner.validate({"request": {}})
@@ -154,6 +186,7 @@ class RunJobTests(unittest.TestCase):
         class Boom(FakeEngine):
             def generate(self, r, workdir, on_progress):
                 raise RuntimeError("CUDA out of memory")
+
         res, storage, _ = run({**PAYLOAD, "request": {**PAYLOAD["request"], "abc": "X:1"}}, engine=Boom())
         self.assertEqual(res["status"], "failed")
         self.assertIn("CUDA out of memory", res["error"])
@@ -168,6 +201,7 @@ class RunJobTests(unittest.TestCase):
         src = write_wav(os.path.join(d, "x.wav"))
         try:
             import soundfile  # noqa: F401
+
             has_sf = True
         except ImportError:
             has_sf = False
@@ -191,7 +225,9 @@ class ServeTests(unittest.TestCase):
                 e.cancel_flag = types.SimpleNamespace(set=lambda: None)
                 self.made.setdefault(name, []).append(e)
                 return e
+
             return make
+
         serve.FACTORIES = {"ace-step": factory("ace-step"), "other": factory("other")}
         serve.STATE.update({"engines": {}, "error": None, "ready": False})
         serve.DEFAULT_ENGINE = "ace-step"
@@ -229,10 +265,13 @@ class ServeTests(unittest.TestCase):
         self.assertNotIn("score", body["capabilities"])
         serve.warm_up()
         code, body = serve.ping()
-        self.assertEqual((code, body["ready"], body["engine"], body["engines"]), (200, True, "ace-step", ["ace-step", "other"]))
+        self.assertEqual(
+            (code, body["ready"], body["engine"], body["engines"]), (200, True, "ace-step", ["ace-step", "other"])
+        )
 
         def broken():
             raise FileNotFoundError("ACE-Step weights missing")
+
         serve.FACTORIES = {"ace-step": broken}
         serve.STATE.update({"engines": {}, "error": None, "ready": False})
         serve.warm_up()
@@ -301,8 +340,10 @@ def fake_acestep(calls):
                 dit.model.decoder()
         except BaseException as exc:  # upstream turns errors into an unsuccessful result
             return types.SimpleNamespace(success=False, error=str(exc), audios=[])
-        audios = [{"path": write_wav(os.path.join(save_dir, f"k{i}.wav")), "params": {"seed": s}}
-                  for i, s in enumerate(config.seeds)]
+        audios = [
+            {"path": write_wav(os.path.join(save_dir, f"k{i}.wav")), "params": {"seed": s}}
+            for i, s in enumerate(config.seeds)
+        ]
         return types.SimpleNamespace(success=True, error=None, audios=audios)
 
     class AceStepHandler:
@@ -321,12 +362,16 @@ def fake_acestep(calls):
     def smart_download(*a, **k):
         raise AssertionError("must be patched")
 
-    mods = {"acestep": types.ModuleType("acestep"), "acestep.inference": types.ModuleType("acestep.inference"),
-            "acestep.handler": types.ModuleType("acestep.handler"),
-            "acestep.llm_inference": types.ModuleType("acestep.llm_inference"),
-            "acestep.model_downloader": types.ModuleType("acestep.model_downloader")}
-    mods["acestep.inference"].__dict__.update(GenerationParams=GenerationParams, GenerationConfig=GenerationConfig,
-                                              generate_music=generate_music)
+    mods = {
+        "acestep": types.ModuleType("acestep"),
+        "acestep.inference": types.ModuleType("acestep.inference"),
+        "acestep.handler": types.ModuleType("acestep.handler"),
+        "acestep.llm_inference": types.ModuleType("acestep.llm_inference"),
+        "acestep.model_downloader": types.ModuleType("acestep.model_downloader"),
+    }
+    mods["acestep.inference"].__dict__.update(
+        GenerationParams=GenerationParams, GenerationConfig=GenerationConfig, generate_music=generate_music
+    )
     mods["acestep.handler"].AceStepHandler = AceStepHandler
     mods["acestep.llm_inference"].LLMHandler = LLMHandler
     mods["acestep.model_downloader"]._smart_download = smart_download
@@ -379,8 +424,12 @@ class AceStepEngineTests(unittest.TestCase):
         self.assertTrue(py.is_file() and not py.is_symlink())  # upstream overwrites model code in place
         self.assertFalse((ckpt / "_MUSE_COMPLETE.json").exists())
         (_, dit), (_, lm) = [c for c in self.calls if c[0] in ("dit_init", "lm_init")]
-        self.assertEqual((dit["config_path"], dit["offload_to_cpu"], dit["use_flash_attention"]), ("acestep-v15-turbo", False, False))
-        self.assertEqual((lm["checkpoint_dir"], lm["lm_model_path"], lm["backend"]), (str(ckpt), "acestep-5Hz-lm-1.7B", "pt"))
+        self.assertEqual(
+            (dit["config_path"], dit["offload_to_cpu"], dit["use_flash_attention"]), ("acestep-v15-turbo", False, False)
+        )
+        self.assertEqual(
+            (lm["checkpoint_dir"], lm["lm_model_path"], lm["backend"]), (str(ckpt), "acestep-5Hz-lm-1.7B", "pt")
+        )
         with self.assertRaisesRegex(RuntimeError, "refusing to download"):
             sys.modules["acestep.model_downloader"]._smart_download("ACE-Step/Ace-Step1.5", "/x")
         self.assertIsNotNone(e.dit)
@@ -393,14 +442,29 @@ class AceStepEngineTests(unittest.TestCase):
 
     def test_generate_maps_params_and_reports_every_step(self):
         e = self.engine().load()
-        res, storage, _ = run({**PAYLOAD, "variations": 2, "request": {**PAYLOAD["request"], "bpm": 96, "language": "zh"}},
-                              engine=e)
+        res, storage, _ = run(
+            {**PAYLOAD, "variations": 2, "request": {**PAYLOAD["request"], "bpm": 96, "language": "zh"}}, engine=e
+        )
         self.assertEqual(res["status"], "succeeded", res["error"])
         _, params, config = next(c for c in self.calls if c[0] == "generate")
-        self.assertEqual((params.caption, params.duration, params.inference_steps, params.seed, params.shift, params.bpm,
-                          params.vocal_language, params.thinking, params.instrumental),
-                         ("City Pop, female vocal, groovy bass", 95.0, 8, 42, 3.0, 96, "zh", True, False))
-        self.assertEqual((config.batch_size, config.use_random_seed, config.seeds, config.audio_format), (2, False, [42, 43], "wav32"))
+        self.assertEqual(
+            (
+                params.caption,
+                params.duration,
+                params.inference_steps,
+                params.seed,
+                params.shift,
+                params.bpm,
+                params.vocal_language,
+                params.thinking,
+                params.instrumental,
+            ),
+            ("City Pop, female vocal, groovy bass", 95.0, 8, 42, 3.0, 96, "zh", True, False),
+        )
+        self.assertEqual(
+            (config.batch_size, config.use_random_seed, config.seeds, config.audio_format),
+            (2, False, [42, 43], "wav32"),
+        )
         self.assertEqual(res["params"]["seeds"], [42, 43])
         steps = sorted({d["completed"] for d in storage.docs if d["stage"] == "denoising"})
         self.assertEqual(steps[-1], 8)
@@ -412,12 +476,23 @@ class AceStepEngineTests(unittest.TestCase):
         stage_tree(self.weights, ["acestep-v15-sft"])
         e = self.engine(dit_model="acestep-v15-sft", lm_model="none").load()
         self.assertFalse(any(c[0] == "lm_init" for c in self.calls))
-        res, _, _ = run({"task_id": "i", "request": {"style": "ambient piano", "guidance_scale": 5}, "output_format": "wav"},
-                        engine=e)
+        res, _, _ = run(
+            {"task_id": "i", "request": {"style": "ambient piano", "guidance_scale": 5}, "output_format": "wav"},
+            engine=e,
+        )
         self.assertEqual(res["status"], "succeeded", res["error"])
         _, params, _ = next(c for c in self.calls if c[0] == "generate")
-        self.assertEqual((params.lyrics, params.instrumental, params.inference_steps, params.guidance_scale, params.thinking,
-                          params.duration), ("[Instrumental]", True, 50, 5.0, False, -1.0))
+        self.assertEqual(
+            (
+                params.lyrics,
+                params.instrumental,
+                params.inference_steps,
+                params.guidance_scale,
+                params.thinking,
+                params.duration,
+            ),
+            ("[Instrumental]", True, 50, 5.0, False, -1.0),
+        )
 
     def test_cancel_stops_the_diffusion_loop(self):
         e = self.engine().load()
@@ -431,6 +506,7 @@ class AceStepEngineTests(unittest.TestCase):
                 if calls["n"] == 3:  # the user cancels while step 3 runs
                     storage.cancel_event.set()
                 super().__call__()
+
         e.dit.model.decoder = CancellingDecoder()
         res = runner.run_job(e, PAYLOAD, storage, reporter)
         self.assertEqual((res["status"], res["audio"]), ("cancelled", None), res)
@@ -461,9 +537,12 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 class WiringTests(unittest.TestCase):
     def test_build_flavor(self):
         import build_image as bi
+
         spec = bi.FLAVORS["music"]
-        self.assertEqual((spec["repo"], spec["project"], spec["prefix"], spec["buildspec"]),
-                         ("kiloframe-music", "kiloframe-music-build", "music", "music/buildspec.yml"))
+        self.assertEqual(
+            (spec["repo"], spec["project"], spec["prefix"], spec["buildspec"]),
+            ("kiloframe-music", "kiloframe-music-build", "music", "music/buildspec.yml"),
+        )
         self.assertRegex(spec["args"]["ACESTEP_REF"], SHA)
         df = (ROOT / "music" / "Dockerfile").read_text()
         self.assertIn(f"ARG ACESTEP_REF={spec['args']['ACESTEP_REF']}", df)
@@ -483,6 +562,7 @@ class WiringTests(unittest.TestCase):
 
     def test_stage_keys_pinned(self):
         import stage_weights as sw
+
         for key in ("ace-step-15", "ace-step-15-xl"):
             spec = sw.KEYS[key]
             self.assertEqual(spec["prefix"], "music")
@@ -494,13 +574,20 @@ class WiringTests(unittest.TestCase):
 
     def test_stage_plan_uses_pinned_revision(self):
         import stage_weights as sw
+
         urls = []
 
         def hf_get(url, token):
             urls.append(url)
-            return {"sha": url.split("/revision/")[1].split("?")[0],
-                    "siblings": [{"rfilename": "vae/diffusion_pytorch_model.safetensors", "size": 10},
-                                 {"rfilename": "README.md", "size": 1}, {"rfilename": ".gitattributes", "size": 1}]}
+            return {
+                "sha": url.split("/revision/")[1].split("?")[0],
+                "siblings": [
+                    {"rfilename": "vae/diffusion_pytorch_model.safetensors", "size": 10},
+                    {"rfilename": "README.md", "size": 1},
+                    {"rfilename": ".gitattributes", "size": 1},
+                ],
+            }
+
         old, sw.HF_GET = sw.HF_GET, hf_get
         try:
             plan = sw.build_plan("ace-step-15", "main", None)
@@ -513,6 +600,7 @@ class WiringTests(unittest.TestCase):
 class DeployTests(unittest.TestCase):
     def setUp(self):
         import deploy_music
+
         self.dm = deploy_music
         self._ext = deploy_music.EXTENSIONS
         os.environ.pop("HF_TOKEN", None)
@@ -520,35 +608,77 @@ class DeployTests(unittest.TestCase):
     def tearDown(self):
         self.dm.EXTENSIONS = self._ext
 
-    ARGS = ["--region", "us-west-2", "--runtime", "ace-step", "--image-uri", "123.dkr.ecr.us-west-2.amazonaws.com/kiloframe-music:src-1",
-            "--weights-s3-uri", "s3://b/music/weights/ace-step-15/"]
+    ARGS = [
+        "--region",
+        "us-west-2",
+        "--runtime",
+        "ace-step",
+        "--image-uri",
+        "123.dkr.ecr.us-west-2.amazonaws.com/kiloframe-music:src-1",
+        "--weights-s3-uri",
+        "s3://b/music/weights/ace-step-15/",
+    ]
 
     def test_dry_run_env(self):
         from test_warm import deploy_session, run_script
-        code, r = run_script(self.dm, [*self.ARGS, "--dry-run", "--keep-warm", "workhours", "--timezone", "UTC"], deploy_session())
+
+        code, r = run_script(
+            self.dm, [*self.ARGS, "--dry-run", "--keep-warm", "workhours", "--timezone", "UTC"], deploy_session()
+        )
         self.assertEqual(code, 0, r)
-        self.assertEqual((r["model"], r["module"], r["s3_prefix"], r["instance_type"]), ("music", "music", "music", "ml.g7.2xlarge"))
+        self.assertEqual(
+            (r["model"], r["module"], r["s3_prefix"], r["instance_type"]), ("music", "music", "music", "ml.g7.2xlarge")
+        )
         self.assertRegex(r["endpoint_name"], r"^kiloframe-music-\d{8}-\d{6}$")
         self.assertEqual(r["env"]["MUSIC_WEIGHTS_DIR"], "/opt/ml/model")
-        self.assertEqual((r["env"]["ACESTEP_DIT_MODEL"], r["env"]["ACESTEP_LM_MODEL"], r["env"]["HF_HUB_OFFLINE"]),
-                         ("acestep-v15-turbo", "acestep-5Hz-lm-1.7B", "1"))
+        self.assertEqual(
+            (r["env"]["ACESTEP_DIT_MODEL"], r["env"]["ACESTEP_LM_MODEL"], r["env"]["HF_HUB_OFFLINE"]),
+            ("acestep-v15-turbo", "acestep-5Hz-lm-1.7B", "1"),
+        )
         self.assertEqual((r["keep_warm"], r["autoscale_to_zero"]), ("workhours", True))
-        self.assertEqual(r["variant"], {"runtime": "ace-step", "engine": "ace-step", "dit_model": "acestep-v15-turbo",
-                                        "lm_model": "acestep-5Hz-lm-1.7B", "quant": "bf16"})
+        self.assertEqual(
+            r["variant"],
+            {
+                "runtime": "ace-step",
+                "engine": "ace-step",
+                "dit_model": "acestep-v15-turbo",
+                "lm_model": "acestep-5Hz-lm-1.7B",
+                "quant": "bf16",
+            },
+        )
         self.assertNotIn("HF_TOKEN", r["env"])
 
     def test_full_deploy_fake_boto3(self):
         import test_oneclick as oc
+
         w = oc.World()
         w.roles["KiloframeSageMakerRole"] = {"Arn": "arn:aws:iam::1:role/KiloframeSageMakerRole"}
-        code, lines, err = oc.run_script(self.dm.main, [*self.ARGS, "--bucket", "b", "--instance-type", "ml.g7e.2xlarge",
-                                                        "--dit-model", "acestep-v15-xl-sft", "--lm-model", "acestep-5Hz-lm-4B",
-                                                        "--success-topic-arn", "arn:ok", "--error-topic-arn", "arn:err",
-                                                        "--autoscale-to-zero"], w)
+        code, lines, err = oc.run_script(
+            self.dm.main,
+            [
+                *self.ARGS,
+                "--bucket",
+                "b",
+                "--instance-type",
+                "ml.g7e.2xlarge",
+                "--dit-model",
+                "acestep-v15-xl-sft",
+                "--lm-model",
+                "acestep-5Hz-lm-4B",
+                "--success-topic-arn",
+                "arn:ok",
+                "--error-topic-arn",
+                "arn:err",
+                "--autoscale-to-zero",
+            ],
+            w,
+        )
         self.assertEqual(code, 0, err)
         r = oc.parse(lines)
-        self.assertEqual((r["model"], r["instance_type"], r["autoscale_to_zero"], r["status"]),
-                         ("music", "ml.g7e.2xlarge", True, "InService"))
+        self.assertEqual(
+            (r["model"], r["instance_type"], r["autoscale_to_zero"], r["status"]),
+            ("music", "ml.g7e.2xlarge", True, "InService"),
+        )
         model = w.models[r["endpoint_name"]]
         c = model["PrimaryContainer"]
         self.assertEqual(c["Image"], self.ARGS[5])
@@ -556,13 +686,16 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(c["Environment"]["ACESTEP_DIT_MODEL"], "acestep-v15-xl-sft")
         self.assertEqual(model["Tags"], [{"Key": "kiloframe:module", "Value": "music"}])
         cfg = w.configs[r["endpoint_name"]]
-        self.assertEqual(cfg["AsyncInferenceConfig"]["OutputConfig"]["NotificationConfig"],
-                         {"SuccessTopic": "arn:ok", "ErrorTopic": "arn:err"})
+        self.assertEqual(
+            cfg["AsyncInferenceConfig"]["OutputConfig"]["NotificationConfig"],
+            {"SuccessTopic": "arn:ok", "ErrorTopic": "arn:err"},
+        )
         self.assertNotIn("VolumeSizeInGB", cfg["ProductionVariants"][0])  # g7e has NVMe instance storage
         self.assertTrue(any(n == "application-autoscaling.register_scalable_target" for n, _ in w.calls))
 
     def test_rollback_and_errors(self):
         import test_oneclick as oc
+
         w = oc.World()
         w.roles["KiloframeSageMakerRole"] = {"Arn": "arn:aws:iam::1:role/KiloframeSageMakerRole"}
         w.describe_sequence = ["Creating", "Failed"]
@@ -570,7 +703,9 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Failed", oc.parse(lines, "MUSE_ERROR")["error"])
         self.assertFalse(w.models)  # rolled back
-        code, lines, _ = oc.run_script(self.dm.main, ["--region", "us-west-2", "--runtime", "ace-step", "--image-uri", "img"], oc.World())
+        code, lines, _ = oc.run_script(
+            self.dm.main, ["--region", "us-west-2", "--runtime", "ace-step", "--image-uri", "img"], oc.World()
+        )
         self.assertEqual(code, 1)
         self.assertIn("stage_weights.py", oc.parse(lines, "MUSE_ERROR")["error"])
         self.dm.EXTENSIONS = []
@@ -580,7 +715,9 @@ class DeployTests(unittest.TestCase):
 
     def test_extension_runtime_hand_off(self):
         got = []
-        ext = types.SimpleNamespace(EXTENSION_NAME="ext", MUSIC_RUNTIMES=("legacy",), music_main=lambda argv: got.append(argv) or {"ok": 1})
+        ext = types.SimpleNamespace(
+            EXTENSION_NAME="ext", MUSIC_RUNTIMES=("legacy",), music_main=lambda argv: got.append(argv) or {"ok": 1}
+        )
         self.dm.EXTENSIONS = [ext]
         self.assertEqual(self.dm.main(["--region", "r", "--runtime", "legacy", "--quantization", "fp8"]), {"ok": 1})
         self.assertEqual(self.dm.main(["--runtime=legacy", "--x"]), {"ok": 1})

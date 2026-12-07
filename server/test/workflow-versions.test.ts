@@ -29,7 +29,12 @@ for (const u of ['u1', 'u2'])
   );
 run("INSERT INTO projects (id, owner_id, name, created_at, updated_at) VALUES ('p1', 'u1', 'P', ?, ?)", now(), now());
 const g1 = { nodes: [{ id: 'a', type: 'input.text', position: { x: 0, y: 0 }, data: { params: { text: 'one' } } }], edges: [] };
-run("INSERT INTO workflows (id, project_id, name, graph_json, created_at, updated_at) VALUES ('w1', 'p1', 'W', ?, ?, ?)", JSON.stringify(g1), now(), now());
+run(
+  "INSERT INTO workflows (id, project_id, name, graph_json, created_at, updated_at) VALUES ('w1', 'p1', 'W', ?, ?, ?)",
+  JSON.stringify(g1),
+  now(),
+  now(),
+);
 
 test('save, list, restore a version; other users get no access', async () => {
   const app = Fastify();
@@ -49,7 +54,10 @@ test('save, list, restore a version; other users get no access', async () => {
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(r.json().workflow.graph.nodes[0].data.params.text, 'one');
   // a film asset from another project is refused
-  assert.equal((await app.inject({ method: 'POST', url: '/api/workflows/w1/versions', headers: h1, payload: { filmAssetId: 'nope' } })).statusCode, 400);
+  assert.equal(
+    (await app.inject({ method: 'POST', url: '/api/workflows/w1/versions', headers: h1, payload: { filmAssetId: 'nope' } })).statusCode,
+    400,
+  );
   for (const [method, url] of [
     ['GET', '/api/workflows/w1/versions'],
     ['POST', '/api/workflows/w1/versions'],

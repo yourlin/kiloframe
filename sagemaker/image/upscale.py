@@ -13,6 +13,7 @@
 Real-ESRGAN / SwinIR weights are baked into the image at /opt/models (byoc/Dockerfile, sha256-checked; UPSCALE_MODEL_DIR
 overrides); SeedVR2 weights are downloaded at pinned revisions at runtime (seedvr2.py).
 """
+
 from __future__ import annotations
 
 import json
@@ -39,10 +40,18 @@ MODELS = {
     "realesr-general-wdn-x4v3": {"file": "realesr-general-wdn-x4v3.pth", "kinds": ("video",), "tile": 768},
     "realesr-animevideov3": {"file": "realesr-animevideov3.pth", "kinds": ("video",), "tile": 768},
     # SeedVR2: DiT weights file + per-kind long-edge caps (diffusion over the full frame; 4K video would take hours)
-    "seedvr2-3b": {"engine": "seedvr2", "dit": "seedvr2_ema_3b_fp16.safetensors", "kinds": ("image", "video"),
-                   "max_edge": {"image": 4096, "video": 2560}},
-    "seedvr2-7b": {"engine": "seedvr2", "dit": "seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors",
-                   "kinds": ("image", "video"), "max_edge": {"image": 4096, "video": 1920}},
+    "seedvr2-3b": {
+        "engine": "seedvr2",
+        "dit": "seedvr2_ema_3b_fp16.safetensors",
+        "kinds": ("image", "video"),
+        "max_edge": {"image": 4096, "video": 2560},
+    },
+    "seedvr2-7b": {
+        "engine": "seedvr2",
+        "dit": "seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors",
+        "kinds": ("image", "video"),
+        "max_edge": {"image": 4096, "video": 1920},
+    },
 }
 DEFAULT_MODEL = {"image": "realesrgan-x4plus", "video": "realesr-general-x4v3"}
 MAX_IMAGE_EDGE = int(os.environ.get("UPSCALE_MAX_IMAGE_EDGE", "8192"))
@@ -90,8 +99,9 @@ def validate(req: dict) -> dict:
     return {"kind": kind, "uri": inp["uri"], "model": model, "scale": scale, "target": None}
 
 
-def target_size(w: int, h: int, scale: int | None, kind: str, target: int | None = None,
-                model: str | None = None) -> tuple[int, int]:
+def target_size(
+    w: int, h: int, scale: int | None, kind: str, target: int | None = None, model: str | None = None
+) -> tuple[int, int]:
     """Output size: ×scale or a target long edge, capped per kind (8192 image / 3840 video) and per model, aspect kept,
     even numbers for video encoders."""
     cap = max_edge(kind, model)
@@ -118,6 +128,7 @@ def load_model(model_id: str):
             return _MODELS[model_id]
         import spandrel
         import torch
+
         desc = spandrel.ModelLoader().load_from_file(os.path.join(MODEL_DIR, MODELS[model_id]["file"]))
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         desc = desc.to(dev).eval()
@@ -130,6 +141,7 @@ def load_model(model_id: str):
 def _run_tiled(desc, x, tile=512, pad=TILE_PAD):
     """x: (1,3,H,W) float in [0,1] on the model device. Tiles keep VRAM bounded for large inputs."""
     import torch
+
     s = desc.scale
     _, c, h, w = x.shape
     if h * w <= tile * tile:
@@ -141,19 +153,30 @@ def _run_tiled(desc, x, tile=512, pad=TILE_PAD):
             py0, px0, py1, px1 = max(0, y0 - pad), max(0, x0 - pad), min(h, y1 + pad), min(w, x1 + pad)
             o = desc(x[:, :, py0:py1, px0:px1])
             oy, ox = (y0 - py0) * s, (x0 - px0) * s
-            out[:, :, y0 * s:y1 * s, x0 * s:x1 * s] = o[:, :, oy:oy + (y1 - y0) * s, ox:ox + (x1 - x0) * s]
+            out[:, :, y0 * s : y1 * s, x0 * s : x1 * s] = o[:, :, oy : oy + (y1 - y0) * s, ox : ox + (x1 - x0) * s]
     return out
 
 
 def _to_uint8_hwc(y):
     """(1,3,H,W) [0,1] on GPU → HxWx3 uint8 numpy, converting on the device (an 8K float copy on the host is ~800MB)."""
-    return y[0].mul(255.0).add_(0.5).clamp_(0, 255).to(dtype=__import__("torch").uint8).permute(1, 2, 0).contiguous().cpu().numpy()
+    return (
+        y[0]
+        .mul(255.0)
+        .add_(0.5)
+        .clamp_(0, 255)
+        .to(dtype=__import__("torch").uint8)
+        .permute(1, 2, 0)
+        .contiguous()
+        .cpu()
+        .numpy()
+    )
 
 
 def upscale_pil(img, desc, size, tile=512):
     import numpy as np
     import torch
     from PIL import Image
+
     img = img.convert("RGB")
     pre = plan_passes(img.width, img.height, size, desc.scale)
     if pre:
@@ -171,21 +194,41 @@ def upscale_pil(img, desc, size, tile=512):
 
 
 def probe_video(path: str) -> dict:
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate,nb_frames:format=duration",
-                        "-of", "json", path], capture_output=True, text=True, check=True)
+    r = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate,nb_frames:format=duration",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     j = json.loads(r.stdout)
     v = next(s for s in j["streams"] if s["codec_type"] == "video")
     num, den = (v.get("r_frame_rate") or "24/1").split("/")
     fps = float(num) / float(den or 1)
     dur = float(j.get("format", {}).get("duration") or 0)
     frames = int(v.get("nb_frames") or 0) or int(round(dur * fps))
-    return {"width": int(v["width"]), "height": int(v["height"]), "fps": fps, "frames": frames, "seconds": dur,
-            "has_audio": any(s["codec_type"] == "audio" for s in j["streams"])}
+    return {
+        "width": int(v["width"]),
+        "height": int(v["height"]),
+        "fps": fps,
+        "frames": frames,
+        "seconds": dur,
+        "has_audio": any(s["codec_type"] == "audio" for s in j["streams"]),
+    }
 
 
 def upscale_video(src: str, dst: str, desc, size, info, reporter, cancelled, tile=768):
     """Decode → (optional pre-enlarge) → ×4 per frame → resize to target → encode; copies the source audio."""
     import torch
+
     w, h = info["width"], info["height"]
     tw, th = size
     pre = plan_passes(w, h, size, desc.scale)
@@ -196,13 +239,40 @@ def upscale_video(src: str, dst: str, desc, size, info, reporter, cancelled, til
         dec_cmd += ["-vf", f"scale={dw}:{dh}:flags=lanczos"]
     # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
     dec = subprocess.Popen(dec_cmd + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)  # nosemgrep
-    enc_cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{tw}x{th}",
-               "-r", f"{info['fps']:.6f}", "-i", "-"]
+    enc_cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{tw}x{th}",
+        "-r",
+        f"{info['fps']:.6f}",
+        "-i",
+        "-",
+    ]
     if info["has_audio"]:
         enc_cmd += ["-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy"]
     # 4K uses H.264 High@5.1; crf 17 is visually lossless, faststart lets browsers play while downloading
-    enc_cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-profile:v", "high",
-                "-movflags", "+faststart", dst]
+    enc_cmd += [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "17",
+        "-pix_fmt",
+        "yuv420p",
+        "-profile:v",
+        "high",
+        "-movflags",
+        "+faststart",
+        dst,
+    ]
     # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
     enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE)  # nosemgrep
     dtype = next(desc.model.parameters()).dtype
@@ -220,7 +290,9 @@ def upscale_video(src: str, dst: str, desc, size, info, reporter, cancelled, til
             with torch.inference_mode():
                 y = _run_tiled(desc, x.to(dev, dtype) / 255.0, tile=tile).clamp_(0, 1)
                 if y.shape[-2:] != (th, tw):
-                    y = torch.nn.functional.interpolate(y.float(), size=(th, tw), mode="bicubic", antialias=True).clamp_(0, 1)
+                    y = torch.nn.functional.interpolate(
+                        y.float(), size=(th, tw), mode="bicubic", antialias=True
+                    ).clamp_(0, 1)
                 enc.stdin.write(_to_uint8_hwc(y).tobytes())
             done += 1
             reporter.set_count(min(done, total), total)
@@ -240,8 +312,17 @@ def upscale_video(src: str, dst: str, desc, size, info, reporter, cancelled, til
 def run_upscale(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="image")
-    result = {"task_id": task_id, "model": "image", "mode": "upscale", "status": "failed", "images": [], "video": None,
-              "artifacts_prefix": None, "timing": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "image",
+        "mode": "upscale",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="upscale-")
     try:
@@ -275,7 +356,10 @@ def _run_spandrel(r: dict, spec: dict, src: str, workdir: str, storage, reporter
     t0 = time.perf_counter()
     if r["kind"] == "image":
         from PIL import Image
-        Image.MAX_IMAGE_PIXELS = None  # 8K output exceeds PIL's default 89 MP guard; inputs are the project's own outputs and trusted
+
+        Image.MAX_IMAGE_PIXELS = (
+            None  # 8K output exceeds PIL's default 89 MP guard; inputs are the project's own outputs and trusted
+        )
         img = Image.open(src)
         size = target_size(img.width, img.height, r["scale"], "image", r["target"])
         reporter.set_stage("upscaling", label=f"{r['model']} → {size[0]}×{size[1]}")
@@ -284,6 +368,7 @@ def _run_spandrel(r: dict, spec: dict, src: str, workdir: str, storage, reporter
             raise InterruptedError("cancelled")
         reporter.set_stage("uploading", label="Uploading")
         import io
+
         buf = io.BytesIO()
         out.save(buf, format="PNG", compress_level=6)
         uri = storage.write_bytes("image_0.png", buf.getvalue(), "image/png")
@@ -291,23 +376,35 @@ def _run_spandrel(r: dict, spec: dict, src: str, workdir: str, storage, reporter
     else:
         info = probe_video(src)
         size = target_size(info["width"], info["height"], r["scale"], "video", r["target"])
-        reporter.set_stage("upscaling", label=f"{r['model']} → {size[0]}×{size[1]}", total=info["frames"], unit="frames")
+        reporter.set_stage(
+            "upscaling", label=f"{r['model']} → {size[0]}×{size[1]}", total=info["frames"], unit="frames"
+        )
         dst = os.path.join(workdir, "video.mp4")
         frames = upscale_video(src, dst, desc, size, info, reporter, reporter.cancelled, tile=spec["tile"])
         reporter.set_stage("uploading", label="Uploading")
         with open(dst, "rb") as f:
             uri = storage.write_bytes("video.mp4", f.read(), "video/mp4")
-        result["video"] = {**storage.ref(uri), "format": "mp4", "width": size[0], "height": size[1], "fps": info["fps"],
-                           "seconds": info["seconds"], "frames": frames}
+        result["video"] = {
+            **storage.ref(uri),
+            "format": "mp4",
+            "width": size[0],
+            "height": size[1],
+            "fps": info["fps"],
+            "seconds": info["seconds"],
+            "frames": frames,
+        }
     result["timing"]["upscale_seconds"] = round(time.perf_counter() - t0, 3)
+
 
 def _run_seedvr2(r: dict, spec: dict, src: str, workdir: str, storage, reporter, result: dict) -> None:
     """SeedVR2 path: the CLI restores at (about) the target size, then an exact resize; videos get the source audio back.
     Called inside run_upscale's try block, so errors / cancellation / cleanup are handled there."""
     import seedvr2
+
     t0 = time.perf_counter()
     if r["kind"] == "image":
         from PIL import Image
+
         Image.MAX_IMAGE_PIXELS = None
         with Image.open(src) as im:
             size = target_size(im.width, im.height, r["scale"], "image", r["target"], r["model"])
@@ -322,6 +419,7 @@ def _run_seedvr2(r: dict, spec: dict, src: str, workdir: str, storage, reporter,
             out = out if out.size == size else out.resize(size, Image.LANCZOS)
             reporter.set_stage("uploading", label="Uploading")
             import io
+
             buf = io.BytesIO()
             out.save(buf, format="PNG", compress_level=6)
             uri = storage.write_bytes("image_0.png", buf.getvalue(), "image/png")
@@ -339,14 +437,36 @@ def _run_seedvr2(r: dict, spec: dict, src: str, workdir: str, storage, reporter,
             # no -shortest: with a copied audio stream it ends the mux early and drops the frames still in x264's
             # lookahead (40 of 107 frames survived with the image's ffmpeg 4.4); both tracks have the source's length anyway
             cmd += ["-i", src, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy"]
-        cmd += ["-vf", f"scale={size[0]}:{size[1]}:flags=lanczos", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
-                "-pix_fmt", "yuv420p", "-profile:v", "high", "-movflags", "+faststart", dst]
+        cmd += [
+            "-vf",
+            f"scale={size[0]}:{size[1]}:flags=lanczos",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "17",
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            "high",
+            "-movflags",
+            "+faststart",
+            dst,
+        ]
         # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
         subprocess.run(cmd, check=True, timeout=1800)  # nosemgrep
         out = probe_video(dst)
         reporter.set_stage("uploading", label="Uploading")
         with open(dst, "rb") as f:
             uri = storage.write_bytes("video.mp4", f.read(), "video/mp4")
-        result["video"] = {**storage.ref(uri), "format": "mp4", "width": size[0], "height": size[1], "fps": info["fps"],
-                           "seconds": out["seconds"] or info["seconds"], "frames": out["frames"]}
+        result["video"] = {
+            **storage.ref(uri),
+            "format": "mp4",
+            "width": size[0],
+            "height": size[1],
+            "fps": info["fps"],
+            "seconds": out["seconds"] or info["seconds"],
+            "frames": out["frames"],
+        }
     result["timing"]["upscale_seconds"] = round(time.perf_counter() - t0, 3)

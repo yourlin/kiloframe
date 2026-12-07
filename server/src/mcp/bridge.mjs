@@ -342,7 +342,29 @@ if (process.env.KILOFRAME_MOTION === '1') {
         'Make a standalone instrumental track with muser on this machine (free, no vocals, no video): saved as an audio asset. Either pick a mood, or pass your own arrangement (a muser project JSON, see get_music_guide; check it with check_music first). For songs with lyrics / vocals use compose_song (paid model) instead.',
       inputSchema: {
         name: z.string().describe('Track name shown in the library'),
-        mood: z.enum(['calm', 'tense', 'hopeful', 'bright', 'tech', 'warm', 'cinematic', 'sad', 'epic', 'playful', 'mystery', 'romantic', 'lofi', 'chinese', 'chiptune', 'edm', 'jazz', 'rock', 'hiphop']).optional(),
+        mood: z
+          .enum([
+            'calm',
+            'tense',
+            'hopeful',
+            'bright',
+            'tech',
+            'warm',
+            'cinematic',
+            'sad',
+            'epic',
+            'playful',
+            'mystery',
+            'romantic',
+            'lofi',
+            'chinese',
+            'chiptune',
+            'edm',
+            'jazz',
+            'rock',
+            'hiphop',
+          ])
+          .optional(),
         arrangement: z
           .union([z.string(), z.record(z.string(), z.any())])
           .optional()
@@ -403,8 +425,13 @@ if (process.env.KILOFRAME_MOTION === '1') {
         tts: z
           .enum(['endpoint', 'polly'])
           .optional()
-          .describe('Narration engine: endpoint (default; Qwen3-TTS / CosyVoice on the voice endpoint, needs it deployed) or polly (Amazon Polly, no endpoint, billed per character; voices Zhiyu = Mandarin, Hiujin = Cantonese, Ruth / Matthew = English…)'),
-        voice: z.string().optional().describe('Voice id for the narration (list_node_types: the voice options of audio.tts, or of audio.polly when tts is polly)'),
+          .describe(
+            'Narration engine: endpoint (default; Qwen3-TTS / CosyVoice on the voice endpoint, needs it deployed) or polly (Amazon Polly, no endpoint, billed per character; voices Zhiyu = Mandarin, Hiujin = Cantonese, Ruth / Matthew = English…)',
+          ),
+        voice: z
+          .string()
+          .optional()
+          .describe('Voice id for the narration (list_node_types: the voice options of audio.tts, or of audio.polly when tts is polly)'),
         captions: z
           .union([z.enum(['text', 'asr']), z.literal(false)])
           .optional()
@@ -412,7 +439,27 @@ if (process.env.KILOFRAME_MOTION === '1') {
             'Captions for narrated scenes, shown by the style kit: text (default, free: narration spread over the voice) / asr (speech recognition, exact timing, paid) / false',
           ),
         bgm_mood: z
-          .enum(['calm', 'tense', 'hopeful', 'bright', 'tech', 'warm', 'cinematic', 'sad', 'epic', 'playful', 'mystery', 'romantic', 'lofi', 'chinese', 'chiptune', 'edm', 'jazz', 'rock', 'hiphop'])
+          .enum([
+            'calm',
+            'tense',
+            'hopeful',
+            'bright',
+            'tech',
+            'warm',
+            'cinematic',
+            'sad',
+            'epic',
+            'playful',
+            'mystery',
+            'romantic',
+            'lofi',
+            'chinese',
+            'chiptune',
+            'edm',
+            'jazz',
+            'rock',
+            'hiphop',
+          ])
           .optional()
           .describe(
             'Free background music arranged and rendered on this machine by muser (no model): pick a mood; sections and downbeats follow the scene starts. Preferred over bgm_style unless the user wants model-made music',

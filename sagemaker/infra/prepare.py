@@ -16,6 +16,7 @@ Creates or reuses:
 Last STDOUT line: MUSE_RESULT {"region","account","bucket","role_arn","success_topic_arn","error_topic_arn",
 "queue_url","created":[...],"reused":[...]}   (or MUSE_ERROR {"error","hint"} with exit code 1)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -50,28 +51,59 @@ def execution_policy(*, bucket, region, account, topic_arns, part="aws"):
     """Least-privilege inline policy for the SageMaker execution role."""
     s3_objects = [f"arn:{part}:s3:::{bucket}/{p}/*" for p in PREFIXES]
     # Studio runtime images (kiloframe-*, and muse-* built before the rename) plus the AWS Deep Learning Containers account
-    ecr_repos = sorted({f"arn:{part}:ecr:{region}:{account}:repository/{dc.PREFIX}-*",
-                        *(f"arn:{part}:ecr:{region}:{account}:repository/{p}-*" for p in dc.LEGACY_PREFIXES),
-                        f"arn:{part}:ecr:{region}:{dlc_account(region)}:repository/*"})
-    return {"Version": "2012-10-17", "Statement": [
-        {"Sid": "StudioObjects", "Effect": "Allow",
-         "Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
-         "Resource": s3_objects},
-        # SageMaker validates the execution role with an unprefixed ListBucket on CreateEndpoint, so no s3:prefix condition here;
-        # it is still limited to this one bucket, and object read/write stays limited to the Studio prefixes.
-        {"Sid": "StudioList", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": f"arn:{part}:s3:::{bucket}"},
-        {"Sid": "BucketLocation", "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": f"arn:{part}:s3:::{bucket}"},
-        {"Sid": "EcrAuth", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
-        {"Sid": "EcrPull", "Effect": "Allow",
-         "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
-         "Resource": ecr_repos},
-        {"Sid": "Logs", "Effect": "Allow",
-         "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"],
-         # the trailing * also covers the groups' log streams (IAM Access Analyzer flags a separate :log-stream:* ARN as redundant)
-         "Resource": [f"arn:{part}:logs:{region}:{account}:log-group:/aws/sagemaker/*"]},
-        {"Sid": "Metrics", "Effect": "Allow", "Action": "cloudwatch:PutMetricData", "Resource": "*"},
-        {"Sid": "Notify", "Effect": "Allow", "Action": "sns:Publish", "Resource": list(topic_arns)},
-    ]}
+    ecr_repos = sorted(
+        {
+            f"arn:{part}:ecr:{region}:{account}:repository/{dc.PREFIX}-*",
+            *(f"arn:{part}:ecr:{region}:{account}:repository/{p}-*" for p in dc.LEGACY_PREFIXES),
+            f"arn:{part}:ecr:{region}:{dlc_account(region)}:repository/*",
+        }
+    )
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "StudioObjects",
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+                "Resource": s3_objects,
+            },
+            # SageMaker validates the execution role with an unprefixed ListBucket on CreateEndpoint, so no s3:prefix condition here;
+            # it is still limited to this one bucket, and object read/write stays limited to the Studio prefixes.
+            {
+                "Sid": "StudioList",
+                "Effect": "Allow",
+                "Action": "s3:ListBucket",
+                "Resource": f"arn:{part}:s3:::{bucket}",
+            },
+            {
+                "Sid": "BucketLocation",
+                "Effect": "Allow",
+                "Action": "s3:GetBucketLocation",
+                "Resource": f"arn:{part}:s3:::{bucket}",
+            },
+            {"Sid": "EcrAuth", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
+            {
+                "Sid": "EcrPull",
+                "Effect": "Allow",
+                "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+                "Resource": ecr_repos,
+            },
+            {
+                "Sid": "Logs",
+                "Effect": "Allow",
+                "Action": [
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents",
+                    "logs:DescribeLogStreams",
+                ],
+                # the trailing * also covers the groups' log streams (IAM Access Analyzer flags a separate :log-stream:* ARN as redundant)
+                "Resource": [f"arn:{part}:logs:{region}:{account}:log-group:/aws/sagemaker/*"],
+            },
+            {"Sid": "Metrics", "Effect": "Allow", "Action": "cloudwatch:PutMetricData", "Resource": "*"},
+            {"Sid": "Notify", "Effect": "Allow", "Action": "sns:Publish", "Resource": list(topic_arns)},
+        ],
+    }
 
 
 def bucket_state(s3, bucket):
@@ -84,8 +116,10 @@ def bucket_state(s3, bucket):
         if code in ("404", "NoSuchBucket", "NotFound"):
             return "missing"
         if code in ("403", "Forbidden", "AccessDenied"):
-            raise RuntimeError(f"bucket {bucket} exists but is not accessible with these credentials "
-                               f"(owned by another account?) — pass --bucket with a bucket you own") from e
+            raise RuntimeError(
+                f"bucket {bucket} exists but is not accessible with these credentials "
+                f"(owned by another account?) — pass --bucket with a bucket you own"
+            ) from e
         raise
 
 
@@ -101,15 +135,26 @@ def ensure_bucket(s3, bucket, region, created, reused):
         reused.append(f"s3-bucket:{bucket}")
         cli.log(f"reused bucket {bucket}")
     # Always private; tightening an existing bucket is safe and idempotent.
-    s3.put_public_access_block(Bucket=bucket, PublicAccessBlockConfiguration={
-        "BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
+    s3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        },
+    )
     try:
         s3.get_bucket_encryption(Bucket=bucket)  # keep an existing (possibly KMS) configuration untouched
     except Exception as e:
         if cli.error_code(e) != "ServerSideEncryptionConfigurationNotFoundError":
             raise
-        s3.put_bucket_encryption(Bucket=bucket, ServerSideEncryptionConfiguration={
-            "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]})
+        s3.put_bucket_encryption(
+            Bucket=bucket,
+            ServerSideEncryptionConfiguration={
+                "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+            },
+        )
         cli.log("enabled default encryption SSE-S3")
     ensure_tls_only(s3, bucket, cli.partition(region))
     ensure_intelligent_tiering(s3, bucket)
@@ -119,9 +164,14 @@ TLS_SID = f"{dc.ROLE_PREFIX}DenyInsecureTransport"
 
 
 def tls_only_statement(bucket, part="aws"):
-    return {"Sid": TLS_SID, "Effect": "Deny", "Principal": "*", "Action": "s3:*",
-            "Resource": [f"arn:{part}:s3:::{bucket}", f"arn:{part}:s3:::{bucket}/*"],
-            "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
+    return {
+        "Sid": TLS_SID,
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:*",
+        "Resource": [f"arn:{part}:s3:::{bucket}", f"arn:{part}:s3:::{bucket}/*"],
+        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+    }
 
 
 def ensure_tls_only(s3, bucket, part="aws"):
@@ -156,8 +206,15 @@ TIERING_RULE_PREFIX = f"{dc.TAG}-intelligent-tiering"
 def tiering_rules():
     """Move objects under the Studio prefixes to S3 Intelligent-Tiering right away: rarely used weights / old outputs drop to
     the infrequent tier and return on access, with no retrieval fee. Applies only to the Studio prefixes (PREFIXES), not other bucket data."""
-    return [{"ID": f"{TIERING_RULE_PREFIX}-{p}", "Status": "Enabled", "Filter": {"Prefix": f"{p}/"},
-             "Transitions": [{"Days": 0, "StorageClass": "INTELLIGENT_TIERING"}]} for p in PREFIXES]
+    return [
+        {
+            "ID": f"{TIERING_RULE_PREFIX}-{p}",
+            "Status": "Enabled",
+            "Filter": {"Prefix": f"{p}/"},
+            "Transitions": [{"Days": 0, "StorageClass": "INTELLIGENT_TIERING"}],
+        }
+        for p in PREFIXES
+    ]
 
 
 def ensure_intelligent_tiering(s3, bucket):
@@ -171,13 +228,20 @@ def ensure_intelligent_tiering(s3, bucket):
     others = [r for r in existing if not str(r.get("ID", "")).startswith(TIERING_RULE_PREFIX)]
     ours = [r for r in existing if str(r.get("ID", "")).startswith(TIERING_RULE_PREFIX)]
     wanted = tiering_rules()
-    norm = lambda rules: sorted(({k: r.get(k) for k in ("ID", "Status", "Filter", "Transitions")} for r in rules),  # noqa: E731
-                                key=lambda r: r["ID"])
+
+    def norm(rules):
+        return sorted(
+            ({k: r.get(k) for k in ("ID", "Status", "Filter", "Transitions")} for r in rules),
+            key=lambda r: r["ID"],
+        )
+
     if norm(ours) == norm(wanted):
         cli.log("S3 Intelligent-Tiering lifecycle rules already in place")
         return False
     s3.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": others + wanted})
-    cli.log(f"enabled S3 Intelligent-Tiering for {', '.join(p + '/' for p in PREFIXES)} (kept {len(others)} existing rule(s))")
+    cli.log(
+        f"enabled S3 Intelligent-Tiering for {', '.join(p + '/' for p in PREFIXES)} (kept {len(others)} existing rule(s))"
+    )
     return True
 
 
@@ -203,9 +267,13 @@ def ensure_role(iam, name, policy, created, reused, propagation_seconds=30, acco
     fresh = role is None
     trust = trust_policy(account)
     if fresh:
-        role = iam.create_role(**dc.role_boundary_kwargs(), RoleName=name, AssumeRolePolicyDocument=json.dumps(trust),
-                               Description="Kiloframe SageMaker async endpoints (least privilege)",
-                               Tags=[{"Key": dc.TAG, "Value": "execution-role"}])["Role"]
+        role = iam.create_role(
+            **dc.role_boundary_kwargs(),
+            RoleName=name,
+            AssumeRolePolicyDocument=json.dumps(trust),
+            Description="Kiloframe SageMaker async endpoints (least privilege)",
+            Tags=[{"Key": dc.TAG, "Value": "execution-role"}],
+        )["Role"]
         created.append(f"iam-role:{name}")
         cli.log(f"created IAM role {name}")
     else:
@@ -215,7 +283,9 @@ def ensure_role(iam, name, policy, created, reused, propagation_seconds=30, acco
     changed = fresh or _current_inline_policy(iam, name) != policy
     if changed:
         iam.put_role_policy(RoleName=name, PolicyName=POLICY_NAME, PolicyDocument=json.dumps(policy))
-        cli.log(f"IAM role {name} policy {'created' if fresh else 'updated'}; waiting {propagation_seconds}s for IAM propagation")
+        cli.log(
+            f"IAM role {name} policy {'created' if fresh else 'updated'}; waiting {propagation_seconds}s for IAM propagation"
+        )
         cli.SLEEP(propagation_seconds)
     else:
         cli.log(f"reused IAM role {name} (policy unchanged)")
@@ -244,30 +314,58 @@ def main(argv=None):
     if args.dry_run:
         notif = sn.inspect(session, args.name_prefix, account)
         role = get_role(iam, args.role_name)
-        state = {f"s3-bucket:{bucket}": bucket_state(s3, bucket) == "exists",
-                 f"iam-role:{args.role_name}": role is not None,
-                 **{k: (k in notif) for k in (f"sns-topic:{args.name_prefix}-success", f"sns-topic:{args.name_prefix}-error",
-                                              f"sqs-queue:{args.name_prefix}-notifications")}}
+        state = {
+            f"s3-bucket:{bucket}": bucket_state(s3, bucket) == "exists",
+            f"iam-role:{args.role_name}": role is not None,
+            **{
+                k: (k in notif)
+                for k in (
+                    f"sns-topic:{args.name_prefix}-success",
+                    f"sns-topic:{args.name_prefix}-error",
+                    f"sqs-queue:{args.name_prefix}-notifications",
+                )
+            },
+        }
         for k, exists in state.items():
             cli.log(f"[dry-run] {'reuse' if exists else 'create'} {k}")
-        return {"dry_run": True, "region": region, "account": account, "bucket": bucket,
-                "role_arn": role["Arn"] if role else None,
-                "success_topic_arn": notif.get(f"sns-topic:{args.name_prefix}-success"),
-                "error_topic_arn": notif.get(f"sns-topic:{args.name_prefix}-error"),
-                "queue_url": notif.get(f"sqs-queue:{args.name_prefix}-notifications"),
-                "created": [k for k, v in state.items() if not v], "reused": [k for k, v in state.items() if v]}
+        return {
+            "dry_run": True,
+            "region": region,
+            "account": account,
+            "bucket": bucket,
+            "role_arn": role["Arn"] if role else None,
+            "success_topic_arn": notif.get(f"sns-topic:{args.name_prefix}-success"),
+            "error_topic_arn": notif.get(f"sns-topic:{args.name_prefix}-error"),
+            "queue_url": notif.get(f"sqs-queue:{args.name_prefix}-notifications"),
+            "created": [k for k, v in state.items() if not v],
+            "reused": [k for k, v in state.items() if v],
+        }
 
     created, reused = [], []
     ensure_bucket(s3, bucket, region, created, reused)
     notif = sn.setup(session, args.name_prefix, args.email, account=account)
     created += notif["created"]
     reused += notif["reused"]
-    policy = execution_policy(bucket=bucket, region=region, account=account, part=part,
-                              topic_arns=[notif["success_topic_arn"], notif["error_topic_arn"]])
+    policy = execution_policy(
+        bucket=bucket,
+        region=region,
+        account=account,
+        part=part,
+        topic_arns=[notif["success_topic_arn"], notif["error_topic_arn"]],
+    )
     role_arn = ensure_role(iam, args.role_name, policy, created, reused, account=account)
-    return {"region": region, "account": account, "bucket": bucket, "role_arn": role_arn, "policy_version": POLICY_VERSION,
-            "success_topic_arn": notif["success_topic_arn"], "error_topic_arn": notif["error_topic_arn"],
-            "queue_url": notif["queue_url"], "created": created, "reused": reused}
+    return {
+        "region": region,
+        "account": account,
+        "bucket": bucket,
+        "role_arn": role_arn,
+        "policy_version": POLICY_VERSION,
+        "success_topic_arn": notif["success_topic_arn"],
+        "error_topic_arn": notif["error_topic_arn"],
+        "queue_url": notif["queue_url"],
+        "created": created,
+        "reused": reused,
+    }
 
 
 if __name__ == "__main__":

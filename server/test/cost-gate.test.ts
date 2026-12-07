@@ -115,7 +115,9 @@ function nextEvent() {
 test('plan budget: one dialog for every paid step; later calls inside it run without asking; edits and feedback reach the agent', async () => {
   // Chat feedback: not approved, the agent gets what to change
   let ev = nextEvent();
-  let r = requestBudget('c1', [{ tool: 'compose_song', label: 'Theme song', args: { title: 'Lens', style: 'rap', lyrics: '[Verse]\nline one' } }]);
+  let r = requestBudget('c1', [
+    { tool: 'compose_song', label: 'Theme song', args: { title: 'Lens', style: 'rap', lyrics: '[Verse]\nline one' } },
+  ]);
   let d = await ev;
   assert.ok(d.plan && d.plan.items.length === 1);
   // still waiting: a reloaded page sees it again
@@ -160,7 +162,9 @@ test('songs: lyrics come first; the user reads / rewrites them in the dialog and
   assert.match(no.message, /lyrics/);
 
   const ev = nextEvent();
-  const r = requestBudget('c1', [{ tool: 'compose_song', label: 'Song', args: { title: 'Lens', style: 'rap, piano', lyrics: '[Verse]\nold line' } }]);
+  const r = requestBudget('c1', [
+    { tool: 'compose_song', label: 'Song', args: { title: 'Lens', style: 'rap, piano', lyrics: '[Verse]\nold line' } },
+  ]);
   const d = await ev;
   assert.equal(d.plan!.items[0].song.lyrics, '[Verse]\nold line');
   assert.equal(d.plan!.items[0].song.title, 'Lens');

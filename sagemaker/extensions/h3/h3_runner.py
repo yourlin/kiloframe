@@ -9,6 +9,7 @@ Variant fl2va handles t2va + fl2va; ref2va needs its own server (--model-variant
 Used by extensions/h3/byoc/serve.py (SageMaker, S3Storage) and extensions/h3/local_worker.py (LocalStorage).
 Contract: see extensions/h3/README.md.
 """
+
 from __future__ import annotations
 
 import json
@@ -62,8 +63,9 @@ def url_for_task(task, urls=None):
     urls = urls or server_urls()
     variant = "ref2va" if task == "ref2va" else "fl2va"
     if variant not in urls:
-        raise ValueError(f"task {task} needs an SGLang server with --model-variant {variant} "
-                         f"(enable it via H3_VARIANTS)")
+        raise ValueError(
+            f"task {task} needs an SGLang server with --model-variant {variant} (enable it via H3_VARIANTS)"
+        )
     return urls[variant]
 
 
@@ -79,8 +81,12 @@ def _http_only(url):
 
 def http_json(method, url, body=None, timeout=60):
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(_http_only(url), data=data, method=method,
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    req = urllib.request.Request(
+        _http_only(url),
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 # nosec B310 - local sglang, scheme checked by _http_only  # nosemgrep: dynamic-urllib-use-detected
         raw = resp.read()
         return json.loads(raw) if raw else {}
@@ -228,8 +234,13 @@ def try_cancel(base_url, video_id):
 # --------------------------------------------------------------------------------------------
 # Job execution
 # --------------------------------------------------------------------------------------------
-def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | None = None,
-            urls: dict | None = None, poll_interval: float | None = None) -> dict:
+def run_job(
+    payload: dict,
+    storage: rt.Storage,
+    reporter: rt.ProgressReporter | None = None,
+    urls: dict | None = None,
+    poll_interval: float | None = None,
+) -> dict:
     """Run one H3 job against SGLang. Never raises; returns the RESULT document."""
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="h3")
@@ -238,8 +249,17 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
     timeout = _env_float("H3_TIMEOUT_SECONDS", 3600)
     health_timeout = _env_float("H3_HEALTH_TIMEOUT", 60)
     mode_env = os.environ.get("H3_CONDITION_MODE", "presigned").lower()
-    result = {"task_id": task_id, "model": "h3", "mode": None, "status": "failed", "video": None,
-              "artifacts_prefix": None, "sglang_id": None, "timing": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "h3",
+        "mode": None,
+        "status": "failed",
+        "video": None,
+        "artifacts_prefix": None,
+        "sglang_id": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="h3-")
     base_url, video_id = None, None
@@ -294,8 +314,11 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
                 elapsed = time.monotonic() - gen_start
                 p = 0.0 if status == "queued" else min(elapsed / expected, 0.97) if expected > 0 else 0.0
             stage, frac = map_generation_progress(p)
-            label = {"encoding": "Encoding conditions" if status != "queued" else "Queued",
-                     "denoising": "Generating video + audio", "decoding": "Decoding video"}[stage]
+            label = {
+                "encoding": "Encoding conditions" if status != "queued" else "Queued",
+                "denoising": "Generating video + audio",
+                "decoding": "Decoding video",
+            }[stage]
             if stage != reporter.stage:
                 reporter.set_stage(stage, label=label)
             reporter.set_fraction(frac, message=status)
@@ -307,12 +330,32 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
         meta = ffprobe_meta(local_mp4)
         uri = storage.write_file("video.mp4", local_mp4, "video/mp4")
         reporter.set_fraction(0.6)
-        storage.write_bytes("request.json", json.dumps({"payload_request": req, "sglang_request": {
-            **body, "conditions": [{k: (v if k != "uri" or len(str(v)) < 2048 else "<inline>") for k, v in c.items()}
-                                   for c in body["conditions"]]}}, ensure_ascii=False, indent=2).encode(),
-                            "application/json")
-        result["video"] = {**storage.ref(uri), "format": "mp4", "seconds": meta.get("seconds"),
-                           "width": meta.get("width"), "height": meta.get("height"), "fps": meta.get("fps", 24)}
+        storage.write_bytes(
+            "request.json",
+            json.dumps(
+                {
+                    "payload_request": req,
+                    "sglang_request": {
+                        **body,
+                        "conditions": [
+                            {k: (v if k != "uri" or len(str(v)) < 2048 else "<inline>") for k, v in c.items()}
+                            for c in body["conditions"]
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ).encode(),
+            "application/json",
+        )
+        result["video"] = {
+            **storage.ref(uri),
+            "format": "mp4",
+            "seconds": meta.get("seconds"),
+            "width": meta.get("width"),
+            "height": meta.get("height"),
+            "fps": meta.get("fps", 24),
+        }
         result["status"] = "succeeded"
     except InterruptedError as exc:
         result["status"] = "cancelled"
@@ -327,8 +370,9 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
     result["artifacts_prefix"] = storage.artifacts_prefix()
     if result["status"] == "succeeded":
         try:
-            storage.write_bytes("result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(),
-                                "application/json")
+            storage.write_bytes(
+                "result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(), "application/json"
+            )
         except Exception as exc:
             logger.warning("could not write result.json: %s", exc)
     reporter.finish(result["status"], result["error"] or "done")

@@ -1056,7 +1056,9 @@ export async function registerRoutes(app: FastifyInstance) {
         req.user!.id,
         first.created_at,
       );
-      const u = msgs.find((m) => m.role === 'user' && !/^【(修改|再优化)(成片|音乐)】|^\[(Change|Polish) the (film|music)\]/.test(m.content ?? ''));
+      const u = msgs.find(
+        (m) => m.role === 'user' && !/^【(修改|再优化)(成片|音乐)】|^\[(Change|Polish) the (film|music)\]/.test(m.content ?? ''),
+      );
       if (u) {
         const said = msgs.filter((m) => m.role === 'assistant' && m.created_at > u.created_at).at(-1);
         ask = {
@@ -1141,12 +1143,12 @@ export async function registerRoutes(app: FastifyInstance) {
     const msg =
       musicMsg ||
       (b.polish
-      ? zh
-        ? `【再优化成片】内容不变，只做打磨：逐镜检查画面、节奏、字幕和配乐的衔接，挑最多 3 处最值得改的地方修好。${text ? `\n用户补充：${text}` : ''}\n${how}`
-        : `[Polish the film] Keep the content; check each scene's picture, pacing, captions and music fit and fix at most the 3 most worthwhile things.${text ? `\nThe user adds: ${text}` : ''}\n${how}`
-      : zh
-        ? `【修改成片】范围：${range}\n用户意见：${text}\n${how}`
-        : `[Change the film] Scope: ${range}\nThe user's request: ${text}\n${how}`);
+        ? zh
+          ? `【再优化成片】内容不变，只做打磨：逐镜检查画面、节奏、字幕和配乐的衔接，挑最多 3 处最值得改的地方修好。${text ? `\n用户补充：${text}` : ''}\n${how}`
+          : `[Polish the film] Keep the content; check each scene's picture, pacing, captions and music fit and fix at most the 3 most worthwhile things.${text ? `\nThe user adds: ${text}` : ''}\n${how}`
+        : zh
+          ? `【修改成片】范围：${range}\n用户意见：${text}\n${how}`
+          : `[Change the film] Scope: ${range}\nThe user's request: ${text}\n${how}`);
     const full = materials ? `${msg}\n\n${materials}` : msg;
     // The agent is still on the previous change: queue this one (sent when it is free), or stop it and go with this one
     if (busy) {
@@ -1311,7 +1313,14 @@ export async function registerRoutes(app: FastifyInstance) {
     if (exporting.has(id)) return reply.code(409).send({ error: 'busy' });
     exporting.add(id);
     try {
-      return { ok: true, ...(await exportDraft(spec)), clips: spec.clips.length, subtitles: spec.subtitles.length, music: !!spec.bgm, narration: spec.narration?.length ?? 0 };
+      return {
+        ok: true,
+        ...(await exportDraft(spec)),
+        clips: spec.clips.length,
+        subtitles: spec.subtitles.length,
+        music: !!spec.bgm,
+        narration: spec.narration?.length ?? 0,
+      };
     } catch (e) {
       req.log.warn({ err: e }, 'jianying export failed');
       return reply.code(500).send({ error: (e as Error).message });
@@ -1947,7 +1956,11 @@ export async function registerRoutes(app: FastifyInstance) {
           description: meta.description ?? meta.desc,
         };
         if (!x.file_path || !fs.existsSync(x.file_path) || !['image', 'video'].includes(x.kind))
-          return { ...info, images: [], note: x.kind === 'audio' ? 'Audio cannot be shown; go by its name, length and the user\'s note' : 'Nothing to show' };
+          return {
+            ...info,
+            images: [],
+            note: x.kind === 'audio' ? "Audio cannot be shown; go by its name, length and the user's note" : 'Nothing to show',
+          };
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-view-'));
         try {
           const shots: string[] = [];
@@ -2084,8 +2097,12 @@ export async function registerRoutes(app: FastifyInstance) {
           reuse: a.fresh ? undefined : { regenerate: Array.isArray(a.regenerate) ? a.regenerate.map(String) : [] },
         });
         if (scope.chatId) addMessage(scope.chatId, 'task', w.name, { taskId });
-        const kept = Object.values(json<Record<string, NodeRunState>>(get<{ node_states_json: string }>('SELECT node_states_json FROM tasks WHERE id = ?', taskId)!.node_states_json, {}))
-          .filter((x) => x.reusedFrom).length;
+        const kept = Object.values(
+          json<Record<string, NodeRunState>>(
+            get<{ node_states_json: string }>('SELECT node_states_json FROM tasks WHERE id = ?', taskId)!.node_states_json,
+            {},
+          ),
+        ).filter((x) => x.reusedFrom).length;
         return { task_id: taskId, reused_steps: kept };
       }
       case 'list_gen_sources': {
@@ -2156,9 +2173,10 @@ export async function registerRoutes(app: FastifyInstance) {
         const issues = validateGraph(graph, userLang(user));
         if (issues.length) return reply.code(400).send({ error: 'invalid graph', issues });
         // No workflow named: the chat's own workflow, so every version made in one conversation stays one work
-        const chatWf = !r.save.workflowId && scope.chatId
-          ? get<{ workflow_id: string | null }>('SELECT workflow_id FROM chats WHERE id = ?', scope.chatId)?.workflow_id
-          : null;
+        const chatWf =
+          !r.save.workflowId && scope.chatId
+            ? get<{ workflow_id: string | null }>('SELECT workflow_id FROM chats WHERE id = ?', scope.chatId)?.workflow_id
+            : null;
         const into =
           r.save.workflowId ||
           (chatWf && get<{ id: string }>('SELECT id FROM workflows WHERE id = ? AND project_id = ?', chatWf, p.id)?.id) ||

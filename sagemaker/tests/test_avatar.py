@@ -1,4 +1,5 @@
 """Digital-human image (InfiniteTalk): request validation, CLI, SDPA shim, wiring — no GPU needed."""
+
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +16,9 @@ class AvatarTests(unittest.TestCase):
         r = runner.validate({"input": {"uri": "s3://b/p.png"}, "audio": {"uri": "s3://b/v.wav"}})
         self.assertEqual((r["resolution"], r["steps"], r["seed"]), (480, 20, 42))
         self.assertTrue(r["prompt"])
-        self.assertEqual(runner.validate({"input": {"uri": "a"}, "audio": {"uri": "b"}, "resolution": 1080})["resolution"], 720)
+        self.assertEqual(
+            runner.validate({"input": {"uri": "a"}, "audio": {"uri": "b"}, "resolution": 1080})["resolution"], 720
+        )
         with self.assertRaises(ValueError):
             runner.validate({"input": {"uri": "a"}})
 
@@ -23,12 +26,19 @@ class AvatarTests(unittest.TestCase):
         w = {"ckpt": "/m/Wan", "wav2vec": "/m/w2v", "infinitetalk": "/m/it.safetensors"}
         cmd = runner.build_cmd(w, "in.json", "/tmp/out", {"resolution": 720, "steps": 20, "seed": 3}, 300)  # nosec B108 - path string passed to a command builder under test; no file is created
         self.assertIn("attn_shim.install()", cmd[2])
-        for flag, val in (("--size", "infinitetalk-720"), ("--mode", "streaming"), ("--max_frame_num", "300"), ("--base_seed", "3"),
-                          ("--infinitetalk_dir", "/m/it.safetensors"), ("--save_file", "/tmp/out")):  # nosec B108 - path string passed to a command builder under test; no file is created
+        for flag, val in (
+            ("--size", "infinitetalk-720"),
+            ("--mode", "streaming"),
+            ("--max_frame_num", "300"),
+            ("--base_seed", "3"),
+            ("--infinitetalk_dir", "/m/it.safetensors"),
+            ("--save_file", "/tmp/out"),
+        ):  # nosec B108 - path string passed to a command builder under test; no file is created
             self.assertEqual(cmd[cmd.index(flag) + 1], val)
 
     def test_memory_flags_follow_gpu_size(self):
         import os
+
         os.environ.pop("AVATAR_MEMORY", None)
         self.assertEqual(runner.memory_flags(95.0), [])  # g7e 96 GB: full speed, unchanged behaviour
         self.assertEqual(runner.memory_flags(None), [])
@@ -63,6 +73,7 @@ class AvatarTests(unittest.TestCase):
     def test_wiring(self):
         import build_image
         import stage_weights
+
         self.assertEqual(build_image.FLAVORS["avatar"]["buildspec"], "avatar/buildspec.yml")
         subdirs = [s["subdir"] for s in stage_weights.KEYS["infinitetalk"]["sources"]]
         self.assertEqual(subdirs, ["Wan2.1-I2V-14B-480P/", "chinese-wav2vec2-base/", "InfiniteTalk/"])
@@ -73,6 +84,7 @@ class AvatarTests(unittest.TestCase):
                 if "pip install" in line:
                     self.assertNotIn(bad, line, line)
         import deploy_video
+
         env = deploy_video.build_env(type("A", (), {"runtime": "avatar"})(), None)
         self.assertEqual(env["AVATAR_WEIGHTS_DIR"], "/opt/ml/model")
 
@@ -84,9 +96,11 @@ class ShimTests(unittest.TestCase):
         except ImportError:
             self.skipTest("torch not installed")
         import attn_shim
+
         attn_shim.install()
         import xformers.ops  # noqa: F401
         from xfuser.core.distributed import get_sequence_parallel_world_size
+
         self.assertEqual(get_sequence_parallel_world_size(), 1)
 
 

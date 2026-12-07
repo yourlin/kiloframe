@@ -65,7 +65,7 @@ async function readCapped(res: Response) {
 const tidy = (s: string) =>
   s
     .replace(/\r/g, '')
-    .replace(/[ \t ]+/g, ' ')
+    .replace(/[ \t\u00a0]+/g, ' ')
     .replace(/ *\n */g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

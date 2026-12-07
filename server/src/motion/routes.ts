@@ -132,7 +132,11 @@ export function registerMotionRoutes(app: FastifyInstance) {
     const ps = pluginSettings();
     const list = ps.enabled ? scannedPlugins().plugins.filter((x) => x.ok) : [];
     const isFx = (k: string) => /effect|fx/i.test(k);
-    return { enabled: ps.enabled, instruments: list.filter((x) => !isFx(String(x.kind))).length, effects: list.filter((x) => isFx(String(x.kind))).length };
+    return {
+      enabled: ps.enabled,
+      instruments: list.filter((x) => !isFx(String(x.kind))).length,
+      effects: list.filter((x) => isFx(String(x.kind))).length,
+    };
   });
 
   // Third-party audio plugins for muser (admin only, off by default)

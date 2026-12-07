@@ -411,7 +411,8 @@ registerStrings({
         polly: 'No deployment, called on AWS, billed per character; Mandarin, Cantonese, English, Japanese and Korean voices',
       },
       lyricsFirst: 'Lyrics first',
-      lyricsFirstHint: 'On: the agent shows you the lyrics first; edit them or ask for a rewrite, and the song is made only once you approve',
+      lyricsFirstHint:
+        'On: the agent shows you the lyrics first; edit them or ask for a rewrite, and the song is made only once you approve',
       boardHint:
         'On: the agent shows the storyboard (scene titles, narration, length, key visuals) for you to approve before making anything',
       specs: 'Specs',
@@ -522,7 +523,13 @@ export function specRows(t: T, d: Draft): [string, string, boolean][] {
     rows.push([t('ui.compose.voice'), d.voice === 'auto' ? auto : onOff(t, d.voice), d.voice !== 'auto']);
     rows.push([
       t('ui.compose.captions'),
-      d.captions === 'auto' ? auto : d.captions === 'soft' ? t('ui.compose.soft') : d.captions ? t('ui.compose.burned') : t('ui.compose.off'),
+      d.captions === 'auto'
+        ? auto
+        : d.captions === 'soft'
+          ? t('ui.compose.soft')
+          : d.captions
+            ? t('ui.compose.burned')
+            : t('ui.compose.off'),
       d.captions !== 'auto',
     ]);
     rows.push([t('ui.compose.bgm'), d.bgm === 'auto' ? auto : t(`compose.bgms.${d.bgm}`), d.bgm !== 'auto']);

@@ -14,6 +14,7 @@ These packages pin transformers 4.57, LatentSync pins 4.48, so speech runs in it
 torch from /opt/venv) inside speech_worker.py; serve.py talks to that worker over stdin/stdout.
 Models are loaded per job and released afterwards so the GPU is free for sd-cli between jobs.
 """
+
 from __future__ import annotations
 
 import gc
@@ -78,8 +79,15 @@ def validate_clone(req: dict) -> dict:
     speed = float(req.get("speed") or 1.0)
     if not 0.5 <= speed <= 2.0:
         raise ValueError("speed must be within 0.5..2.0")
-    return {"text": text, "clone": True, "ref_uri": str(ref["uri"]), "ref_text": str(ref["text"])[:500], "speed": speed,
-            "voice": "clone", "instruct": ""}
+    return {
+        "text": text,
+        "clone": True,
+        "ref_uri": str(ref["uri"]),
+        "ref_text": str(ref["text"])[:500],
+        "speed": speed,
+        "voice": "clone",
+        "instruct": "",
+    }
 
 
 def validate_asr(req: dict) -> dict:
@@ -116,7 +124,9 @@ def _ts(s: float) -> str:
 
 
 def to_srt(segments: list[dict]) -> str:
-    return "\n".join(f"{i + 1}\n{_ts(s['start'])} --> {_ts(s['end'])}\n{s['text'].strip()}\n" for i, s in enumerate(segments))
+    return "\n".join(
+        f"{i + 1}\n{_ts(s['start'])} --> {_ts(s['end'])}\n{s['text'].strip()}\n" for i, s in enumerate(segments)
+    )
 
 
 def group_segments(text: str, units: list[dict], line_chars: int = LINE_CHARS, gap: float = 0.8) -> list[dict]:
@@ -140,7 +150,7 @@ def group_segments(text: str, units: list[dict], line_chars: int = LINE_CHARS, g
         if not t:
             continue
         n = len(t)
-        brk = any(breaks[pos:pos + n]) if pos < len(breaks) else False
+        brk = any(breaks[pos : pos + n]) if pos < len(breaks) else False
         pos += n
         start, end = float(u.get("start", 0)), float(u.get("end", 0))
         sep = " " if (cur and re.match(r"[A-Za-z0-9]", t) and re.search(r"[A-Za-z0-9]$", cur["text"])) else ""
@@ -157,7 +167,10 @@ def group_segments(text: str, units: list[dict], line_chars: int = LINE_CHARS, g
             cur = None
     if cur:
         segs.append(cur)
-    return [{"start": round(s["start"], 3), "end": round(max(s["end"], s["start"] + 0.3), 3), "text": s["text"]} for s in segs]
+    return [
+        {"start": round(s["start"], 3), "end": round(max(s["end"], s["start"] + 0.3), 3), "text": s["text"]}
+        for s in segs
+    ]
 
 
 # --------------------------------------------------------------------------------------------
@@ -169,6 +182,7 @@ _DL_LOCK = threading.Lock()
 def _snapshot(repo, rev):
     """Serialised: the background prefetch and a job may ask for the same repo at the same time."""
     import huggingface_hub as hf  # noqa: PLC0415
+
     cache = os.environ.get("HF_HOME")
     with _DL_LOCK:
         return hf.snapshot_download(repo, revision=rev, cache_dir=f"{cache}/hub" if cache else None)
@@ -176,17 +190,20 @@ def _snapshot(repo, rev):
 
 def prefetch():
     """Download weights in the background at container start (does not gate /ping)."""
+
     def go():
         for repo, rev in ((TTS_REPO, TTS_REV), (ASR_REPO, ASR_REV), (ALIGN_REPO, ALIGN_REV), (CLONE_REPO, CLONE_REV)):
             try:
                 _snapshot(repo, rev)
             except Exception:  # noqa: BLE001 — retried by the job itself
                 logger.exception("prefetch %s failed", repo)
+
     threading.Thread(target=go, daemon=True, name="speech-prefetch").start()
 
 
 def _free(*objs):
     import torch  # noqa: PLC0415
+
     for o in objs:
         del o
     gc.collect()
@@ -196,14 +213,30 @@ def _free(*objs):
 
 def _dtype():
     import torch  # noqa: PLC0415
+
     return torch.bfloat16 if torch.cuda.is_available() else torch.float32
 
 
 def run_tts(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
-    reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges={"loading": (0, 0.3), "speaking": (0.3, 0.95), "uploading": (0.95, 1)}, model="video")
-    result = {"task_id": task_id, "model": "video", "mode": "tts", "status": "failed", "images": [], "video": None, "audio": None,
-              "artifacts_prefix": None, "timing": {}, "error": None}
+    reporter = reporter or rt.ProgressReporter(
+        task_id,
+        storage,
+        stage_ranges={"loading": (0, 0.3), "speaking": (0.3, 0.95), "uploading": (0.95, 1)},
+        model="video",
+    )
+    result = {
+        "task_id": task_id,
+        "model": "video",
+        "mode": "tts",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "audio": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="tts-")
     model = None
@@ -213,12 +246,32 @@ def run_tts(payload: dict, storage, reporter=None) -> dict:
         import numpy as np  # noqa: PLC0415
         import soundfile as sf  # noqa: PLC0415
         from qwen_tts import Qwen3TTSModel  # noqa: PLC0415
+
         ref = None
         if r.get("clone"):
             src = rt.fetch_uri(r["ref_uri"], workdir, storage.s3_client(), "in_ref")
             ref = os.path.join(workdir, "ref.wav")
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", src, "-vn", "-ac", "1", "-ar", "24000", "-t", "30", ref],
-                           check=True, timeout=300)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    src,
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "24000",
+                    "-t",
+                    "30",
+                    ref,
+                ],
+                check=True,
+                timeout=300,
+            )
         with _LOCK:
             repo, rev = (CLONE_REPO, CLONE_REV) if ref else (TTS_REPO, TTS_REV)
             model = Qwen3TTSModel.from_pretrained(_snapshot(repo, rev), device_map="cuda:0", dtype=_dtype())
@@ -233,8 +286,9 @@ def run_tts(payload: dict, storage, reporter=None) -> dict:
                 if ref:
                     wavs, sr = model.generate_voice_clone(text=chunk, language="Auto", voice_clone_prompt=prompt)
                 else:
-                    wavs, sr = model.generate_custom_voice(text=chunk, language="Auto", speaker=r["voice"],
-                                                           instruct=r["instruct"] or None)
+                    wavs, sr = model.generate_custom_voice(
+                        text=chunk, language="Auto", speaker=r["voice"], instruct=r["instruct"] or None
+                    )
                 pieces.append(np.asarray(wavs[0], dtype=np.float32))
                 pieces.append(np.zeros(int(sr * 0.25), dtype=np.float32))
                 reporter.set_count(i + 1, len(chunks))
@@ -245,16 +299,29 @@ def run_tts(payload: dict, storage, reporter=None) -> dict:
         sf.write(raw, audio, sr)
         out = os.path.join(workdir, "voice.wav")
         if abs(r["speed"] - 1.0) > 0.01:  # pitch-preserving tempo change
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-filter:a", f"atempo={r['speed']:.3f}", out],
-                           check=True, timeout=300)
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-filter:a", f"atempo={r['speed']:.3f}", out],
+                check=True,
+                timeout=300,
+            )
         else:
             shutil.move(raw, out)
         info = sf.info(out)
         reporter.set_stage("uploading", label="Uploading")
         uri = storage.write_file("voice.wav", out, "audio/wav")
-        result["audio"] = {**storage.ref(uri), "format": "wav", "seconds": round(info.duration, 3), "sample_rate": info.samplerate}
-        result["tts"] = {"engine": "qwen-clone" if ref else "qwen", "voice": r["voice"], "speed": r["speed"], "instruct": r["instruct"],
-                         "chars": len(r["text"])}
+        result["audio"] = {
+            **storage.ref(uri),
+            "format": "wav",
+            "seconds": round(info.duration, 3),
+            "sample_rate": info.samplerate,
+        }
+        result["tts"] = {
+            "engine": "qwen-clone" if ref else "qwen",
+            "voice": r["voice"],
+            "speed": r["speed"],
+            "instruct": r["instruct"],
+            "chars": len(r["text"]),
+        }
         result["status"] = "succeeded"
     except InterruptedError:
         result["status"], result["error"] = "cancelled", "cancelled"
@@ -273,9 +340,25 @@ def run_tts(payload: dict, storage, reporter=None) -> dict:
 
 def run_asr(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
-    reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges={"loading": (0, 0.3), "transcribing": (0.3, 0.97), "uploading": (0.97, 1)}, model="video")
-    result = {"task_id": task_id, "model": "video", "mode": "asr", "status": "failed", "images": [], "video": None, "audio": None,
-              "transcript": None, "artifacts_prefix": None, "timing": {}, "error": None}
+    reporter = reporter or rt.ProgressReporter(
+        task_id,
+        storage,
+        stage_ranges={"loading": (0, 0.3), "transcribing": (0.3, 0.97), "uploading": (0.97, 1)},
+        model="video",
+    )
+    result = {
+        "task_id": task_id,
+        "model": "video",
+        "mode": "asr",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "audio": None,
+        "transcript": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="asr-")
     model = None
@@ -284,21 +367,50 @@ def run_asr(payload: dict, storage, reporter=None) -> dict:
         reporter.set_stage("loading", label="Loading Qwen3-ASR")
         src = rt.fetch_uri(r["uri"], workdir, storage.s3_client(), "source")
         wav = os.path.join(workdir, "audio.wav")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", src, "-vn", "-ac", "1", "-ar", "16000",
-                        "-t", str(MAX_ASR_SECONDS), wav], check=True, timeout=600)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-i",
+                src,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-t",
+                str(MAX_ASR_SECONDS),
+                wav,
+            ],
+            check=True,
+            timeout=600,
+        )
         from qwen_asr import Qwen3ASRModel  # noqa: PLC0415
+
         with _LOCK:
             model = Qwen3ASRModel.from_pretrained(
-                _snapshot(ASR_REPO, ASR_REV), dtype=_dtype(), device_map="cuda:0", max_new_tokens=4096,
-                forced_aligner=_snapshot(ALIGN_REPO, ALIGN_REV), forced_aligner_kwargs={"dtype": _dtype(), "device_map": "cuda:0"})
+                _snapshot(ASR_REPO, ASR_REV),
+                dtype=_dtype(),
+                device_map="cuda:0",
+                max_new_tokens=4096,
+                forced_aligner=_snapshot(ALIGN_REPO, ALIGN_REV),
+                forced_aligner_kwargs={"dtype": _dtype(), "device_map": "cuda:0"},
+            )
             result["timing"]["load_seconds"] = round(time.perf_counter() - start, 3)
             if reporter.cancelled():
                 raise InterruptedError("cancelled")
             reporter.set_stage("transcribing", label="Transcribing + aligning")
-            out = model.transcribe(audio=wav, language=LANGS.get(r["language"]) if r["language"] else None, return_time_stamps=True)
+            out = model.transcribe(
+                audio=wav, language=LANGS.get(r["language"]) if r["language"] else None, return_time_stamps=True
+            )
         res = out[0]
-        units = [{"text": getattr(u, "text", ""), "start": getattr(u, "start_time", 0), "end": getattr(u, "end_time", 0)}
-                 for u in (res.time_stamps or [])]
+        units = [
+            {"text": getattr(u, "text", ""), "start": getattr(u, "start_time", 0), "end": getattr(u, "end_time", 0)}
+            for u in (res.time_stamps or [])
+        ]
         segments = group_segments(res.text or "", units)
         srt = to_srt(segments)
         reporter.set_stage("uploading", label="Uploading")

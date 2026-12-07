@@ -500,7 +500,7 @@ const MOODS: Record<Mood, MoodDef> = {
         part: (k, r) =>
           k === 'end'
             ? held('c', 3, 0.5)
-            : { chordal: pick(r, ["1 5 8 5 3' 5 8 5", "1 . 5 . 8 . 5 ."]), step: 0.5, octave: 3, velocity: k === 'b' ? 0.5 : 0.4 },
+            : { chordal: pick(r, ["1 5 8 5 3' 5 8 5", '1 . 5 . 8 . 5 .']), step: 0.5, octave: 3, velocity: k === 'b' ? 0.5 : 0.4 },
       },
       {
         name: 'cello',
@@ -517,7 +517,13 @@ const MOODS: Record<Mood, MoodDef> = {
             transform: [{ vary: 0.25 }],
           }),
       },
-      { name: 'strings', instrument: 'strings.ensemble', gain_db: -14, effects: [room(0.45, 3.5, 0.8)], part: (k) => on(['b', 'end'], k, pad(4, 0.45)) },
+      {
+        name: 'strings',
+        instrument: 'strings.ensemble',
+        gain_db: -14,
+        effects: [room(0.45, 3.5, 0.8)],
+        part: (k) => on(['b', 'end'], k, pad(4, 0.45)),
+      },
       { name: 'bass', instrument: 'strings.contrabass', gain_db: -12, part: (k) => on(['a', 'b', 'outro', 'end'], k, held('1', 2, 0.5)) },
     ],
   },
@@ -537,14 +543,25 @@ const MOODS: Record<Mood, MoodDef> = {
             ? pad(3, 0.85)
             : on(['intro', 'a', 'outro', 'break'], k, { chordal: '1 1 1 1 5 5 5 5', step: 0.25, octave: 3, velocity: 0.6 }),
       },
-      { name: 'choir', instrument: 'choir.aah', gain_db: -11, effects: [room(0.5, 4, 0.85)], part: (k) => on(['b', 'end'], k, pad(4, 0.6)) },
+      {
+        name: 'choir',
+        instrument: 'choir.aah',
+        gain_db: -11,
+        effects: [room(0.5, 4, 0.85)],
+        part: (k) => on(['b', 'end'], k, pad(4, 0.6)),
+      },
       {
         name: 'brass',
         instrument: 'poly.fanfare',
         gain_db: -10,
         effects: [room(0.35, 2.6)],
         part: (k, r) =>
-          on(['b'], k, { chordal: pick(r, ['1 - - 5 8 - - - 7 - 5 - 8 - - -', '5 - 8 - 9 - 8 - 5 - - - 3 - - -']), step: 0.5, octave: 4, velocity: 0.7 }),
+          on(['b'], k, {
+            chordal: pick(r, ['1 - - 5 8 - - - 7 - 5 - 8 - - -', '5 - 8 - 9 - 8 - 5 - - - 3 - - -']),
+            step: 0.5,
+            octave: 4,
+            velocity: 0.7,
+          }),
       },
       { name: 'low', instrument: 'strings.contrabass', gain_db: -9, part: (k) => on(['a', 'b', 'outro', 'end'], k, held('1', 1, 0.7)) },
       {
@@ -571,7 +588,14 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -7,
         humanize: hum,
         part: (k, r) =>
-          k === 'end' ? held('1', 4, 0.6) : on(['intro', 'a', 'b', 'outro'], k, { chordal: pick(r, ['1 . 5 . 3 . 5 .', '8 . 5 . 3 5 1 .']), step: 0.5, octave: 4, velocity: 0.6 }),
+          k === 'end'
+            ? held('1', 4, 0.6)
+            : on(['intro', 'a', 'b', 'outro'], k, {
+                chordal: pick(r, ['1 . 5 . 3 . 5 .', '8 . 5 . 3 5 1 .']),
+                step: 0.5,
+                octave: 4,
+                velocity: 0.6,
+              }),
       },
       {
         name: 'glock',
@@ -579,17 +603,40 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -11,
         effects: [room(0.25, 1.4)],
         part: (k, r) =>
-          on(['a', 'b'], k, { chordal: pick(r, ['5 . 8 . 9 . 8 5', '3 5 8 . 5 . 3 .']), step: 0.5, octave: 5, velocity: 0.5, transform: [{ vary: 0.3 }] }),
+          on(['a', 'b'], k, {
+            chordal: pick(r, ['5 . 8 . 9 . 8 5', '3 5 8 . 5 . 3 .']),
+            step: 0.5,
+            octave: 5,
+            velocity: 0.5,
+            transform: [{ vary: 0.3 }],
+          }),
       },
       {
         name: 'clarinet',
         instrument: 'wind.clarinet',
         gain_db: -10,
         humanize: hum,
-        part: (k, r) => on(['b'], k, { chordal: pick(r, ['1 - 3 - 5 - 3 - 8 - 5 - 3 - - -', '5 - 3 - 1 - 3 - 5 - 8 - 5 - - -']), step: 0.5, octave: 4, velocity: 0.55 }),
+        part: (k, r) =>
+          on(['b'], k, {
+            chordal: pick(r, ['1 - 3 - 5 - 3 - 8 - 5 - 3 - - -', '5 - 3 - 1 - 3 - 5 - 8 - 5 - - -']),
+            step: 0.5,
+            octave: 4,
+            velocity: 0.55,
+          }),
       },
-      { name: 'bass', instrument: 'strings.contrabass_pizz', gain_db: -8, part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 . 5 . 1 . 5 .', step: 0.5, octave: 2, velocity: 0.65 })) },
-      { name: 'perc', instrument: 'drums.cr78', gain_db: -14, part: (k) => on(['a', 'b'], k, { grid: { rim: '..x...x...x...x.', shaker: 'x.x.x.x.x.x.x.x.' } }) },
+      {
+        name: 'bass',
+        instrument: 'strings.contrabass_pizz',
+        gain_db: -8,
+        part: (k) =>
+          k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 . 5 . 1 . 5 .', step: 0.5, octave: 2, velocity: 0.65 }),
+      },
+      {
+        name: 'perc',
+        instrument: 'drums.cr78',
+        gain_db: -14,
+        part: (k) => on(['a', 'b'], k, { grid: { rim: '..x...x...x...x.', shaker: 'x.x.x.x.x.x.x.x.' } }),
+      },
     ],
   },
   mystery: {
@@ -605,11 +652,28 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -10,
         humanize: hum,
         effects: [room(0.55, 4, 0.85)],
-        part: (k, r) => on(['a', 'b', 'break'], k, { chordal: pick(r, ["1 . . 5 . . 8 . . 7 . . 5 . . .", "8 . . . 6 . . . 5 . . . 3 . . ."]), step: 0.5, octave: 5, velocity: 0.45, transform: [{ vary: 0.35 }] }),
+        part: (k, r) =>
+          on(['a', 'b', 'break'], k, {
+            chordal: pick(r, ['1 . . 5 . . 8 . . 7 . . 5 . . .', '8 . . . 6 . . . 5 . . . 3 . . .']),
+            step: 0.5,
+            octave: 5,
+            velocity: 0.45,
+            transform: [{ vary: 0.35 }],
+          }),
       },
-      { name: 'pizz', instrument: 'strings.contrabass_pizz', gain_db: -9, part: (k) => on(['a', 'b', 'outro'], k, { chordal: '1 . . . . . 5 . 1 . . . . . . .', step: 0.5, octave: 2, velocity: 0.55 }) },
+      {
+        name: 'pizz',
+        instrument: 'strings.contrabass_pizz',
+        gain_db: -9,
+        part: (k) => on(['a', 'b', 'outro'], k, { chordal: '1 . . . . . 5 . 1 . . . . . . .', step: 0.5, octave: 2, velocity: 0.55 }),
+      },
       { name: 'shimmer', instrument: 'poly.shimmer_pad', gain_db: -15, part: (k) => on(['b', 'end'], k, pad(4, 0.4)) },
-      { name: 'ticks', instrument: 'drums.cr78', gain_db: -16, part: (k) => on(['b'], k, { grid: { rim: '....x.......x..x', hat: '..x...x...x...x.' } }) },
+      {
+        name: 'ticks',
+        instrument: 'drums.cr78',
+        gain_db: -16,
+        part: (k) => on(['b'], k, { grid: { rim: '....x.......x..x', hat: '..x...x...x...x.' } }),
+      },
     ],
   },
   romantic: {
@@ -624,16 +688,32 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -7,
         humanize: hum,
         effects: [room(0.4, 3)],
-        part: (k, r) => (k === 'end' ? held('c', 4, 0.55) : { chordal: pick(r, ["1 5 8 3' 5' 3' 8 5", "1 5 3' 5 8 5 3' 5"]), step: 0.5, octave: 3, velocity: 0.5 }),
+        part: (k, r) =>
+          k === 'end'
+            ? held('c', 4, 0.55)
+            : { chordal: pick(r, ["1 5 8 3' 5' 3' 8 5", "1 5 3' 5 8 5 3' 5"]), step: 0.5, octave: 3, velocity: 0.5 },
       },
-      { name: 'strings', instrument: 'strings.ensemble', gain_db: -11, effects: [room(0.45, 3.2, 0.8)], part: (k) => on(['a', 'b', 'outro', 'end'], k, pad(4, k === 'b' ? 0.7 : 0.45)) },
+      {
+        name: 'strings',
+        instrument: 'strings.ensemble',
+        gain_db: -11,
+        effects: [room(0.45, 3.2, 0.8)],
+        part: (k) => on(['a', 'b', 'outro', 'end'], k, pad(4, k === 'b' ? 0.7 : 0.45)),
+      },
       {
         name: 'flute',
         instrument: 'wind.flute',
         gain_db: -9,
         humanize: hum,
         effects: [room(0.35, 2.6)],
-        part: (k, r) => on(['b'], k, { chordal: pick(r, ['3 - - - 5 - 8 - 9 - 8 - 5 - - -', '8 - - 9 8 - 5 - 3 - 5 - 8 - - -']), step: 0.5, octave: 5, velocity: 0.5, transform: [{ vary: 0.25 }] }),
+        part: (k, r) =>
+          on(['b'], k, {
+            chordal: pick(r, ['3 - - - 5 - 8 - 9 - 8 - 5 - - -', '8 - - 9 8 - 5 - 3 - 5 - 8 - - -']),
+            step: 0.5,
+            octave: 5,
+            velocity: 0.5,
+            transform: [{ vary: 0.25 }],
+          }),
       },
       { name: 'cello', instrument: 'strings.cello', gain_db: -11, part: (k) => on(['a', 'b', 'outro', 'end'], k, held('1', 2, 0.5)) },
     ],
@@ -650,18 +730,38 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -7,
         humanize: { timing_ms: 14, drift: 0.6, velocity: 0.12 },
         effects: [{ type: 'chorus', mix: 0.35 }, room(0.3, 1.8)],
-        part: (k, r) => (k === 'end' ? held('c', 4, 0.55) : { chordal: pick(r, ['c - - - . . c .', 'c - - . c - . .']), step: 0.5, octave: 4, velocity: 0.5 }),
+        part: (k, r) =>
+          k === 'end'
+            ? held('c', 4, 0.55)
+            : { chordal: pick(r, ['c - - - . . c .', 'c - - . c - . .']), step: 0.5, octave: 4, velocity: 0.5 },
       },
-      { name: 'bass', instrument: 'bass.finger', gain_db: -8, part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 - - . 5 - 1 .', step: 0.5, octave: 2, velocity: 0.6 })) },
+      {
+        name: 'bass',
+        instrument: 'bass.finger',
+        gain_db: -8,
+        part: (k) =>
+          k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 - - . 5 - 1 .', step: 0.5, octave: 2, velocity: 0.6 }),
+      },
       {
         name: 'vibes',
         instrument: 'mallet.vibraphone',
         gain_db: -12,
         humanize: hum,
         effects: [room(0.35, 2.2)],
-        part: (k, r) => on(['b'], k, { chordal: pick(r, ['5 . 3 . 9 . 8 . . . 5 . 3 . . .', '8 . 9 . 5 . 3 . . . . . 5 . . .']), step: 0.5, octave: 5, velocity: 0.45 }),
+        part: (k, r) =>
+          on(['b'], k, {
+            chordal: pick(r, ['5 . 3 . 9 . 8 . . . 5 . 3 . . .', '8 . 9 . 5 . 3 . . . . . 5 . . .']),
+            step: 0.5,
+            octave: 5,
+            velocity: 0.45,
+          }),
       },
-      { name: 'drums', instrument: 'drums.lofi', gain_db: -10, part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'lofi', complexity: 0.35, intensity: 0.4 } }) },
+      {
+        name: 'drums',
+        instrument: 'drums.lofi',
+        gain_db: -10,
+        part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'lofi', complexity: 0.35, intensity: 0.4 } }),
+      },
     ],
   },
   chinese: {
@@ -680,7 +780,12 @@ const MOODS: Record<Mood, MoodDef> = {
         part: (k, r) =>
           k === 'end'
             ? held('1', 3, 0.6)
-            : on(['intro', 'a', 'b', 'outro'], k, { chordal: pick(r, ['1 2 3 5 6 5 3 2', '1 3 5 6 8 6 5 3', '6 5 3 2 1 2 3 5']), step: 0.5, octave: 4, velocity: 0.55 }),
+            : on(['intro', 'a', 'b', 'outro'], k, {
+                chordal: pick(r, ['1 2 3 5 6 5 3 2', '1 3 5 6 8 6 5 3', '6 5 3 2 1 2 3 5']),
+                step: 0.5,
+                octave: 4,
+                velocity: 0.55,
+              }),
       },
       {
         name: 'flute',
@@ -688,11 +793,34 @@ const MOODS: Record<Mood, MoodDef> = {
         gain_db: -8,
         humanize: hum,
         effects: [room(0.45, 3)],
-        part: (k, r) => on(['b'], k, { chordal: pick(r, ['5 - 6 5 3 - - - 2 - 3 5 6 - - -', '8 - 6 - 5 - 3 5 6 - 5 - 3 - - -']), step: 0.5, octave: 5, velocity: 0.55, transform: [{ vary: 0.2 }] }),
+        part: (k, r) =>
+          on(['b'], k, {
+            chordal: pick(r, ['5 - 6 5 3 - - - 2 - 3 5 6 - - -', '8 - 6 - 5 - 3 5 6 - 5 - 3 - - -']),
+            step: 0.5,
+            octave: 5,
+            velocity: 0.55,
+            transform: [{ vary: 0.2 }],
+          }),
       },
-      { name: 'kalimba', instrument: 'mallet.kalimba', gain_db: -13, part: (k) => on(['a', 'break'], k, { chordal: '1 . 5 . 8 . 5 .', step: 0.5, octave: 5, velocity: 0.4 }) },
-      { name: 'strings', instrument: 'strings.ensemble', gain_db: -14, effects: [room(0.4, 3)], part: (k) => on(['b', 'end'], k, pad(3, 0.45)) },
-      { name: 'drum', instrument: 'drums.acoustic', gain_db: -14, part: (k) => on(['b'], k, { grid: { floor_tom: 'x.......x...x...', rim: '....x.......x...' } }) },
+      {
+        name: 'kalimba',
+        instrument: 'mallet.kalimba',
+        gain_db: -13,
+        part: (k) => on(['a', 'break'], k, { chordal: '1 . 5 . 8 . 5 .', step: 0.5, octave: 5, velocity: 0.4 }),
+      },
+      {
+        name: 'strings',
+        instrument: 'strings.ensemble',
+        gain_db: -14,
+        effects: [room(0.4, 3)],
+        part: (k) => on(['b', 'end'], k, pad(3, 0.45)),
+      },
+      {
+        name: 'drum',
+        instrument: 'drums.acoustic',
+        gain_db: -14,
+        part: (k) => on(['b'], k, { grid: { floor_tom: 'x.......x...x...', rim: '....x.......x...' } }),
+      },
     ],
   },
   chiptune: {
@@ -706,11 +834,34 @@ const MOODS: Record<Mood, MoodDef> = {
         instrument: 'poly.chiptune',
         gain_db: -10,
         part: (k, r) =>
-          k === 'end' ? held('1', 5, 0.6) : on(['a', 'b'], k, { chordal: pick(r, ['1 3 5 8 5 3 1 3', '8 . 5 . 3 5 8 9', '5 5 8 5 3 5 1 .']), step: 0.25, octave: 5, velocity: 0.6 }),
+          k === 'end'
+            ? held('1', 5, 0.6)
+            : on(['a', 'b'], k, {
+                chordal: pick(r, ['1 3 5 8 5 3 1 3', '8 . 5 . 3 5 8 9', '5 5 8 5 3 5 1 .']),
+                step: 0.25,
+                octave: 5,
+                velocity: 0.6,
+              }),
       },
-      { name: 'arp', instrument: 'poly.square_lead', gain_db: -15, part: (k) => on(['intro', 'a', 'b', 'outro'], k, { chordal: '1 5 8 5 1 5 8 5', step: 0.25, octave: 4, velocity: 0.45 }) },
-      { name: 'bass', instrument: 'poly.garage_square', gain_db: -10, part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 . 1 . 5 . 1 .', step: 0.5, octave: 2, velocity: 0.6 })) },
-      { name: 'drums', instrument: 'drums.808', gain_db: -12, part: (k) => on(['a', 'b'], k, { grid: { kick: 'x...x...x...x...', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' } }) },
+      {
+        name: 'arp',
+        instrument: 'poly.square_lead',
+        gain_db: -15,
+        part: (k) => on(['intro', 'a', 'b', 'outro'], k, { chordal: '1 5 8 5 1 5 8 5', step: 0.25, octave: 4, velocity: 0.45 }),
+      },
+      {
+        name: 'bass',
+        instrument: 'poly.garage_square',
+        gain_db: -10,
+        part: (k) =>
+          k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 . 1 . 5 . 1 .', step: 0.5, octave: 2, velocity: 0.6 }),
+      },
+      {
+        name: 'drums',
+        instrument: 'drums.808',
+        gain_db: -12,
+        part: (k) => on(['a', 'b'], k, { grid: { kick: 'x...x...x...x...', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' } }),
+      },
     ],
   },
   edm: {
@@ -719,10 +870,37 @@ const MOODS: Record<Mood, MoodDef> = {
     keys: ['Am', 'Fm', 'Gm', 'Cm', 'Dm', 'Em', 'Bm'],
     colour: false,
     tracks: [
-      { name: 'supersaw', instrument: 'poly.trance_supersaw', gain_db: -12, effects: [room(0.25, 1.6)], part: (k) => on(['b', 'end'], k, { chordal: 'c . c . c . c .', step: 0.5, octave: 4, velocity: 0.6 }) },
-      { name: 'pluck', instrument: 'poly.house_pluck', gain_db: -10, part: (k, r) => on(['intro', 'a', 'break'], k, { chordal: pick(r, ['1 . 5 8 . 5 3 .', '8 . 5 . 3 5 . 1']), step: 0.25, octave: 4, velocity: 0.55 }) },
-      { name: 'bass', instrument: 'poly.rolling_bass', gain_db: -8, part: (k) => on(['a', 'b', 'outro'], k, { chordal: '. 1 . 1 . 1 . 1', step: 0.5, octave: 2, velocity: 0.65 }) },
-      { name: 'drums', instrument: 'drums.house', gain_db: -9, part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'house_basic', complexity: 0.4, intensity: k === 'b' ? 0.7 : 0.45 } }) },
+      {
+        name: 'supersaw',
+        instrument: 'poly.trance_supersaw',
+        gain_db: -12,
+        effects: [room(0.25, 1.6)],
+        part: (k) => on(['b', 'end'], k, { chordal: 'c . c . c . c .', step: 0.5, octave: 4, velocity: 0.6 }),
+      },
+      {
+        name: 'pluck',
+        instrument: 'poly.house_pluck',
+        gain_db: -10,
+        part: (k, r) =>
+          on(['intro', 'a', 'break'], k, {
+            chordal: pick(r, ['1 . 5 8 . 5 3 .', '8 . 5 . 3 5 . 1']),
+            step: 0.25,
+            octave: 4,
+            velocity: 0.55,
+          }),
+      },
+      {
+        name: 'bass',
+        instrument: 'poly.rolling_bass',
+        gain_db: -8,
+        part: (k) => on(['a', 'b', 'outro'], k, { chordal: '. 1 . 1 . 1 . 1', step: 0.5, octave: 2, velocity: 0.65 }),
+      },
+      {
+        name: 'drums',
+        instrument: 'drums.house',
+        gain_db: -9,
+        part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'house_basic', complexity: 0.4, intensity: k === 'b' ? 0.7 : 0.45 } }),
+      },
     ],
   },
   jazz: {
@@ -731,17 +909,44 @@ const MOODS: Record<Mood, MoodDef> = {
     keys: ['F', 'Bb', 'Eb', 'C', 'G', 'Ab', 'D'],
     colour: true,
     tracks: [
-      { name: 'keys', instrument: 'poly.fm_electric_piano', gain_db: -9, humanize: hum, part: (k) => (k === 'end' ? held('c', 4, 0.5) : on(['a', 'b', 'outro'], k, { chordal: '. c . . . c . .', step: 0.5, octave: 4, velocity: 0.45 })) },
-      { name: 'bass', instrument: 'bass.finger', gain_db: -8, humanize: hum, part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 3 5 6', step: 1, octave: 2, velocity: 0.6 })) },
+      {
+        name: 'keys',
+        instrument: 'poly.fm_electric_piano',
+        gain_db: -9,
+        humanize: hum,
+        part: (k) =>
+          k === 'end'
+            ? held('c', 4, 0.5)
+            : on(['a', 'b', 'outro'], k, { chordal: '. c . . . c . .', step: 0.5, octave: 4, velocity: 0.45 }),
+      },
+      {
+        name: 'bass',
+        instrument: 'bass.finger',
+        gain_db: -8,
+        humanize: hum,
+        part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 3 5 6', step: 1, octave: 2, velocity: 0.6 })),
+      },
       {
         name: 'sax',
         instrument: 'wind.sax',
         gain_db: -9,
         humanize: hum,
         effects: [room(0.3, 2)],
-        part: (k, r) => on(['b'], k, { chordal: pick(r, ['5 - 6 5 3 - 2 - 1 - - - 3 5 6 -', '8 - 7 - 6 5 3 - 5 - - - 6 - 8 -']), step: 0.5, octave: 4, velocity: 0.55, transform: [{ vary: 0.3 }] }),
+        part: (k, r) =>
+          on(['b'], k, {
+            chordal: pick(r, ['5 - 6 5 3 - 2 - 1 - - - 3 5 6 -', '8 - 7 - 6 5 3 - 5 - - - 6 - 8 -']),
+            step: 0.5,
+            octave: 4,
+            velocity: 0.55,
+            transform: [{ vary: 0.3 }],
+          }),
       },
-      { name: 'drums', instrument: 'drums.acoustic', gain_db: -13, part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'jazz_swing', complexity: 0.35, intensity: 0.35 } }) },
+      {
+        name: 'drums',
+        instrument: 'drums.acoustic',
+        gain_db: -13,
+        part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'jazz_swing', complexity: 0.35, intensity: 0.35 } }),
+      },
     ],
   },
   rock: {
@@ -750,10 +955,30 @@ const MOODS: Record<Mood, MoodDef> = {
     keys: ['E', 'A', 'D', 'G', 'C', 'B', 'F#'],
     colour: false,
     tracks: [
-      { name: 'guitar', instrument: 'guitar.steel', gain_db: -7, humanize: hum, part: (k) => (k === 'end' ? held('c', 3) : on(['a', 'b', 'outro'], k, { chordal: 'c c c c c c c c', step: 0.5, octave: 3, velocity: k === 'b' ? 0.75 : 0.55 })) },
+      {
+        name: 'guitar',
+        instrument: 'guitar.steel',
+        gain_db: -7,
+        humanize: hum,
+        part: (k) =>
+          k === 'end'
+            ? held('c', 3)
+            : on(['a', 'b', 'outro'], k, { chordal: 'c c c c c c c c', step: 0.5, octave: 3, velocity: k === 'b' ? 0.75 : 0.55 }),
+      },
       { name: 'organ', instrument: 'organ.full', gain_db: -15, part: (k) => on(['b', 'end'], k, pad(4, 0.5)) },
-      { name: 'bass', instrument: 'bass.finger', gain_db: -7, part: (k) => (k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 1 1 1 1 1 5 5', step: 0.5, octave: 2, velocity: 0.7 })) },
-      { name: 'drums', instrument: 'drums.acoustic', gain_db: -9, part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'rock_basic', complexity: 0.35, intensity: k === 'b' ? 0.75 : 0.5 } }) },
+      {
+        name: 'bass',
+        instrument: 'bass.finger',
+        gain_db: -7,
+        part: (k) =>
+          k === 'end' ? held('1', 2) : on(['a', 'b', 'outro'], k, { chordal: '1 1 1 1 1 1 5 5', step: 0.5, octave: 2, velocity: 0.7 }),
+      },
+      {
+        name: 'drums',
+        instrument: 'drums.acoustic',
+        gain_db: -9,
+        part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'rock_basic', complexity: 0.35, intensity: k === 'b' ? 0.75 : 0.5 } }),
+      },
     ],
   },
   hiphop: {
@@ -762,10 +987,35 @@ const MOODS: Record<Mood, MoodDef> = {
     keys: ['Cm', 'Am', 'Fm', 'Gm', 'Dm', 'Ebm', 'Bbm'],
     colour: true,
     tracks: [
-      { name: 'keys', instrument: 'poly.polysynth_piano', gain_db: -8, humanize: hum, effects: [room(0.2, 1.4)], part: (k, r) => (k === 'end' ? held('c', 4, 0.5) : on(['intro', 'a', 'b', 'outro'], k, { chordal: pick(r, ['c - . c - . . .', '1 5 8 . 3 . 5 .']), step: 0.5, octave: 4, velocity: 0.5 })) },
-      { name: 'bass', instrument: 'poly.808_glide', gain_db: -8, part: (k) => on(['a', 'b', 'outro'], k, { chordal: '1 - - . . 1 . 5', step: 0.5, octave: 1, velocity: 0.7 }) },
+      {
+        name: 'keys',
+        instrument: 'poly.polysynth_piano',
+        gain_db: -8,
+        humanize: hum,
+        effects: [room(0.2, 1.4)],
+        part: (k, r) =>
+          k === 'end'
+            ? held('c', 4, 0.5)
+            : on(['intro', 'a', 'b', 'outro'], k, {
+                chordal: pick(r, ['c - . c - . . .', '1 5 8 . 3 . 5 .']),
+                step: 0.5,
+                octave: 4,
+                velocity: 0.5,
+              }),
+      },
+      {
+        name: 'bass',
+        instrument: 'poly.808_glide',
+        gain_db: -8,
+        part: (k) => on(['a', 'b', 'outro'], k, { chordal: '1 - - . . 1 . 5', step: 0.5, octave: 1, velocity: 0.7 }),
+      },
       { name: 'strings', instrument: 'strings.ensemble', gain_db: -15, part: (k) => on(['b'], k, pad(4, 0.45)) },
-      { name: 'drums', instrument: 'drums.acoustic', gain_db: -9, part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'boom_bap', complexity: 0.35, intensity: 0.55 } }) },
+      {
+        name: 'drums',
+        instrument: 'drums.acoustic',
+        gain_db: -9,
+        part: (k) => on(['a', 'b', 'outro'], k, { drummer: { loop: 'boom_bap', complexity: 0.35, intensity: 0.55 } }),
+      },
     ],
   },
 };

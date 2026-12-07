@@ -1,4 +1,5 @@
 """infra/build_image.py (generic CodeBuild image builder) against fake boto3 clients; extension flavor discovery."""
+
 import contextlib
 import importlib.util
 import io
@@ -53,6 +54,7 @@ class Client:
         def call(**kw):
             self.w.calls.append((f"{self.svc}.{method}", kw))
             return impl(self, **kw)
+
         return call
 
     def _get_caller_identity(self):
@@ -76,9 +78,23 @@ class Client:
 
     def _get_role(self, RoleName):
         # existing role created before the aws:SourceAccount condition: its trust is tightened once
-        trust = getattr(self.w, "trust", {"Version": "2012-10-17", "Statement": [
-            {"Effect": "Allow", "Principal": {"Service": "codebuild.amazonaws.com"}, "Action": "sts:AssumeRole"}]})
-        return {"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{RoleName}", "RoleName": RoleName, "AssumeRolePolicyDocument": trust}}
+        trust = getattr(
+            self.w,
+            "trust",
+            {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {"Effect": "Allow", "Principal": {"Service": "codebuild.amazonaws.com"}, "Action": "sts:AssumeRole"}
+                ],
+            },
+        )
+        return {
+            "Role": {
+                "Arn": f"arn:aws:iam::{ACCOUNT}:role/{RoleName}",
+                "RoleName": RoleName,
+                "AssumeRolePolicyDocument": trust,
+            }
+        }
 
     def _update_assume_role_policy(self, RoleName, PolicyDocument):
         self.w.trust = json.loads(PolicyDocument)
@@ -128,7 +144,9 @@ class TagTests(unittest.TestCase):
             self.assertRegex(bi.source_hash(f), r"^[0-9a-f]{12}$")
 
     def test_build_args_change_tag(self):
-        self.assertNotEqual(bi.source_hash("image", {"DIFFUSERS_REF": "abc123"}), bi.source_hash("image", {"DIFFUSERS_REF": "def456"}))
+        self.assertNotEqual(
+            bi.source_hash("image", {"DIFFUSERS_REF": "abc123"}), bi.source_hash("image", {"DIFFUSERS_REF": "def456"})
+        )
         self.assertNotEqual(bi.source_hash("video", {"SDCPP_REF": "a"}), bi.source_hash("video", {"SDCPP_REF": "b"}))
 
     def test_flavors_have_distinct_tags(self):
@@ -160,13 +178,20 @@ class TagTests(unittest.TestCase):
 
 class ZipTests(unittest.TestCase):
     def test_zip_contains_every_dockerfile_copy_source(self):
-        dockerfiles = {"image": "image/byoc/Dockerfile", "video": "video/sdcpp/Dockerfile", "video-plus": "video/sdcpp/Dockerfile",
-                       "avatar": "avatar/Dockerfile", "music": "music/Dockerfile"}
+        dockerfiles = {
+            "image": "image/byoc/Dockerfile",
+            "video": "video/sdcpp/Dockerfile",
+            "video-plus": "video/sdcpp/Dockerfile",
+            "avatar": "avatar/Dockerfile",
+            "music": "music/Dockerfile",
+        }
         for flavor, df in dockerfiles.items():
             names = set(zipfile.ZipFile(io.BytesIO(bi.build_zip(flavor))).namelist())
             self.assertIn(df, names)
             self.assertIn(bi.FLAVORS[flavor]["buildspec"], names)
-            copies = [ln for ln in (ROOT / df).read_text().splitlines() if ln.startswith("COPY ") and "--from=" not in ln]
+            copies = [
+                ln for ln in (ROOT / df).read_text().splitlines() if ln.startswith("COPY ") and "--from=" not in ln
+            ]
             for src in [re.match(r"^COPY\s+(?:--\S+\s+)*(\S+)\s+\S+", ln).group(1) for ln in copies]:
                 if src.endswith("/"):
                     self.assertTrue(any(n.startswith(src) for n in names), f"{flavor}: {src}")
@@ -206,12 +231,24 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         self.assertEqual(bi.extension_files("sdcpp", self.tmp / "missing"), [])
 
     def test_extension_flavor_and_runner_files(self):
-        spec = {"prefix": "video", "buildspec": "x/buildspec.yml", "compute": "BUILD_GENERAL1_LARGE", "dirs": [], "files": [], "args": {}}
-        self.make_ext("demo", flavors={"demo-flavor": spec}, sdcpp={"ext_demo_runner.py": "CAPABILITY = 'demo'\n", ".hidden": "x"})
+        spec = {
+            "prefix": "video",
+            "buildspec": "x/buildspec.yml",
+            "compute": "BUILD_GENERAL1_LARGE",
+            "dirs": [],
+            "files": [],
+            "args": {},
+        }
+        self.make_ext(
+            "demo", flavors={"demo-flavor": spec}, sdcpp={"ext_demo_runner.py": "CAPABILITY = 'demo'\n", ".hidden": "x"}
+        )
         exts = bi.dc.load_extensions("flavors", root=self.tmp)
         self.assertEqual([e.EXTENSION_NAME for e in exts], ["demo"])
         flavors = bi.load_flavors(exts)
-        self.assertEqual((flavors["demo-flavor"]["repo"], flavors["demo-flavor"]["project"]), ("kiloframe-demo-flavor", "kiloframe-demo-flavor-build"))
+        self.assertEqual(
+            (flavors["demo-flavor"]["repo"], flavors["demo-flavor"]["project"]),
+            ("kiloframe-demo-flavor", "kiloframe-demo-flavor-build"),
+        )
         self.assertEqual([f.name for f in bi.extension_files("sdcpp", self.tmp)], ["ext_demo_runner.py"])
         with self.assertRaises(RuntimeError):  # extensions cannot shadow public flavors or aliases
             bi.load_flavors([type("E", (), {"FLAVORS": {"video": spec}, "EXTENSION_NAME": "bad"})])
@@ -233,16 +270,25 @@ class ExtensionDiscoveryTests(unittest.TestCase):
 
 class BuildTests(unittest.TestCase):
     def test_repo_project_prefix_per_flavor(self):
-        expect = {"image": ("kiloframe-image", "kiloframe-image-build", "image/build/", "BUILD_GENERAL1_LARGE"),
-                  "video": ("kiloframe-video", "kiloframe-video-build", "video/build/", "BUILD_GENERAL1_2XLARGE"),
-                  "video-plus": ("kiloframe-video-plus", "kiloframe-video-plus-build", "video/build/", "BUILD_GENERAL1_2XLARGE"),
-                  "avatar": ("kiloframe-avatar", "kiloframe-avatar-build", "video/build/", "BUILD_GENERAL1_LARGE")}
+        expect = {
+            "image": ("kiloframe-image", "kiloframe-image-build", "image/build/", "BUILD_GENERAL1_LARGE"),
+            "video": ("kiloframe-video", "kiloframe-video-build", "video/build/", "BUILD_GENERAL1_2XLARGE"),
+            "video-plus": (
+                "kiloframe-video-plus",
+                "kiloframe-video-plus-build",
+                "video/build/",
+                "BUILD_GENERAL1_2XLARGE",
+            ),
+            "avatar": ("kiloframe-avatar", "kiloframe-avatar-build", "video/build/", "BUILD_GENERAL1_LARGE"),
+        }
         for flavor, (repo, project, prefix, compute) in expect.items():
             w = World()
             code, kind, r, err = run(bi.main, ["--flavor", flavor, "--region", REGION], w)
             self.assertEqual((code, kind), (0, "MUSE_RESULT"), err)
             self.assertEqual(set(r), {"image_uri", "flavor", "repo", "tag", "skipped", "build_id"})
-            self.assertEqual((r["flavor"], r["repo"], r["skipped"], r["build_id"]), (flavor, repo, False, f"{project}:1"))
+            self.assertEqual(
+                (r["flavor"], r["repo"], r["skipped"], r["build_id"]), (flavor, repo, False, f"{project}:1")
+            )
             self.assertEqual(r["image_uri"], f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{repo}:{r['tag']}")
             self.assertIn(repo, w.repos)
             self.assertTrue(all(k.startswith(prefix) for k in w.objects))
@@ -261,14 +307,20 @@ class BuildTests(unittest.TestCase):
     def test_video_plus_build_args(self):
         w = World()
         run(bi.main, ["--flavor", "video-plus", "--region", REGION, "--sdcpp-ref", "abc"], w)
-        env = {e["name"]: e["value"] for e in next(kw for c, kw in w.calls if c == "codebuild.start_build")["environmentVariablesOverride"]}
+        env = {
+            e["name"]: e["value"]
+            for e in next(kw for c, kw in w.calls if c == "codebuild.start_build")["environmentVariablesOverride"]
+        }
         self.assertEqual((env["SDCPP_REF"], env["MUSE_EXTRAS"]), ("abc", "upscale,lipsync,speech,separate"))
         self.assertNotIn("SGLANG_IMAGE", env)
 
     def test_image_build_passes_diffusers_ref(self):
         w = World()
         run(bi.main, ["--flavor", "image", "--region", REGION, "--diffusers-ref", "abc123"], w)
-        env = {e["name"]: e["value"] for e in next(kw for c, kw in w.calls if c == "codebuild.start_build")["environmentVariablesOverride"]}
+        env = {
+            e["name"]: e["value"]
+            for e in next(kw for c, kw in w.calls if c == "codebuild.start_build")["environmentVariablesOverride"]
+        }
         self.assertEqual(env["DIFFUSERS_REF"], "abc123")
         self.assertEqual(env["IMAGE_REPO"], "kiloframe-image")
 
@@ -308,12 +360,18 @@ class BuildTests(unittest.TestCase):
         run(bi.main, ["--flavor", "image", "--region", REGION], w)
         st = {s["Sid"]: s for s in w.policy["Statement"]}
         repos = sorted(r.rsplit("/", 1)[1] for r in st["EcrPushStudioRepos"]["Resource"])
-        self.assertTrue({"kiloframe-avatar", "kiloframe-image", "kiloframe-video", "kiloframe-video-plus"} <= set(repos), repos)
+        self.assertTrue(
+            {"kiloframe-avatar", "kiloframe-image", "kiloframe-video", "kiloframe-video-plus"} <= set(repos), repos
+        )
         self.assertEqual(repos, sorted(bi.ALL_REPOS))  # every registered flavor (public + extensions present)
-        self.assertNotIn("EcrPush", st)  # built-in repos are covered by EcrPushStudioRepos, so the policy is the same across flavors
+        self.assertNotIn(
+            "EcrPush", st
+        )  # built-in repos are covered by EcrPushStudioRepos, so the policy is the same across flavors
         bucket = f"sagemaker-{REGION}-{ACCOUNT}"
-        self.assertEqual(sorted(st["Source"]["Resource"]),
-                         sorted(f"arn:aws:s3:::{bucket}/{p}/build/*" for p in ("image", "video", "music", "h3", "yue2")))
+        self.assertEqual(
+            sorted(st["Source"]["Resource"]),
+            sorted(f"arn:aws:s3:::{bucket}/{p}/build/*" for p in ("image", "video", "music", "h3", "yue2")),
+        )
         wildcard = [s["Sid"] for s in w.policy["Statement"] if s["Resource"] == "*"]
         self.assertEqual(wildcard, ["EcrAuth"])  # ecr:GetAuthorizationToken cannot be scoped
 

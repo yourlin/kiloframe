@@ -2,6 +2,7 @@
 
 Fake torch / diffusers modules only — no GPU, network or AWS.
 """
+
 import os
 import sys
 import types
@@ -48,6 +49,7 @@ def _cfg_cls(lib, kind):
     class C:
         def __init__(self, *a, **kw):
             self.lib, self.kind, self.args, self.kwargs = lib, kind, a, kw
+
     return C
 
 
@@ -68,7 +70,14 @@ fake_transformers.BitsAndBytesConfig = _cfg_cls("transformers", "bnb")
 
 class FakePipe:
     loads = []
-    components = {"transformer": 1, "text_encoder": 1, "vae": 1, "scheduler": 1, "_class_name": "X", "_diffusers_version": "0"}
+    components = {
+        "transformer": 1,
+        "text_encoder": 1,
+        "vae": 1,
+        "scheduler": 1,
+        "_class_name": "X",
+        "_diffusers_version": "0",
+    }
 
     @classmethod
     def from_pretrained(cls, model_id, **kw):
@@ -96,10 +105,21 @@ fake_diffusers.TorchAoConfig = _cfg_cls("diffusers", "torchao")
 fake_diffusers.BitsAndBytesConfig = _cfg_cls("diffusers", "bnb")
 fake_torchao = types.ModuleType("torchao")
 fake_torchao_q = types.ModuleType("torchao.quantization")
-fake_torchao_q.Float8WeightOnlyConfig, fake_torchao_q.Int8WeightOnlyConfig = FakeAO.Float8WeightOnlyConfig, FakeAO.Int8WeightOnlyConfig
+fake_torchao_q.Float8WeightOnlyConfig, fake_torchao_q.Int8WeightOnlyConfig = (
+    FakeAO.Float8WeightOnlyConfig,
+    FakeAO.Int8WeightOnlyConfig,
+)
 fake_torchao.quantization = fake_torchao_q
-sys.modules.update({"torch": fake_torch, "diffusers": fake_diffusers, "diffusers.quantizers": fake_quantizers,
-                    "transformers": fake_transformers, "torchao": fake_torchao, "torchao.quantization": fake_torchao_q})
+sys.modules.update(
+    {
+        "torch": fake_torch,
+        "diffusers": fake_diffusers,
+        "diffusers.quantizers": fake_quantizers,
+        "transformers": fake_transformers,
+        "torchao": fake_torchao,
+        "torchao.quantization": fake_torchao_q,
+    }
+)
 
 import image_runner  # noqa: E402
 
@@ -112,7 +132,9 @@ class ImageQuantTests(unittest.TestCase):
         FakePipe.components = {"transformer": 1, "text_encoder": 1, "vae": 1, "_class_name": "X"}
 
     def cfg(self, quant, comps=("transformer", "text_encoder", "vae")):
-        return image_runner.build_quant_config(quant, fake_torch, fake_diffusers, list(comps), transformers=fake_transformers, ao=FakeAO)
+        return image_runner.build_quant_config(
+            quant, fake_torch, fake_diffusers, list(comps), transformers=fake_transformers, ao=FakeAO
+        )
 
     def test_bf16_has_no_config(self):
         self.assertIsNone(self.cfg("bf16"))
@@ -122,13 +144,17 @@ class ImageQuantTests(unittest.TestCase):
         self.assertEqual(c.components_to_quantize, ["transformer", "text_encoder"])
         t, te = c.quant_mapping["transformer"], c.quant_mapping["text_encoder"]
         self.assertEqual((t.lib, t.kind, te.lib, te.kind), ("diffusers", "torchao", "transformers", "torchao"))
-        self.assertEqual((t.args[0].name, t.args[0].weight_dtype), ("fp8wo", "e4m3-dtype"))  # an AOBaseConfig object, not a string
+        self.assertEqual(
+            (t.args[0].name, t.args[0].weight_dtype), ("fp8wo", "e4m3-dtype")
+        )  # an AOBaseConfig object, not a string
         c = self.cfg("int8")
         self.assertEqual(c.quant_mapping["transformer"].args[0].name, "int8wo")
         c = self.cfg("nf4")
         b = c.quant_mapping["text_encoder"]
         self.assertEqual((b.lib, b.kind), ("transformers", "bnb"))
-        self.assertEqual(b.kwargs, {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": "bf16-dtype"})
+        self.assertEqual(
+            b.kwargs, {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": "bf16-dtype"}
+        )
 
     def test_skips_missing_components(self):
         self.assertEqual(self.cfg("int8", ("transformer", "vae")).components_to_quantize, ["transformer"])
@@ -174,6 +200,7 @@ class DeployVariantTests(unittest.TestCase):
     def setUp(self):
         import deploy_image
         import test_oneclick as oc
+
         self.oc, self.di = oc, deploy_image
         self._tar = deploy_image.build_model_tar
         deploy_image.build_model_tar = lambda: b"tar"
@@ -193,7 +220,9 @@ class DeployVariantTests(unittest.TestCase):
 
     def test_image_quant(self):
         w = self.world()
-        code, lines, err = self.oc.run_script(self.di.main, ["--region", self.oc.REGION, "--quant", "nf4", "--instance-type", "ml.g5.2xlarge"], w)
+        code, lines, err = self.oc.run_script(
+            self.di.main, ["--region", self.oc.REGION, "--quant", "nf4", "--instance-type", "ml.g5.2xlarge"], w
+        )
         self.assertEqual(code, 0, err)
         r = self.oc.parse(lines)
         self.assertEqual(r["variant"], {"quant": "nf4", "model_id": "Tongyi-MAI/Z-Image-Turbo"})
@@ -201,7 +230,11 @@ class DeployVariantTests(unittest.TestCase):
 
     def test_image_fp8_warns_on_ampere(self):
         w = self.world()
-        code, lines, err = self.oc.run_script(self.di.main, ["--region", self.oc.REGION, "--quant", "fp8", "--instance-type", "ml.g5.2xlarge", "--dry-run"], w)
+        code, lines, err = self.oc.run_script(
+            self.di.main,
+            ["--region", self.oc.REGION, "--quant", "fp8", "--instance-type", "ml.g5.2xlarge", "--dry-run"],
+            w,
+        )
         self.assertEqual(code, 0, err)
         self.assertIn("fp8 needs compute capability", err)
         self.assertEqual(self.oc.parse(lines)["variant"]["quant"], "fp8")

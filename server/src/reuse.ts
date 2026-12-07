@@ -45,7 +45,11 @@ export function fingerprints(graph: WorkflowGraph): Map<string, string> {
       .filter((r) => byId.has(r))
       .sort()
       .map((r) => `${r}:${fp(r)}`);
-    const h = crypto.createHash('sha256').update(stable({ type: n.type, params, wired, refs })).digest('hex').slice(0, 32);
+    const h = crypto
+      .createHash('sha256')
+      .update(stable({ type: n.type, params, wired, refs }))
+      .digest('hex')
+      .slice(0, 32);
     visiting.delete(id);
     out.set(id, h);
     return h;

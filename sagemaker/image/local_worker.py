@@ -5,6 +5,7 @@
 stdout: JSON lines {"type":"progress",...} then {"type":"result",...}. Exit 0 ok, 2 cancelled, 1 failed.
 Cancel: create <out-dir>/CANCEL or send SIGTERM.
 """
+
 import argparse
 import json
 import logging

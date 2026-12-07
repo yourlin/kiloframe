@@ -1,4 +1,5 @@
 """Regression tests: VolumeSize on instance-store types, failed-log retention, CodeBuild role IAM propagation."""
+
 import io
 import sys
 import unittest
@@ -22,18 +23,35 @@ class VolumeSizeTest(unittest.TestCase):
         def cfg(**kw):
             tries.append(dict(kw["ProductionVariants"][0]))
             if "VolumeSizeInGB" in kw["ProductionVariants"][0]:
-                raise RuntimeError("ValidationException: VolumeSize parameter is not allowed for the selected Instance type ml.g7.4xlarge")
+                raise RuntimeError(
+                    "ValidationException: VolumeSize parameter is not allowed for the selected Instance type ml.g7.4xlarge"
+                )
             return {}
+
         s = Session({"create_endpoint_config": cfg})
         with redirect_stderr(io.StringIO()):
-            dc.create_async_endpoint(s, name="ep", role="r", image_uri="i", env={}, instance_type="ml.g7.4xlarge", instance_count=1,
-                                     bucket="b", prefix="video", notification=None, volume_size_gb=200, wait=False, model="video")
+            dc.create_async_endpoint(
+                s,
+                name="ep",
+                role="r",
+                image_uri="i",
+                env={},
+                instance_type="ml.g7.4xlarge",
+                instance_count=1,
+                bucket="b",
+                prefix="video",
+                notification=None,
+                volume_size_gb=200,
+                wait=False,
+                model="video",
+            )
         self.assertEqual(len(tries), 2)
         self.assertNotIn("VolumeSizeInGB", tries[1])
         self.assertIn("create_endpoint", [n for n, _ in s.calls])
 
     def test_g7_is_instance_store_only(self):
         import deploy_video
+
         self.assertTrue("ml.g7.4xlarge".startswith(deploy_video.NVME_ONLY_PREFIXES))
         self.assertTrue("ml.g7e.2xlarge".startswith(deploy_video.NVME_ONLY_PREFIXES))
 
@@ -42,10 +60,28 @@ class FailedLogsTest(unittest.TestCase):
     def test_rollback_keeps_logs_three_days(self):
         def boom(**kw):
             raise RuntimeError("ValidationException: something else")
-        s = Session({"create_endpoint": boom, "describe_log_groups": {"logGroups": [{"logGroupName": "/aws/sagemaker/Endpoints/ep"}]}})
+
+        s = Session(
+            {
+                "create_endpoint": boom,
+                "describe_log_groups": {"logGroups": [{"logGroupName": "/aws/sagemaker/Endpoints/ep"}]},
+            }
+        )
         with redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError):
-            dc.create_async_endpoint(s, name="ep", role="r", image_uri="i", env={}, instance_type="ml.g6.xlarge", instance_count=1,
-                                     bucket="b", prefix="video", notification=None, wait=False, model="video")
+            dc.create_async_endpoint(
+                s,
+                name="ep",
+                role="r",
+                image_uri="i",
+                env={},
+                instance_type="ml.g6.xlarge",
+                instance_count=1,
+                bucket="b",
+                prefix="video",
+                notification=None,
+                wait=False,
+                model="video",
+            )
         names = [n for n, _ in s.calls]
         self.assertNotIn("delete_log_group", names)
         ret = [kw for n, kw in s.calls if n == "put_retention_policy"]
@@ -99,20 +135,25 @@ class BuildRoleTest(unittest.TestCase):
         self.assertEqual((changed, iam.puts, self.slept), (True, 1, [30]))
 
     def test_detects_log_permission_failure(self):
-        msg = ("CodeBuild FAILED: Service role arn:aws:iam::1:role/KiloframeCodeBuildRole does not allow AWS CodeBuild "
-               "to create Amazon CloudWatch Logs log streams")
+        msg = (
+            "CodeBuild FAILED: Service role arn:aws:iam::1:role/KiloframeCodeBuildRole does not allow AWS CodeBuild "
+            "to create Amazon CloudWatch Logs log streams"
+        )
         self.assertTrue(bi.is_iam_propagation_failure(msg))
         self.assertFalse(bi.is_iam_propagation_failure("CodeBuild FAILED: docker build exit status 1"))
 
 
 class RootCauseTest(unittest.TestCase):
     def test_extracts_docker_rate_limit(self):
-        msg = ("#2 ERROR: unexpected status from HEAD request to https://registry-1.docker.io/v2/nvidia/cuda/manifests/x: "
-               "429 Too Many Requests")
+        msg = (
+            "#2 ERROR: unexpected status from HEAD request to https://registry-1.docker.io/v2/nvidia/cuda/manifests/x: "
+            "429 Too Many Requests"
+        )
 
         class Logs:
             def get_log_events(self, **kw):
                 return {"events": [{"message": "[Container] Phase complete: BUILD State: FAILED"}, {"message": msg}]}
+
         root = bi.build_root_cause(Logs(), {"logs": {"groupName": "g", "streamName": "s"}})
         self.assertIn("429 Too Many Requests", root)
         self.assertTrue(bi.is_transient_failure(root))
@@ -140,10 +181,12 @@ class TieringTest(unittest.TestCase):
 
             def put_bucket_lifecycle_configuration(self, Bucket, LifecycleConfiguration):
                 self.put = LifecycleConfiguration["Rules"]
+
         return S3()
 
     def setUp(self):
         import prepare
+
         self.prepare = prepare
         self._code = cli.error_code
         cli.error_code = lambda e: str(e)
@@ -175,6 +218,7 @@ class TieringTest(unittest.TestCase):
 class OfflinePollingTest(unittest.TestCase):
     def test_build_poll_survives_network_drop(self):
         import deploy_common as dc
+
         EndpointConnectionError = type("EndpointConnectionError", (Exception,), {})
         calls = {"n": 0}
 

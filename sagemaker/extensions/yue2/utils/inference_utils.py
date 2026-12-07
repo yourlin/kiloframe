@@ -1,4 +1,5 @@
 """Notebook helpers for invoking the YuE2 async endpoint (adapted from the MusicGen sample)."""
+
 import json
 import os
 import random
@@ -12,14 +13,28 @@ from botocore.exceptions import ClientError
 ICONS = ["🪘", "🪇", "🎷", "🎸", "🎺", "🎻", "🥁", "🪗", "🪕"]
 
 
-def build_payload(bucket, style, lyrics, *, mode="generate", cot="full", seed=831001, abc=None,
-                  cfg_scale=None, output_format="flac", abc_sampling=None, semantic_sampling=None,
-                  prefix="music"):
+def build_payload(
+    bucket,
+    style,
+    lyrics,
+    *,
+    mode="generate",
+    cot="full",
+    seed=831001,
+    abc=None,
+    cfg_scale=None,
+    output_format="flac",
+    abc_sampling=None,
+    semantic_sampling=None,
+    prefix="music",
+):
     task_id = str(uuid.uuid4())
     return {
-        "task_id": task_id, "mode": mode,
+        "task_id": task_id,
+        "mode": mode,
         "request": {"style": style, "lyrics": lyrics, "cot": cot, "seed": seed, "abc": abc, "cfg_scale": cfg_scale},
-        "abc_sampling": abc_sampling, "semantic_sampling": semantic_sampling,
+        "abc_sampling": abc_sampling,
+        "semantic_sampling": semantic_sampling,
         "output_format": output_format,
         "output": {"bucket": bucket, "prefix": f"{prefix}/outputs/{task_id}"},
         "progress": {"bucket": bucket, "key": f"{prefix}/progress/{task_id}.json"},
@@ -29,8 +44,12 @@ def build_payload(bucket, style, lyrics, *, mode="generate", cot="full", seed=83
 
 def upload_payload(payload, bucket, prefix="music"):
     key = f"{prefix}/input/{payload['task_id']}.json"
-    boto3.client("s3").put_object(Bucket=bucket, Key=key, ContentType="application/json",
-                                  Body=json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    boto3.client("s3").put_object(
+        Bucket=bucket,
+        Key=key,
+        ContentType="application/json",
+        Body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    )
     return f"s3://{bucket}/{key}"
 
 
@@ -73,7 +92,10 @@ def wait_for_output(output_location, failure_location=None, payload=None, poll=5
         prog = read_progress(payload) if payload else None
         if prog and prog.get("updated_at") != last:
             last = prog.get("updated_at")
-            print(f"\n[{prog['progress'] * 100:5.1f}%] {prog['stage_label']} {prog.get('completed')}/{prog.get('total')}", end="")
+            print(
+                f"\n[{prog['progress'] * 100:5.1f}%] {prog['stage_label']} {prog.get('completed')}/{prog.get('total')}",
+                end="",
+            )
         else:
             print(random.choice(ICONS), end="")
         time.sleep(poll)
@@ -93,5 +115,6 @@ def download_from_s3(uri, dest_dir="."):
 
 def play_output_audio(filename, text=""):
     from IPython.display import Audio, display
+
     print(f"{text}\n{filename}")
     display(Audio(filename=filename))

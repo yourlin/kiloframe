@@ -135,7 +135,10 @@ export function AssetBrowser({
             size="small"
             value={kind}
             onChange={(v) => setKind(v as Kind)}
-            options={[{ value: 'all', label: t('ui.assetbrowser.all') }, ...allowed.map((k) => ({ value: k, label: t(`assetBrowser.${k}`) }))]}
+            options={[
+              { value: 'all', label: t('ui.assetbrowser.all') },
+              ...allowed.map((k) => ({ value: k, label: t(`assetBrowser.${k}`) })),
+            ]}
           />
         )}
         <Select

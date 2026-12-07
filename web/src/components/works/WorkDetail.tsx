@@ -746,7 +746,6 @@ export function WorkDetail({
           )}
         </>
       )}
-
     </>
   );
   const restEl = (
@@ -899,109 +898,111 @@ export function WorkDetail({
       </div>
     );
     const head = (extra?: ReactNode, more?: ReactNode) => (
-        <header className="kf-task-head">
-          <Link to="/works" className="kf-task-back" aria-label={t('ui.nav.works')} title={t('ui.nav.works')}>
-            <ArrowLeftOutlined />
-          </Link>
-          <WorkTitle task={task} />
-          {summary.length > 0 && (
-            <span className="kf-task-spec">
-              <Popover content={specEl || null} placement="bottomLeft" arrow={false} overlayClassName="kf-spec-pop">
-                <span className="kf-spec-tag" tabIndex={0}>
-                  <InfoCircleOutlined />
-                  {[W && H ? `${W}×${H}` : '', ...summary].filter(Boolean).join(' · ')}
-                </span>
-              </Popover>
-            </span>
-          )}
-          <Tooltip
-            title={
-              active
-                ? undefined
-                : [t('ui.taskpage.total', { t: runT }), showWall ? t('ui.taskpage.wall', { t: fmtDuration(wallMs) }) : ''].filter(Boolean).join(' · ')
-            }
-          >
-            <span className={`kf-task-pill is-${task.status}`}>
-              {active && <LoadingOutlined />}
-              {t(`status.${task.status}`)}
-              <span className="mono">{fmtDuration(active ? taskRunMs(task, now) : showWall ? wallMs : (taskRunMs(task) ?? 0))}</span>
-            </span>
-          </Tooltip>
-          <span className="kf-task-tools">
-            {active && (
-              <Popconfirm
-                title={t('ui.tasks.cancelConfirm')}
-                onConfirm={() => api(`/api/tasks/${task.id}/cancel`, { method: 'POST' }).then(refresh)}
-              >
-                <Button icon={<StopOutlined />}>{t('ui.works.stop')}</Button>
-              </Popconfirm>
-            )}
-            {ended && (
-              <Button icon={<RedoOutlined />} onClick={() => api(`/api/tasks/${task.id}/retry`, { method: 'POST' }).then(refresh)}>
-                {t('ui.works.retry')}
-              </Button>
-            )}
-            {more}
-            {extra}
-            <WorkDownloads
-              primary={isFilm}
-              task={task}
-              finals={finals}
-              parts={mixed ? media.filter((a) => !isFinal(a)) : []}
-              others={versionList?.filter((v) => !v.current && v.assetId) ?? []}
-              lyrics={m === 'music' && lyrics ? dlLyrics : undefined}
-              nodeTitle={nodeTitle}
-            />
-            <WorkMenu
-              task={task}
-              active={active}
-              onInfo={editable ? () => setInfoOpen(true) : undefined}
-              onReuse={() => nav(`/${m}?from=${task.id}`)}
-              onPick={
-                finals.length > 1 || task.batchId
-                  ? () => nav(task.batchId ? `/works/pick?batch=${task.batchId}` : `/works/pick?task=${task.id}`)
-                  : undefined
-              }
-            />
+      <header className="kf-task-head">
+        <Link to="/works" className="kf-task-back" aria-label={t('ui.nav.works')} title={t('ui.nav.works')}>
+          <ArrowLeftOutlined />
+        </Link>
+        <WorkTitle task={task} />
+        {summary.length > 0 && (
+          <span className="kf-task-spec">
+            <Popover content={specEl || null} placement="bottomLeft" arrow={false} overlayClassName="kf-spec-pop">
+              <span className="kf-spec-tag" tabIndex={0}>
+                <InfoCircleOutlined />
+                {[W && H ? `${W}×${H}` : '', ...summary].filter(Boolean).join(' · ')}
+              </span>
+            </Popover>
           </span>
-        </header>
+        )}
+        <Tooltip
+          title={
+            active
+              ? undefined
+              : [t('ui.taskpage.total', { t: runT }), showWall ? t('ui.taskpage.wall', { t: fmtDuration(wallMs) }) : '']
+                  .filter(Boolean)
+                  .join(' · ')
+          }
+        >
+          <span className={`kf-task-pill is-${task.status}`}>
+            {active && <LoadingOutlined />}
+            {t(`status.${task.status}`)}
+            <span className="mono">{fmtDuration(active ? taskRunMs(task, now) : showWall ? wallMs : (taskRunMs(task) ?? 0))}</span>
+          </span>
+        </Tooltip>
+        <span className="kf-task-tools">
+          {active && (
+            <Popconfirm
+              title={t('ui.tasks.cancelConfirm')}
+              onConfirm={() => api(`/api/tasks/${task.id}/cancel`, { method: 'POST' }).then(refresh)}
+            >
+              <Button icon={<StopOutlined />}>{t('ui.works.stop')}</Button>
+            </Popconfirm>
+          )}
+          {ended && (
+            <Button icon={<RedoOutlined />} onClick={() => api(`/api/tasks/${task.id}/retry`, { method: 'POST' }).then(refresh)}>
+              {t('ui.works.retry')}
+            </Button>
+          )}
+          {more}
+          {extra}
+          <WorkDownloads
+            primary={isFilm}
+            task={task}
+            finals={finals}
+            parts={mixed ? media.filter((a) => !isFinal(a)) : []}
+            others={versionList?.filter((v) => !v.current && v.assetId) ?? []}
+            lyrics={m === 'music' && lyrics ? dlLyrics : undefined}
+            nodeTitle={nodeTitle}
+          />
+          <WorkMenu
+            task={task}
+            active={active}
+            onInfo={editable ? () => setInfoOpen(true) : undefined}
+            onReuse={() => nav(`/${m}?from=${task.id}`)}
+            onPick={
+              finals.length > 1 || task.batchId
+                ? () => nav(task.batchId ? `/works/pick?batch=${task.batchId}` : `/works/pick?task=${task.id}`)
+                : undefined
+            }
+          />
+        </span>
+      </header>
     );
     const stageNode = (
-            <TaskStage
-              task={task}
-              assets={finals}
-              now={now}
-              downloads={false}
-              versions={versionList}
-              onVersion={(vid) => nav(`/works/${vid}`)}
-              controls={
-                <>
-                  {media
-                    .filter((a) => a.kind === 'video' && isFinal(a))
-                    .slice(0, 1)
-                    .map((a) => (
-                      <span key={a.id} className="wd-page-cover">
-                        <Button size="small" icon={<PictureOutlined />} onClick={() => setCoverOf(a.id)}>
-                          {t('ui.works.coverEdit')}
-                        </Button>
-                        <Modal
-                          open={coverOf === a.id}
-                          onCancel={() => setCoverOf(null)}
-                          footer={null}
-                          destroyOnHidden
-                          centered
-                          width={Number(a.meta?.height) > Number(a.meta?.width) ? 440 : 820}
-                          className="wd-cover-modal"
-                          styles={{ body: { maxHeight: 'calc(100vh - 140px)', overflowY: 'auto' } }}
-                          title={t('ui.works.coverTools')}
-                        >
-                          <VideoWithPoster asset={a} />
-                        </Modal>
-                      </span>
-                    ))}
-                </>
-              }
-            />
+      <TaskStage
+        task={task}
+        assets={finals}
+        now={now}
+        downloads={false}
+        versions={versionList}
+        onVersion={(vid) => nav(`/works/${vid}`)}
+        controls={
+          <>
+            {media
+              .filter((a) => a.kind === 'video' && isFinal(a))
+              .slice(0, 1)
+              .map((a) => (
+                <span key={a.id} className="wd-page-cover">
+                  <Button size="small" icon={<PictureOutlined />} onClick={() => setCoverOf(a.id)}>
+                    {t('ui.works.coverEdit')}
+                  </Button>
+                  <Modal
+                    open={coverOf === a.id}
+                    onCancel={() => setCoverOf(null)}
+                    footer={null}
+                    destroyOnHidden
+                    centered
+                    width={Number(a.meta?.height) > Number(a.meta?.width) ? 440 : 820}
+                    className="wd-cover-modal"
+                    styles={{ body: { maxHeight: 'calc(100vh - 140px)', overflowY: 'auto' } }}
+                    title={t('ui.works.coverTools')}
+                  >
+                    <VideoWithPoster asset={a} />
+                  </Modal>
+                </span>
+              ))}
+          </>
+        }
+      />
     );
     const drawer = editable && (
       <Drawer open={infoOpen} onClose={() => setInfoOpen(false)} width={560} title={t('ui.works.info')} className="wd-info-drawer">
@@ -1220,9 +1221,17 @@ function WorkDownloads({
         ]
       : []),
     ...(parts.length
-      ? [{ key: 'parts', label: t('ui.works.parts', { n: parts.length }), children: parts.map((a) => file(a, nodeTitle(a.nodeId) || a.name)) }]
+      ? [
+          {
+            key: 'parts',
+            label: t('ui.works.parts', { n: parts.length }),
+            children: parts.map((a) => file(a, nodeTitle(a.nodeId) || a.name)),
+          },
+        ]
       : []),
-    ...(jy ? [{ type: 'divider' as const }, { key: 'jy', icon: <ScissorOutlined />, label: t('ui.jy.export'), onClick: () => setJyOpen(true) }] : []),
+    ...(jy
+      ? [{ type: 'divider' as const }, { key: 'jy', icon: <ScissorOutlined />, label: t('ui.jy.export'), onClick: () => setJyOpen(true) }]
+      : []),
   ];
   if (!items.length) return null;
   return (
@@ -1341,7 +1350,13 @@ function WorkMenu({
         <Button icon={<EllipsisOutlined />} aria-label={t('ui.works.more')} />
       </Dropdown>
       {perf && <TaskPerf taskId={task.id} open onClose={() => setPerf(false)} />}
-      <Modal open={naming !== null} title={t('ui.works.rename')} onCancel={() => setNaming(null)} onOk={() => void rename()} destroyOnHidden>
+      <Modal
+        open={naming !== null}
+        title={t('ui.works.rename')}
+        onCancel={() => setNaming(null)}
+        onOk={() => void rename()}
+        destroyOnHidden
+      >
         <Input
           autoFocus
           value={naming ?? ''}

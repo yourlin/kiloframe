@@ -479,7 +479,9 @@ export function DeployWizard({
         )}
       </div>
       <Flex justify="space-between" style={{ marginTop: 16 }}>
-        <Button onClick={() => (step === 0 ? onClose() : setStep(step - 1))}>{step === 0 ? t('ui.common.cancel') : t('ui.common.back')}</Button>
+        <Button onClick={() => (step === 0 ? onClose() : setStep(step - 1))}>
+          {step === 0 ? t('ui.common.cancel') : t('ui.common.back')}
+        </Button>
         {step < 2 ? (
           <Button type="primary" disabled={!canNext} onClick={() => setStep(step + 1)}>
             {t('ui.common.next')}

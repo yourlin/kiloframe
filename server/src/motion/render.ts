@@ -265,7 +265,10 @@ async function renderOnce(
     const THREE_RE = /@remotion\/three|@react-three|from\s+["']three["']/;
     const kit = job.style ? getStyle(job.style) : null;
     const heavy =
-      THREE_RE.test(job.code) || /3d/.test(job.style ?? '') || !!job.models?.length || (!!kit && styleTexts(kit).some((t) => THREE_RE.test(t)));
+      THREE_RE.test(job.code) ||
+      /3d/.test(job.style ?? '') ||
+      !!job.models?.length ||
+      (!!kit && styleTexts(kit).some((t) => THREE_RE.test(t)));
     const jobFile = path.join(dir, 'job.json');
     fs.writeFileSync(
       jobFile,

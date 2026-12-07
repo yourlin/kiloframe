@@ -12,7 +12,7 @@
     "build": "pnpm --filter web build",
     "start": "pnpm --filter web build && pnpm --filter server start",
     "typecheck": "pnpm -r typecheck",
-    "test:sagemaker": "cd /tmp && for t in test_image test_oneclick test_quant test_sdcpp test_modular test_adopt test_build_image test_stage_weights test_warm test_deploy_fixes test_upscale test_lipsync test_speech test_wan_separate test_avatar test_music test_lock_deps; do python3 -I $INIT_CWD/sagemaker/tests/$t.py || exit 1; done",
+    "test:sagemaker": "cd /tmp && for t in test_image test_oneclick test_quant test_sdcpp test_modular test_adopt test_build_image test_stage_weights test_warm test_deploy_fixes test_upscale test_lipsync test_speech test_wan_separate test_avatar test_music test_lock_deps test_hf_token_env test_instance_pools; do python3 -I $INIT_CWD/sagemaker/tests/$t.py || exit 1; done",
     "test:extensions": "cd /tmp && d=$INIT_CWD/sagemaker/extensions; if [ ! -d $d ]; then echo 'sagemaker/extensions/ not present: skipping extension tests'; exit 0; fi; for t in $d/*/tests/test_*.py; do [ -f $t ] || continue; python3 -I $t || exit 1; done",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

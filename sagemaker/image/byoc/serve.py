@@ -7,6 +7,7 @@ Same semantics as image/code/inference.py (model_fn / predict_fn), without the D
 
 SageMaker requires 0.0.0.0:8080 inside the container's isolated network; no port is published.
 """
+
 import json
 import logging
 import os
@@ -93,6 +94,7 @@ def main():
     threading.Thread(target=preload, daemon=True).start()
     if os.environ.get("SEEDVR2_PREFETCH", "1") == "1":
         import seedvr2
+
         if seedvr2.available():
             seedvr2.prefetch()  # SeedVR2 3B + VAE (~7.5 GB) in the background; other upscale models work meanwhile
     port = int(os.environ.get("SAGEMAKER_BIND_TO_PORT", "8080"))

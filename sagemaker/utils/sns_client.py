@@ -6,6 +6,7 @@ logger = logging.getLogger(__name__)
 
 # https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/sns/client/create_topic.html
 
+
 class SnsClient:
     """Encapsulates Amazon SNS topic and subscription functions."""
 
@@ -14,7 +15,6 @@ class SnsClient:
         :param sns_client: A Boto3 Amazon SNS client.
         """
         self.sns_client = sns_client
-
 
     def create_topic(self, name):
         """
@@ -25,14 +25,12 @@ class SnsClient:
         """
         try:
             response = self.sns_client.create_topic(Name=name)
-            logger.info("Created topic %s with ARN %s.", name, response['TopicArn'])
+            logger.info("Created topic %s with ARN %s.", name, response["TopicArn"])
         except ClientError:
             logger.exception("Couldn't create topic %s.", name)
             raise
         else:
             return response
-
-
 
     def get_topic_attributes(self, topic_arn):
         """
@@ -41,7 +39,7 @@ class SnsClient:
         :return: A dict the with topic attributes.
         """
         try:
-            response = self.sns_client.get_topic_attributes(TopicArn = topic_arn)
+            response = self.sns_client.get_topic_attributes(TopicArn=topic_arn)
 
             logger.info("Got topics.")
         except ClientError:
@@ -49,7 +47,6 @@ class SnsClient:
             raise
         else:
             return response
-
 
     def delete_topic(self, topic_arn):
         """
@@ -62,5 +59,7 @@ class SnsClient:
 
             logger.info("Deleted topic %s.", topic_arn)
         except ClientError:
-            logger.exception("Couldn't delete topic %s.", topic_arn)  # wrapper records which topic failed; the caller handles the re-raised error  # nosemgrep: logging-error-without-handling
+            logger.exception(
+                "Couldn't delete topic %s.", topic_arn
+            )  # wrapper records which topic failed; the caller handles the re-raised error  # nosemgrep: logging-error-without-handling
             raise

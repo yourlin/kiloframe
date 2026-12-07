@@ -3,6 +3,7 @@ and deploy helpers. No GPU, network or AWS needed.
 
   cd /tmp && python3 -I /path/to/sagemaker/tests/test_image.py
 """
+
 import json
 import os
 import shutil
@@ -77,8 +78,14 @@ class ImageRunnerTests(unittest.TestCase):
         return self.pipe
 
     def payload(self, **req):
-        base = {"model_id": "Tongyi-MAI/Z-Image-Turbo", "prompt": "a red lantern", "width": 1024, "height": 768,
-                "seed": 7, "num_images": 2}
+        base = {
+            "model_id": "Tongyi-MAI/Z-Image-Turbo",
+            "prompt": "a red lantern",
+            "width": 1024,
+            "height": 768,
+            "seed": 7,
+            "num_images": 2,
+        }
         base.update(req)
         return {"task_id": "t-img", "model": "image", "request": base}
 
@@ -108,6 +115,7 @@ class ImageRunnerTests(unittest.TestCase):
             orig(doc)
             if doc.get("stage") == "denoising" and doc.get("completed", 0) >= 2:
                 cancel.set()
+
         storage.put_progress = put
         res = image_runner.run_job(self.payload(steps=20), storage, loader=self.loader)
         self.assertEqual(res["status"], "cancelled")
@@ -120,11 +128,18 @@ class ImageRunnerTests(unittest.TestCase):
 
     def test_fetch_uri_accepts_only_s3_and_data_by_default(self):
         import studio_runtime as rt
+
         os.environ.pop("STUDIO_ALLOW_LOCAL_INPUTS", None)
         with tempfile.TemporaryDirectory() as d:
             secret = Path(d) / "secret.txt"
             secret.write_text("x")
-            for uri in (str(secret), secret.as_uri(), "/proc/self/environ", "http://169.254.170.2/v2/credentials", "https://example.com/a.png"):
+            for uri in (
+                str(secret),
+                secret.as_uri(),
+                "/proc/self/environ",
+                "http://169.254.170.2/v2/credentials",
+                "https://example.com/a.png",
+            ):
                 with self.assertRaises(ValueError, msg=uri):
                     rt.fetch_uri(uri, d)
             self.assertTrue(Path(rt.fetch_uri("data:text/plain;base64,aGk=", d)).read_bytes() == b"hi")
@@ -132,6 +147,7 @@ class ImageRunnerTests(unittest.TestCase):
             class S3:
                 def download_file(self, bucket, key, path):
                     Path(path).write_bytes(f"{bucket}/{key}".encode())
+
             self.assertEqual(Path(rt.fetch_uri("s3://b/k/in.png", d, S3())).read_bytes(), b"b/k/in.png")
 
     def test_edit_mode(self):
@@ -144,8 +160,16 @@ class ImageRunnerTests(unittest.TestCase):
         src.write_bytes(b"png")
         os.environ["STUDIO_ALLOW_LOCAL_INPUTS"] = "1"  # local file input: development mode only
         self.addCleanup(os.environ.pop, "STUDIO_ALLOW_LOCAL_INPUTS", None)
-        res = image_runner.run_job(self.payload(model_id="example/edit-model", pipeline={"pipeline": "ExamplePipeline", "steps": 40}, image=src.as_uri(), num_images=1),
-                                   local_storage(self.tmp + "/out", self.events), loader=self.loader)
+        res = image_runner.run_job(
+            self.payload(
+                model_id="example/edit-model",
+                pipeline={"pipeline": "ExamplePipeline", "steps": 40},
+                image=src.as_uri(),
+                num_images=1,
+            ),
+            local_storage(self.tmp + "/out", self.events),
+            loader=self.loader,
+        )
         self.assertEqual(res["status"], "succeeded", res["error"])
         self.assertEqual(res["mode"], "edit")
         call = self.pipe.calls[0]
@@ -155,6 +179,7 @@ class ImageRunnerTests(unittest.TestCase):
 
     def test_handler_missing_bucket(self):
         import inference as image_inference
+
         res = image_inference.predict_fn({"task_id": "x", "request": {"prompt": "p"}}, None)
         self.assertEqual(res["status"], "failed")
         self.assertEqual(res["model"], "image")
@@ -188,8 +213,15 @@ class FakeSNS:
 
     def subscribe(self, TopicArn, Protocol, Endpoint, Attributes, ReturnSubscriptionArn):
         arn = f"{TopicArn}:sub{len(self.subs)}"
-        self.subs.append({"TopicArn": TopicArn, "Protocol": Protocol, "Endpoint": Endpoint, "SubscriptionArn": arn,
-                          "Attributes": Attributes})
+        self.subs.append(
+            {
+                "TopicArn": TopicArn,
+                "Protocol": Protocol,
+                "Endpoint": Endpoint,
+                "SubscriptionArn": arn,
+                "Attributes": Attributes,
+            }
+        )
         return {"SubscriptionArn": arn}
 
     def set_subscription_attributes(self, **kw):
@@ -233,8 +265,21 @@ class NotificationTests(unittest.TestCase):
         out = sn.setup(s, "studio", email="me@example.com")
         again = sn.setup(s, "studio", email="me@example.com")
         self.assertEqual(out["queue_url"], again["queue_url"])
-        self.assertEqual(set(out), {"success_topic_arn", "error_topic_arn", "queue_url", "queue_arn", "region",
-                                    "name_prefix", "email", "email_note", "created", "reused"})
+        self.assertEqual(
+            set(out),
+            {
+                "success_topic_arn",
+                "error_topic_arn",
+                "queue_url",
+                "queue_arn",
+                "region",
+                "name_prefix",
+                "email",
+                "email_note",
+                "created",
+                "reused",
+            },
+        )
         self.assertEqual(len(out["created"]), 3)
         self.assertEqual(again["created"], [])
         self.assertEqual(len(again["reused"]), 3)
@@ -245,12 +290,16 @@ class NotificationTests(unittest.TestCase):
         policy = json.loads(s.sqs.attributes["Policy"])
         stmt = policy["Statement"][0]
         self.assertEqual(stmt["Principal"], {"Service": "sns.amazonaws.com"})
-        self.assertEqual(sorted(stmt["Condition"]["ArnEquals"]["aws:SourceArn"]),
-                         sorted([out["success_topic_arn"], out["error_topic_arn"]]))
+        self.assertEqual(
+            sorted(stmt["Condition"]["ArnEquals"]["aws:SourceArn"]),
+            sorted([out["success_topic_arn"], out["error_topic_arn"]]),
+        )
         self.assertEqual(s.sqs.created[1]["SqsManagedSseEnabled"], "true")
 
     def test_notification_config(self):
-        args = types.SimpleNamespace(success_topic_arn="arn:s", error_topic_arn="arn:e", include_inference_response=True)
+        args = types.SimpleNamespace(
+            success_topic_arn="arn:s", error_topic_arn="arn:e", include_inference_response=True
+        )
         cfg = dc.notification_config(args)
         self.assertEqual(cfg["SuccessTopic"], "arn:s")
         self.assertEqual(cfg["IncludeInferenceResponseIn"], ["SUCCESS_NOTIFICATION_TOPIC", "ERROR_NOTIFICATION_TOPIC"])

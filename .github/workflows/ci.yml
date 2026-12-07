@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Typecheck, lint, format, server tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install ffmpeg (media tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm format:check
+      # No AWS credentials here: every generation module runs on the offline mock provider, nothing calls SageMaker
+      - run: pnpm test:server
+      - run: pnpm build
+
+  python:
+    name: SageMaker scripts (ruff, offline tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ruff
+        run: pip install ruff==0.17.4
+      - run: cd sagemaker && ruff check . && ruff format --check .
+      # Offline unit tests of the deploy / runtime scripts: no GPU, no AWS
+      - name: SageMaker tests
+        run: npm run test:sagemaker
+      - name: Extension tests
+        run: npm run test:extensions

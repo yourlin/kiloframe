@@ -540,7 +540,11 @@ function EndpointCard({
     <div className="dp-pop">
       <div className="dp-pop-title" style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
         <span>{!deploying ? t('ui.dp.hoverHint') : ''}</span>
-        {pinned ? <Typography.Link onClick={() => setPinned(false)}>× {t('ui.dp.unpin')}</Typography.Link> : <span>{t('ui.dp.pinHint')}</span>}
+        {pinned ? (
+          <Typography.Link onClick={() => setPinned(false)}>× {t('ui.dp.unpin')}</Typography.Link>
+        ) : (
+          <span>{t('ui.dp.pinHint')}</span>
+        )}
       </div>
       <JobProgress job={job} accent={MODULE_COLOR[card.module]} logsOpen={false} />
     </div>

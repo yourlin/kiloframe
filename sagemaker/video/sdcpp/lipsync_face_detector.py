@@ -14,6 +14,7 @@ whole job like upstream does. So __call__ returns the same (bbox, landmark_2d_10
 MediaPipe's 478-point mesh; every other index is unused by inference and left at the nose centre.
 The model file is baked into the image (sha256-checked) at LIPSYNC_FACE_MODEL.
 """
+
 import os
 
 import numpy as np
@@ -24,8 +25,44 @@ FACE_MODEL = os.environ.get("LIPSYNC_FACE_MODEL", "/opt/models/face_landmarker.t
 BROW_A = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46]
 BROW_B = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]
 NOSE_MID = [197, 195, 5, 4]
-FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148,
-             176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
+FACE_OVAL = [
+    10,
+    338,
+    297,
+    332,
+    284,
+    251,
+    389,
+    356,
+    454,
+    323,
+    361,
+    288,
+    397,
+    365,
+    379,
+    378,
+    400,
+    377,
+    152,
+    148,
+    176,
+    149,
+    150,
+    136,
+    172,
+    58,
+    132,
+    93,
+    234,
+    127,
+    162,
+    21,
+    54,
+    103,
+    67,
+    109,
+]
 # insightface-106 slots that LatentSync reads
 SLOT_LEFT_BROW = [43, 48, 49, 51, 50]
 SLOT_RIGHT_BROW = [101, 102, 103, 104, 105]

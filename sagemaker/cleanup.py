@@ -11,6 +11,7 @@ S3 data (model.tar.gz, inputs, outputs) and the IAM role / bucket from infra/pre
   python cleanup.py --region us-west-2 --endpoint-name kiloframe-image-20261102-120000 --yes    # delete
   python cleanup.py --region us-west-2 --notifications-prefix kiloframe --yes             # shared SNS + SQS
 """
+
 import argparse
 import sys
 from pathlib import Path
@@ -32,20 +33,35 @@ def endpoint_resources(session, endpoint_name, keep_sns=False):
     models = [v["ModelName"] for v in config["ProductionVariants"]]
     notification = config.get("AsyncInferenceConfig", {}).get("OutputConfig", {}).get("NotificationConfig") or {}
     # Only per-endpoint topics (named after the endpoint) are removed; shared studio topics serve all endpoints.
-    topics = [] if keep_sns else [v for k, v in notification.items()
-                                  if k in ("SuccessTopic", "ErrorTopic") and v
-                                  and v.rsplit(":", 1)[-1].startswith(endpoint_name)]
-    return {"status": endpoint["EndpointStatus"], "config": config_name, "models": models, "topics": topics,
-            "resource_id": f"endpoint/{endpoint_name}/variant/AllTraffic"}
+    topics = (
+        []
+        if keep_sns
+        else [
+            v
+            for k, v in notification.items()
+            if k in ("SuccessTopic", "ErrorTopic") and v and v.rsplit(":", 1)[-1].startswith(endpoint_name)
+        ]
+    )
+    return {
+        "status": endpoint["EndpointStatus"],
+        "config": config_name,
+        "models": models,
+        "topics": topics,
+        "resource_id": f"endpoint/{endpoint_name}/variant/AllTraffic",
+    }
 
 
 def cleanup_endpoint(session, name, yes, keep_sns=False):
     r = endpoint_resources(session, name, keep_sns)
-    plan = [f"endpoint:{name} ({r['status']})", f"endpoint-config:{r['config']}",
-            *[f"model:{m}" for m in r["models"]],
-            f"autoscaling:{r['resource_id']} (policies {name}-backlog-target, {name}-scale-from-zero, if registered)",
-            f"alarm:{name}-has-backlog-without-capacity (if present)",
-            f"scheduled-actions:<prefix>-{name}-warm-start/-warm-stop (if present)", *[f"sns-topic:{t}" for t in r["topics"]]]
+    plan = [
+        f"endpoint:{name} ({r['status']})",
+        f"endpoint-config:{r['config']}",
+        *[f"model:{m}" for m in r["models"]],
+        f"autoscaling:{r['resource_id']} (policies {name}-backlog-target, {name}-scale-from-zero, if registered)",
+        f"alarm:{name}-has-backlog-without-capacity (if present)",
+        f"scheduled-actions:<prefix>-{name}-warm-start/-warm-stop (if present)",
+        *[f"sns-topic:{t}" for t in r["topics"]],
+    ]
     for line in plan:
         cli.log(("delete " if yes else "[plan] ") + line)
     if not yes:
@@ -54,8 +70,9 @@ def cleanup_endpoint(session, name, yes, keep_sns=False):
     aas = session.client("application-autoscaling")
     for policy in (f"{name}-backlog-target", f"{name}-scale-from-zero"):
         try:
-            aas.delete_scaling_policy(PolicyName=policy, ServiceNamespace="sagemaker", ResourceId=r["resource_id"],
-                                      ScalableDimension=DIM)
+            aas.delete_scaling_policy(
+                PolicyName=policy, ServiceNamespace="sagemaker", ResourceId=r["resource_id"], ScalableDimension=DIM
+            )
             deleted.append(f"scaling-policy:{policy}")
         except Exception as e:
             if cli.error_code(e) not in ("ObjectNotFoundException", "ValidationException"):
@@ -63,8 +80,12 @@ def cleanup_endpoint(session, name, yes, keep_sns=False):
     # keep-warm scheduled actions (deploy --keep-warm workhours)
     for action in [f"{p}-{name}-warm-{k}" for p in (dc.PREFIX, *dc.LEGACY_PREFIXES) for k in ("start", "stop")]:
         try:
-            aas.delete_scheduled_action(ServiceNamespace="sagemaker", ScheduledActionName=action,
-                                        ResourceId=r["resource_id"], ScalableDimension=DIM)
+            aas.delete_scheduled_action(
+                ServiceNamespace="sagemaker",
+                ScheduledActionName=action,
+                ResourceId=r["resource_id"],
+                ScalableDimension=DIM,
+            )
             deleted.append(f"scheduled-action:{action}")
         except Exception as e:
             if cli.error_code(e) not in ("ObjectNotFoundException", "ValidationException"):
@@ -104,8 +125,11 @@ def main(argv=None):
     p.add_argument("--region", default=None)
     p.add_argument("--profile", default=None)
     p.add_argument("--endpoint-name", default=None)
-    p.add_argument("--notifications-prefix", default=None,
-                   help="also tear down <prefix>-success/-error topics and <prefix>-notifications queue")
+    p.add_argument(
+        "--notifications-prefix",
+        default=None,
+        help="also tear down <prefix>-success/-error topics and <prefix>-notifications queue",
+    )
     p.add_argument("--keep-sns", action="store_true")
     p.add_argument("--yes", action="store_true", help="actually delete (otherwise only print the plan)")
     p.add_argument("--dry-run", action="store_true", help="same as omitting --yes")
@@ -121,6 +145,7 @@ def main(argv=None):
         deleted += de
     if args.notifications_prefix:
         import setup_notifications
+
         pl, de = setup_notifications.teardown(session, args.notifications_prefix, yes=yes)
         plan += pl
         deleted += de

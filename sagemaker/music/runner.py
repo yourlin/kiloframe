@@ -19,6 +19,7 @@ a warning in the result; mode "plan" fails with a clear error (this runtime has 
 Progress: loading → planning (ACE-Step 5Hz LM, when enabled) → denoising (diffusion steps × variations) → decoding →
 uploading. Cancellation is polled on every diffusion step and aborts the generation.
 """
+
 from __future__ import annotations
 
 import logging
@@ -37,8 +38,14 @@ FORMATS = {"flac": "audio/flac", "wav": "audio/wav", "mp3": "audio/mpeg"}
 MAX_SECONDS = float(os.environ.get("MUSIC_MAX_SECONDS", "600"))
 MIN_SECONDS = 10.0
 MAX_VARIATIONS = 4
-STAGE_RANGES = {"loading": (0.0, 0.05), "planning": (0.05, 0.2), "denoising": (0.2, 0.9), "decoding": (0.9, 0.96),
-                "uploading": (0.96, 1.0), "done": (1.0, 1.0)}
+STAGE_RANGES = {
+    "loading": (0.0, 0.05),
+    "planning": (0.05, 0.2),
+    "denoising": (0.2, 0.9),
+    "decoding": (0.9, 0.96),
+    "uploading": (0.96, 1.0),
+    "done": (1.0, 1.0),
+}
 # Request fields of score-planning runtimes. Ignored here; a warning is returned when they carry a non-default value
 # (the studio always sends cot="full" and nulls, which are not worth a warning).
 SCORE_FIELDS = {"cot": "full", "abc": None, "cfg_scale": None}
@@ -68,7 +75,9 @@ def validate(payload: dict, default_engine: str = "ace-step") -> dict:
     warnings = []
     mode = payload.get("mode") or "generate"
     if mode == "plan" or req.get("plan_only"):
-        raise ValueError("score planning (mode=plan) is not supported by this music runtime: it has no 'score' capability")
+        raise ValueError(
+            "score planning (mode=plan) is not supported by this music runtime: it has no 'score' capability"
+        )
     if mode != "generate":
         raise ValueError("mode must be generate")
     style = req.get("style") if req.get("style") is not None else req.get("caption", req.get("tags", ""))
@@ -95,7 +104,9 @@ def validate(payload: dict, default_engine: str = "ace-step") -> dict:
     if duration is not None:
         clamped = max(MIN_SECONDS, min(MAX_SECONDS, duration))
         if clamped != duration:
-            warnings.append(f"duration_seconds {duration:g} clamped to {clamped:g} (supported {MIN_SECONDS:g}–{MAX_SECONDS:g})")
+            warnings.append(
+                f"duration_seconds {duration:g} clamped to {clamped:g} (supported {MIN_SECONDS:g}–{MAX_SECONDS:g})"
+            )
         duration = clamped
     variations = int(_num(payload.get("variations") or req.get("variations") or req.get("batch_size") or 1, int))
     if not 1 <= variations <= MAX_VARIATIONS:
@@ -140,9 +151,13 @@ def encode(src_wav: str, fmt: str, dest_dir: str, name: str) -> tuple[str, str]:
         return out, fmt
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
-        codec = {"wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[fmt]
+        codec = {"wav": ["-c:a", "pcm_s16le"], "flac": ["-c:a", "flac"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[
+            fmt
+        ]
         # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
-        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", src_wav, *codec, out], check=True, timeout=600)  # nosemgrep
+        subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", src_wav, *codec, out], check=True, timeout=600
+        )  # nosemgrep
         return out, fmt
     if fmt == "wav":
         return src_wav, "wav"
@@ -152,6 +167,7 @@ def encode(src_wav: str, fmt: str, dest_dir: str, name: str) -> tuple[str, str]:
 def audio_info(path: str) -> dict:
     try:
         import soundfile as sf  # noqa: PLC0415
+
         info = sf.info(path)
         return {"sample_rate": int(info.samplerate), "seconds": round(float(info.frames) / info.samplerate, 3)}
     except Exception:  # noqa: BLE001 - mp3 on old libsndfile, or soundfile missing in unit tests
@@ -163,26 +179,48 @@ def run_job(engine, payload: dict, storage, reporter=None) -> dict:
     """Run one job on a loaded engine (see engines.Engine). Never raises; the result carries the status."""
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model=MODEL)
-    result = {"task_id": task_id, "model": MODEL, "mode": "generate", "engine": getattr(engine, "name", None),
-              "status": "failed", "audio": None, "audios": [], "abc": None, "warnings": [], "params": None,
-              "timing": {}, "truncated": {"abc": False, "semantic": False}, "artifacts_prefix": None, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": MODEL,
+        "mode": "generate",
+        "engine": getattr(engine, "name", None),
+        "status": "failed",
+        "audio": None,
+        "audios": [],
+        "abc": None,
+        "warnings": [],
+        "params": None,
+        "timing": {},
+        "truncated": {"abc": False, "semantic": False},
+        "artifacts_prefix": None,
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="music-")
     try:
         r = validate(payload, getattr(engine, "name", "ace-step"))
         result["warnings"] = list(r.pop("warnings"))
-        result["params"] = {k: r[k] for k in ("engine", "duration", "seed", "variations", "steps", "guidance_scale", "format")}
+        result["params"] = {
+            k: r[k] for k in ("engine", "duration", "seed", "variations", "steps", "guidance_scale", "format")
+        }
 
-        labels = {"planning": "Planning song structure (LM)", "denoising": f"Generating song · {r['variations']} take(s)",
-                  "decoding": "Decoding audio"}
+        labels = {
+            "planning": "Planning song structure (LM)",
+            "denoising": f"Generating song · {r['variations']} take(s)",
+            "decoding": "Decoding audio",
+        }
 
         def on_progress(stage, done=None, total=None, fraction=None, label=None):
             """Engine callback: every diffusion step (done / total steps) or a stage fraction. Raises Cancelled to abort."""
             if reporter.cancelled():
                 raise Cancelled()
             if reporter.stage != stage:
-                reporter.set_stage(stage, label=label or labels.get(stage, stage), total=total,
-                                   unit="steps" if stage == "denoising" else None)
+                reporter.set_stage(
+                    stage,
+                    label=label or labels.get(stage, stage),
+                    total=total,
+                    unit="steps" if stage == "denoising" else None,
+                )
             if fraction is not None:
                 reporter.set_fraction(fraction)
             elif done is not None:

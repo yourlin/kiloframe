@@ -7,6 +7,7 @@ runner contributed by an extension) keeps its own weights, sizes, frame counts a
 Env:
   SDCPP_BIN   sd-cli path (default: sd-cli on PATH)
 """
+
 from __future__ import annotations
 
 import logging
@@ -25,7 +26,16 @@ except ImportError:
 
 logger = logging.getLogger("sd_common")
 
-ASPECTS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:3": (4, 3), "3:4": (3, 4), "21:9": (21, 9), "3:2": (3, 2), "2:3": (2, 3)}
+ASPECTS = {
+    "16:9": (16, 9),
+    "9:16": (9, 16),
+    "1:1": (1, 1),
+    "4:3": (4, 3),
+    "3:4": (3, 4),
+    "21:9": (21, 9),
+    "3:2": (3, 2),
+    "2:3": (2, 3),
+}
 
 
 def env_int(name, default):
@@ -64,8 +74,21 @@ def detect_capabilities(binary: str | None = None) -> dict:
     }
 
 
-_KEY_PATTERNS = ("GGML_ASSERT", "GGML_ABORT", "CUDA error", "out of memory", "cudaMalloc", "failed to allocate",
-                 "error:", "Error:", "[ERROR]", "terminate called", "what():", "Aborted", "Segmentation fault")
+_KEY_PATTERNS = (
+    "GGML_ASSERT",
+    "GGML_ABORT",
+    "CUDA error",
+    "out of memory",
+    "cudaMalloc",
+    "failed to allocate",
+    "error:",
+    "Error:",
+    "[ERROR]",
+    "terminate called",
+    "what():",
+    "Aborted",
+    "Segmentation fault",
+)
 _BACKTRACE = re.compile(r"^(/\S+\(\+?0x[0-9a-f]+\)|.*\[0x[0-9a-f]+\]$)")
 
 
@@ -75,7 +98,9 @@ def explain_failure(returncode, tail) -> str:
     keys = [ln for ln in useful if any(p in ln for p in _KEY_PATTERNS)]
     picked = list(dict.fromkeys(keys or useful))[-4:]  # dedupe: the same error is often printed hundreds of times
     text = " | ".join(picked)
-    text = re.sub(r"(.{12,200}?)\1+", r"\1", text)[:800] or "no output"  # keep a single copy of errors repeated within one line
+    text = (
+        re.sub(r"(.{12,200}?)\1+", r"\1", text)[:800] or "no output"
+    )  # keep a single copy of errors repeated within one line
     low = text.lower()
     hint = ""
     if "out of memory" in low or "cudamalloc" in low or "failed to allocate" in low:
@@ -113,8 +138,29 @@ def to_mp4(src: str, dst: str) -> bool:
     if not ffmpeg:
         return False
     # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
-    proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p",  # nosemgrep
-                           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", dst], capture_output=True, timeout=600)
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            src,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",  # nosemgrep
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            dst,
+        ],
+        capture_output=True,
+        timeout=600,
+    )
     if proc.returncode != 0:
         logger.warning("ffmpeg webm->mp4 failed: %s", proc.stderr[-500:])
         return False

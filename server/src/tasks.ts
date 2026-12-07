@@ -262,7 +262,9 @@ export function retryTask(id: string) {
     const offline =
       s.status === 'failed' &&
       s.resume &&
-      /EADDRNOTAVAIL|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ENETUNREACH|socket hang up|network|credentials|凭证失效/i.test(String(s.error ?? ''));
+      /EADDRNOTAVAIL|ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ENETUNREACH|socket hang up|network|credentials|凭证失效/i.test(
+        String(s.error ?? ''),
+      );
     states[k] = offline ? { status: 'pending', resume: s.resume } : { status: 'pending' };
   }
   const lastRun = t.started_at && t.finished_at ? t.finished_at - t.started_at : 0;

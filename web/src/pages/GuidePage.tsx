@@ -228,7 +228,15 @@ export default function GuidePage() {
           <Outputs tasks={runs} current={task?.id} onPick={setPickRun} />
           {started && <StepList stages={stages} messages={chat.messages} now={now} />}
           {making && (
-            <AskBar busy={chat.busy} done={finished} onSend={send} engine={procedural ? engine : undefined} onEngine={setEngine} onStop={() => ctrl.current?.stop()} onChat={() => setDrawer(true)} />
+            <AskBar
+              busy={chat.busy}
+              done={finished}
+              onSend={send}
+              engine={procedural ? engine : undefined}
+              onEngine={setEngine}
+              onStop={() => ctrl.current?.stop()}
+              onChat={() => setDrawer(true)}
+            />
           )}
         </main>
         {making && drawer && <div className="kf-guide-mask" onClick={() => setDrawer(false)} />}
@@ -240,7 +248,13 @@ export default function GuidePage() {
           {making && (
             <div className="kf-guide-drawer-head">
               <strong>{t('ui.steps.chatTitle')}</strong>
-              <Button type="text" size="small" icon={<CloseOutlined />} onClick={() => setDrawer(false)} aria-label={t('ui.common.close')} />
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseOutlined />}
+                onClick={() => setDrawer(false)}
+                aria-label={t('ui.common.close')}
+              />
             </div>
           )}
           <ChatPanel workflowId={id} compact controllerRef={ctrl} placeholder={t('ui.guide.placeholder')} height="100%" onState={onState} />

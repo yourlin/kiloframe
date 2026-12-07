@@ -173,7 +173,9 @@ export function WorkflowPick({ value, onPick }: { value: WorkflowBase | null; on
                       <span className="kf-wfpick-text">
                         <strong>{pick(tp.name)}</strong>
                         <span>{pick(tp.description)}</span>
-                        {!!tp.missing?.length && <em>{t('ui.wfpick.missing', { what: tp.missing.map((m) => pick(m.title)).join('、') })}</em>}
+                        {!!tp.missing?.length && (
+                          <em>{t('ui.wfpick.missing', { what: tp.missing.map((m) => pick(m.title)).join('、') })}</em>
+                        )}
                       </span>
                     </button>
                   </li>

@@ -11,6 +11,7 @@ Only calls Describe/List, plus Application Auto Scaling / CloudWatch (only with 
 
 The module is detected from the S3OutputPath prefix (image / video / music, plus legacy prefixes), falling back to the endpoint name.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -50,7 +51,9 @@ def main(argv=None):
         bucket, prefix = m.group(1), m.group(2)
         module = PREFIX_TO_MODULE.get(prefix.split("/")[-1]) or dc.module_of_endpoint(name)
         variant = (cfg.get("ProductionVariants") or [{}])[0]
-        pools = [x["InstanceType"] for x in sorted(variant.get("InstancePools") or [], key=lambda x: x.get("Priority", 0))]
+        pools = [
+            x["InstanceType"] for x in sorted(variant.get("InstancePools") or [], key=lambda x: x.get("Priority", 0))
+        ]
         if pools and not variant.get("InstanceType"):
             variant = {**variant, "InstanceType": pools[0]}  # instance pools: the primary (priority 1) type
         cli.log(f"adopting {name} ({module}, {variant.get('InstanceType')}), current status {d['EndpointStatus']}")
@@ -59,18 +62,27 @@ def main(argv=None):
         if args.autoscale_to_zero:
             aas = session.client("application-autoscaling")
             rid = f"endpoint/{name}/variant/AllTraffic"
-            existing = aas.describe_scalable_targets(ServiceNamespace="sagemaker", ResourceIds=[rid]).get("ScalableTargets", [])
+            existing = aas.describe_scalable_targets(ServiceNamespace="sagemaker", ResourceIds=[rid]).get(
+                "ScalableTargets", []
+            )
             if existing and existing[0].get("MinCapacity") == 0:
                 cli.log("autoscale-to-zero already configured")
             else:
                 dc.setup_autoscale_to_zero(session, name, args.max_capacity, "adopt")
             dc.apply_keep_warm(session, name, dc.keep_warm_opts(args), args.max_capacity, "adopt")
             autoscaled = True
-        return {"endpoint_name": name, "status": status, "module": module, "bucket": bucket, "s3_prefix": prefix,
-                "instance_type": variant.get("InstanceType"), "instance_pools": pools or None, "autoscale_to_zero": autoscaled,
-                "keep_warm": args.keep_warm if autoscaled else "none",
-                "region": session.region_name}
-
+        return {
+            "endpoint_name": name,
+            "status": status,
+            "module": module,
+            "bucket": bucket,
+            "s3_prefix": prefix,
+            "instance_type": variant.get("InstanceType"),
+            "instance_pools": pools or None,
+            "autoscale_to_zero": autoscaled,
+            "keep_warm": args.keep_warm if autoscaled else "none",
+            "region": session.region_name,
+        }
 
 
 if __name__ == "__main__":

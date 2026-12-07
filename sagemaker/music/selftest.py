@@ -6,6 +6,7 @@ checkpoint-layout assumptions (main components, weight file names, auto-download
 loop still calls self.decoder once per step (per-step progress / cancel hook); libsndfile writes flac and mp3; the
 runner + serve path works end to end with a stub engine.
 """
+
 import inspect
 import json
 import os
@@ -30,14 +31,33 @@ def params_of(fn):
 
 
 # 1. upstream API used by engines.AceStepEngine
-need = {"project_root", "config_path", "device", "use_flash_attention", "compile_model", "offload_to_cpu", "prefer_source"}
+need = {
+    "project_root",
+    "config_path",
+    "device",
+    "use_flash_attention",
+    "compile_model",
+    "offload_to_cpu",
+    "prefer_source",
+}
 assert need <= params_of(AceStepHandler.initialize_service), params_of(AceStepHandler.initialize_service)
 assert {"checkpoint_dir", "lm_model_path", "backend", "device", "offload_to_cpu"} <= params_of(LLMHandler.initialize)
 assert {"dit_handler", "llm_handler", "params", "config", "save_dir", "progress"} <= params_of(generate_music)
 eng = engines.AceStepEngine(weights_dir="/nonexistent", dit_model="acestep-v15-turbo", lm_model="acestep-5Hz-lm-1.7B")
 eng.lm = object()  # build_params only checks whether an LM is loaded
-r = runner.validate({"request": {"style": "city pop, female vocal", "lyrics": "[Verse]\n路灯", "duration_seconds": 30,
-                                 "seed": 7, "bpm": 100, "key": "C major", "language": "zh"}})
+r = runner.validate(
+    {
+        "request": {
+            "style": "city pop, female vocal",
+            "lyrics": "[Verse]\n路灯",
+            "duration_seconds": 30,
+            "seed": 7,
+            "bpm": 100,
+            "key": "C major",
+            "language": "zh",
+        }
+    }
+)
 GenerationParams(**eng.build_params(r))
 GenerationConfig(batch_size=2, use_random_seed=False, seeds=[1, 2], audio_format="wav32")
 assert tuple(md.MAIN_MODEL_COMPONENTS) == engines.ACE_MAIN_COMPONENTS, md.MAIN_MODEL_COMPONENTS
@@ -48,9 +68,14 @@ assert all(f in src for f in engines.ACE_WEIGHT_FILES), "weight file names chang
 # 2. per-step hook: every DiT variant's generate_audio drives self.decoder(...) inside its step loop
 import importlib  # noqa: E402
 
-for mod_name in ("acestep.models.turbo.modeling_acestep_v15_turbo", "acestep.models.sft.modeling_acestep_v15_base",
-                 "acestep.models.xl_sft.modeling_acestep_v15_xl_base"):
-    mod = importlib.import_module(mod_name)  # mod_name comes from the fixed tuple above  # nosemgrep: non-literal-import
+for mod_name in (
+    "acestep.models.turbo.modeling_acestep_v15_turbo",
+    "acestep.models.sft.modeling_acestep_v15_base",
+    "acestep.models.xl_sft.modeling_acestep_v15_xl_base",
+):
+    mod = importlib.import_module(
+        mod_name
+    )  # mod_name comes from the fixed tuple above  # nosemgrep: non-literal-import
     gens = [c for c in vars(mod).values() if inspect.isclass(c) and "generate_audio" in vars(c)]
     assert gens, f"{mod_name}: no generate_audio"
     body = inspect.getsource(gens[0].generate_audio)
@@ -74,7 +99,9 @@ with tempfile.TemporaryDirectory() as d:
     assert (ov / "vae" / "diffusion_pytorch_model.safetensors").is_symlink()
     py = ov / "acestep-v15-turbo" / "modeling_acestep_v15_turbo.py"
     assert py.is_file() and not py.is_symlink()
-    md._sync_model_code_files("acestep-v15-turbo", ov)  # upstream rewrites model code in place: must work on the overlay
+    md._sync_model_code_files(
+        "acestep-v15-turbo", ov
+    )  # upstream rewrites model code in place: must work on the overlay
 
 # 4. libsndfile encodes (no ffmpeg in the image)
 import numpy as np  # noqa: E402
@@ -82,12 +109,17 @@ import soundfile as sf  # noqa: E402
 
 with tempfile.TemporaryDirectory() as d:
     src = os.path.join(d, "take.wav")
-    sf.write(src, (np.sin(np.linspace(0, 440 * 6.283, 48000)) * 0.2).astype("float32")[:, None].repeat(2, 1), 48000,
-             subtype="FLOAT")
+    sf.write(
+        src,
+        (np.sin(np.linspace(0, 440 * 6.283, 48000)) * 0.2).astype("float32")[:, None].repeat(2, 1),
+        48000,
+        subtype="FLOAT",
+    )
     for fmt in ("flac", "mp3", "wav"):
         out, got = runner.encode(src, fmt, d, f"audio_{fmt}")
         info = sf.info(out)
         assert got == fmt and info.samplerate == 48000 and info.frames > 40000, (fmt, info)
+
 
 # 5. serve → runner with a stub engine (no model): payload → result, warnings, unknown engine
 class Stub:
@@ -111,8 +143,14 @@ class Stub:
 serve.FACTORIES = {"ace-step": Stub}
 with tempfile.TemporaryDirectory() as d:
     store = lambda p: rt.LocalStorage(d)  # noqa: E731
-    res = serve.invoke({"task_id": "t", "request": {"style": "pop", "lyrics": "[Verse]\nla", "cot": "melody"},
-                        "output_format": "flac"}, store)
+    res = serve.invoke(
+        {
+            "task_id": "t",
+            "request": {"style": "pop", "lyrics": "[Verse]\nla", "cot": "melody"},
+            "output_format": "flac",
+        },
+        store,
+    )
     assert res["status"] == "succeeded" and res["model"] == "music" and res["audio"]["format"] == "flac", res
     assert any("cot" in w for w in res["warnings"]), res["warnings"]
     bad = serve.invoke({"task_id": "u", "engine": "nope", "request": {"style": "pop"}}, store)

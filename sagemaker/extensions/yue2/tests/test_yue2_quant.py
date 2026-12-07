@@ -4,6 +4,7 @@ Fake torch / yue2 modules only — no GPU, network or AWS.
 
   cd /tmp && python3 -I /path/to/sagemaker/extensions/yue2/tests/test_yue2_quant.py
 """
+
 import os
 import sys
 import types
@@ -11,8 +12,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXT = HERE.parent              # sagemaker/extensions/yue2
-ROOT = HERE.parents[2]         # sagemaker/
+EXT = HERE.parent  # sagemaker/extensions/yue2
+ROOT = HERE.parents[2]  # sagemaker/
 for p in (ROOT / "common", EXT / "code", EXT, ROOT / "tests"):
     sys.path.insert(0, str(p))
 
@@ -51,6 +52,7 @@ def _cfg_cls(lib, kind):
     class C:
         def __init__(self, *a, **kw):
             self.lib, self.kind, self.args, self.kwargs = lib, kind, a, kw
+
     return C
 
 
@@ -71,7 +73,14 @@ fake_transformers.BitsAndBytesConfig = _cfg_cls("transformers", "bnb")
 
 class FakePipe:
     loads = []
-    components = {"transformer": 1, "text_encoder": 1, "vae": 1, "scheduler": 1, "_class_name": "X", "_diffusers_version": "0"}
+    components = {
+        "transformer": 1,
+        "text_encoder": 1,
+        "vae": 1,
+        "scheduler": 1,
+        "_class_name": "X",
+        "_diffusers_version": "0",
+    }
 
     @classmethod
     def from_pretrained(cls, model_id, **kw):
@@ -99,10 +108,21 @@ fake_diffusers.TorchAoConfig = _cfg_cls("diffusers", "torchao")
 fake_diffusers.BitsAndBytesConfig = _cfg_cls("diffusers", "bnb")
 fake_torchao = types.ModuleType("torchao")
 fake_torchao_q = types.ModuleType("torchao.quantization")
-fake_torchao_q.Float8WeightOnlyConfig, fake_torchao_q.Int8WeightOnlyConfig = FakeAO.Float8WeightOnlyConfig, FakeAO.Int8WeightOnlyConfig
+fake_torchao_q.Float8WeightOnlyConfig, fake_torchao_q.Int8WeightOnlyConfig = (
+    FakeAO.Float8WeightOnlyConfig,
+    FakeAO.Int8WeightOnlyConfig,
+)
 fake_torchao.quantization = fake_torchao_q
-sys.modules.update({"torch": fake_torch, "diffusers": fake_diffusers, "diffusers.quantizers": fake_quantizers,
-                    "transformers": fake_transformers, "torchao": fake_torchao, "torchao.quantization": fake_torchao_q})
+sys.modules.update(
+    {
+        "torch": fake_torch,
+        "diffusers": fake_diffusers,
+        "diffusers.quantizers": fake_quantizers,
+        "transformers": fake_transformers,
+        "torchao": fake_torchao,
+        "torchao.quantization": fake_torchao_q,
+    }
+)
 
 import yue2_runner  # noqa: E402
 
@@ -137,7 +157,9 @@ class YuE2QuantTests(unittest.TestCase):
     def test_load_passes_quantization_and_checks_capability(self):
         calls = []
         fake = types.ModuleType("yue2")
-        fake.YuE2Pipeline = type("P", (), {"from_pretrained": classmethod(lambda cls, m, **kw: calls.append((m, kw)) or "pipe")})
+        fake.YuE2Pipeline = type(
+            "P", (), {"from_pretrained": classmethod(lambda cls, m, **kw: calls.append((m, kw)) or "pipe")}
+        )
         sys.modules["yue2"] = fake
         os.environ["YUE2_QUANTIZATION"] = "fp8"
         self.assertEqual(yue2_runner.load_pipeline(), "pipe")
@@ -153,6 +175,7 @@ class DeployVariantTests(unittest.TestCase):
     def setUp(self):
         import deploy_yue2
         import test_oneclick as oc
+
         self.oc, self.yd = oc, deploy_yue2
         self._tar, self._img = deploy_yue2.build_model_tar, deploy_yue2.default_image_uri
         deploy_yue2.build_model_tar = lambda: b"tar"
@@ -173,14 +196,25 @@ class DeployVariantTests(unittest.TestCase):
     def test_yue2_quantization(self):
         w = self.world()
         self.yd.default_image_uri = lambda region: "img"
-        code, lines, err = self.oc.run_script(self.yd.main, ["--region", self.oc.REGION, "--quantization", "fp8",
-                                                             "--memory-budget-gib", "12", "--instance-type", "ml.g7.2xlarge"], w)
+        code, lines, err = self.oc.run_script(
+            self.yd.main,
+            [
+                "--region",
+                self.oc.REGION,
+                "--quantization",
+                "fp8",
+                "--memory-budget-gib",
+                "12",
+                "--instance-type",
+                "ml.g7.2xlarge",
+            ],
+            w,
+        )
         self.assertEqual(code, 0, err)
         r = self.oc.parse(lines)
         self.assertEqual(r["variant"]["quant"], "fp8")
         env = self.env_of(w, r["endpoint_name"])
         self.assertEqual((env["YUE2_QUANTIZATION"], env["YUE2_MEMORY_BUDGET_GIB"]), ("fp8", "12"))
-
 
 
 if __name__ == "__main__":

@@ -85,7 +85,9 @@ export function Inspector({
         />
         {spec.params.length === 0 && <Typography.Text type="secondary">{t('ui.wfx.noParams')}</Typography.Text>}
         {basic.map(render)}
-        {adv.length > 0 && <Collapse size="small" ghost items={[{ key: 'adv', label: t('ui.common.advanced'), children: adv.map(render) }]} />}
+        {adv.length > 0 && (
+          <Collapse size="small" ghost items={[{ key: 'adv', label: t('ui.common.advanced'), children: adv.map(render) }]} />
+        )}
       </Form>
     </div>
   );

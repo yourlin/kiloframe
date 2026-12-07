@@ -196,15 +196,26 @@ function parseCsv(text: string): string[][] {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q) {
-      if (c === '"' && text[i + 1] === '"') (cell += '"'), i++;
-      else if (c === '"') q = false;
+      if (c === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (c === '"') q = false;
       else cell += c;
     } else if (c === '"') q = true;
-    else if (c === ',') row.push(cell), (cell = '');
-    else if (c === '\n') row.push(cell), rows.push(row), (row = []), (cell = '');
-    else if (c !== '\r') cell += c;
+    else if (c === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (c === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else if (c !== '\r') cell += c;
   }
-  if (cell || row.length) row.push(cell), rows.push(row);
+  if (cell || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
   return rows;
 }
 
@@ -225,7 +236,10 @@ export function jyAssets(kind: JyKind): JyAsset[] {
   const head = rows.shift() ?? [];
   const col = (r: string[], k: string) => r[head.indexOf(k)] ?? '';
   // Subtitle templates only apply when jianying-pro has the template's preset (otherwise JianYing has to warm it up first)
-  const presets = kind === 'subtitle' ? new Set(fs.readdirSync(path.join(skillRoot(), 'data', 'template_presets')).map((f) => f.replace(/\.json$/, ''))) : null;
+  const presets =
+    kind === 'subtitle'
+      ? new Set(fs.readdirSync(path.join(skillRoot(), 'data', 'template_presets')).map((f) => f.replace(/\.json$/, '')))
+      : null;
   const list = rows
     .filter((r) => col(r, 'resource_id') && (!presets || presets.has(col(r, 'resource_id'))))
     .map((r) => ({

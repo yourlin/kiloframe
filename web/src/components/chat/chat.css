@@ -203,5 +203,12 @@
   overflow-wrap: anywhere;
 }
 /* The cost of this run on the first line; what is reused and the project's total so far each on their own line */
-.perm-cost .perm-line { flex-basis: 100%; color: var(--ink-2); font-size: 12.5px; }
-.perm-cost .perm-label { color: var(--ink-2); font-size: 12.5px; }
+.perm-cost .perm-line {
+  flex-basis: 100%;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+.perm-cost .perm-label {
+  color: var(--ink-2);
+  font-size: 12.5px;
+}

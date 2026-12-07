@@ -89,7 +89,8 @@ export function pickOption(req: acp.RequestPermissionRequest, kinds: string[]): 
  * studio itself was started from a Claude Code terminal they are inherited, and Claude Code then treats the agent as a
  * nested session and fails ("Internal error"). Configuration such as CLAUDE_CODE_USE_BEDROCK / model ids is kept.
  */
-const SESSION_VARS = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(SESSION_ID|SESSION_ATTENDED|CHILD_SESSION|CHILD_NOTES_DIR|ENTRYPOINT|EXECPATH|MESSAGING_SOCKET|MESSAGING_TOKEN|SSE_PORT))$/;
+const SESSION_VARS =
+  /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(SESSION_ID|SESSION_ATTENDED|CHILD_SESSION|CHILD_NOTES_DIR|ENTRYPOINT|EXECPATH|MESSAGING_SOCKET|MESSAGING_TOKEN|SSE_PORT))$/;
 export function agentBaseEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION_VARS.test(k)));
 }
