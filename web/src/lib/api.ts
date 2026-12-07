@@ -166,6 +166,8 @@ export interface SystemInfo {
   browserNotifications: boolean;
   agents: { id: string; name: string }[];
   defaultAgentId: string;
+  /** How this server delivers events: SSE (this machine) or short polling (cloud) */
+  eventTransport?: 'sse' | 'poll';
 }
 export type { NodeTypeSpec };
 

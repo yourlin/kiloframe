@@ -32,6 +32,7 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.ts';
+import { scheduler } from './scheduler.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { awsClientConfig, smClient } from './providers/aws.ts';
 import { ll, taskLang, type Lang } from './lang.ts';
@@ -278,7 +279,7 @@ export function scheduleScaleDown(t: Target, onDone?: (message: string) => void,
  * Every 30 s: an Endpoint that is up, not used by any Studio task and has no scale-down pending gets one (it came up
  * outside a task, or Studio restarted while it was running). Same idle time and backlog check as after a task.
  */
-let sweeping: NodeJS.Timeout | null = null;
+let sweeping = false;
 export function startIdleSweep(log: (message: string) => void, deploying: (m: ModuleKind) => unknown = () => false) {
   if (sweeping) return;
   const run = async () => {
@@ -299,8 +300,8 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
       }
     }
   };
-  sweeping = setInterval(() => void run().catch(() => {}), 30_000);
-  sweeping.unref?.();
+  sweeping = true;
+  scheduler.register('resources.idleSweep', 30_000, run);
   void run().catch(() => {});
 }
 
