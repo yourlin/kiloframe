@@ -126,8 +126,8 @@ pnpm --filter @kiloframe/cdk synth:ci   # 用假参数 synth，不需要凭证
 - **API Lambda**：数据在 DynamoDB 里，所有实例共享。API 镜像里没有 ffmpeg：上传入库、缩略图、媒体信息、封面、截帧都在媒体 Lambda 里做；云上也不再预取动画字体和 muser。
 
 - **NAT 出站域名白名单**：目前经 NAT 的出站不受限。计划在私有子网和 NAT 之间加 AWS Network Firewall，用 `egressAllowedDomains`（Hugging Face、SaaS 厂商、网页抓取）生成有状态域名列表规则组；需要防火墙子网和按可用区改路由，等能实测时再加。
-- **处理函数**：定时、渲染 Lambda 目前是占位代码（`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。
-- **任务**：状态机（`server/src/sfn/definition.ts`）按拓扑层运行任务的节点，每个节点在步骤 Lambda 里执行（最长 15 分钟）。SageMaker 异步节点提交后就返回，收到 SNS 通知后再取结果，所以 Endpoint 的异步通知要配到输出 `InferenceResultsTopicArn`。需要 ffmpeg、人工审核、长时间渲染或外部服务自己轮询的节点暂时放不进一个步骤（见 `server/src/sfn/step.ts`）。
+- **处理函数**：渲染 Lambda 目前是占位代码（`index.render`），之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像；在此之前没有缓存的场景会在 Render 状态失败。还没有 Fargate 渲染任务，超过 Lambda 时限的场景会报错说明。
+- **任务**：状态机（`server/src/sfn/definition.ts`）按拓扑层运行任务的节点，每个节点在步骤 Lambda 里执行（最长 15 分钟）。SageMaker 异步节点提交后就返回，收到 SNS 通知后再取结果，所以 Endpoint 的异步通知要配到输出 `InferenceResultsTopicArn`；没配时，定时任务会在 S3 上有结果后（15 分钟后，`KILOFRAME_INFERENCE_SWEEP_MINUTES`）替它回答。人工审核最长等 7 天（执行上限 8 天），外部服务和等待另一个任务的输入节点用 Wait 状态轮询，质检重抽走 Reroll 循环，渲染走 Render Map，需要 ffmpeg 的节点转给媒体步骤 Lambda（见 `server/src/sfn/step.ts`）。`maxConcurrentTasks` 通过 DynamoDB 信号量跨实例生效。
 - **ALB 监听**是 80 端口 HTTP，只允许 VPC 网段访问（CloudFront VPC Origin 的网卡在 VPC 里）。有私有证书后再加 HTTPS 监听。
 - **媒体 key 布局**：CloudFront 把 `/media/<key>` 原样转给 S3，对应的对象 key 是 `media/<key>`，所以云上 BlobStore 要把 key 存在 `media/` 下。`exports/` 下的对象 1 天后删除；按项目的导出 `media/p/<projectId>/exports/` 要在写入时打标签 `kiloframe:expire=1d` 才会 1 天删除（S3 生命周期前缀匹配不了 key 中间的部分）。
 - **WAF**：通用规则集里的 `SizeRestrictions_BODY` 只计数不拦截，否则大文件经 `/media/*` 上传会被挡。

@@ -3,7 +3,7 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { all, get, migrate, run, tx } from '../db.ts';
 import { ACTIVE_STATUSES, ACTIVE_TURN_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
-import { uniqueName } from './util.ts';
+import { claimSpan, json, uniqueName } from './util.ts';
 import type {
   AgentControlRow,
   AssetRow,
@@ -307,6 +307,23 @@ export class SqliteRepo implements Repo {
       }),
     take: async (inferenceId, at) =>
       get<TaskCallbackRow>('DELETE FROM task_callbacks WHERE inference_id = ? AND expires_at >= ? RETURNING *', inferenceId, at),
+    listCreatedBefore: async (before, at, limit) =>
+      all<TaskCallbackRow>(
+        'SELECT * FROM task_callbacks WHERE created_at < ? AND expires_at >= ? ORDER BY created_at, inference_id LIMIT ?',
+        before,
+        at,
+        limit,
+      ).map((x) => ({ ...x })),
+  };
+
+  costSpans: Repo['costSpans'] = {
+    claim: async (endpoint, from, to, at) =>
+      tx(() => {
+        const row = get<{ spans_json: string }>('SELECT spans_json FROM cost_spans WHERE endpoint = ?', endpoint);
+        const r = claimSpan(json<[number, number][]>(row?.spans_json, []), from, to, at);
+        run('INSERT OR REPLACE INTO cost_spans (endpoint, spans_json) VALUES (?, ?)', endpoint, JSON.stringify(r.spans));
+        return r.free;
+      }),
   };
 
   taskLogs: Repo['taskLogs'] = {

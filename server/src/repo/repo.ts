@@ -240,6 +240,17 @@ export interface Repo {
     put(row: TaskCallbackRow): Promise<void>;
     /** Read and delete in one step, so one caller answers the token; undefined when none (or expired) */
     take(inferenceId: string, now: number): Promise<TaskCallbackRow | undefined>;
+    /** Tokens stored before `createdBefore` and not expired at `now`, oldest first, at most `limit` */
+    listCreatedBefore(createdBefore: number, now: number, limit: number): Promise<TaskCallbackRow[]>;
+  };
+
+  /**
+   * Instance time already charged per SageMaker endpoint, shared by every process (cloud task steps run in many
+   * Lambdas): steps waiting on one endpoint at the same time share its instance and pay for it once
+   */
+  costSpans: {
+    /** Record [from, to] (epoch ms) as charged on the endpoint, in one step: the milliseconds no earlier span covered */
+    claim(endpointName: string, from: number, to: number, now: number): Promise<number>;
   };
 
   taskLogs: {

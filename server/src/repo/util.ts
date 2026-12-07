@@ -25,3 +25,25 @@ export function uniqueName(taken: ReadonlySet<string>, name: string, max: number
   }
   return `${name.slice(0, max - 10)}（${Date.now() % 100000}）`;
 }
+
+/** Spans older than this are forgotten: no step waits a day on one job */
+export const COST_SPAN_KEEP_MS = 24 * 3600_000;
+/**
+ * Charge [from, to] against the spans already charged on one endpoint: the milliseconds no earlier span covers, and
+ * the spans to keep (the new one added, those that ended more than a day before `at` dropped)
+ */
+export function claimSpan(spans: [number, number][], from: number, to: number, at: number) {
+  const kept = spans.filter(([, b]) => b > at - COST_SPAN_KEEP_MS);
+  let free = 0;
+  let cur = from;
+  for (const [a, b] of [...kept].sort((x, y) => x[0] - y[0])) {
+    if (b <= cur) continue;
+    if (a >= to) break;
+    if (a > cur) free += a - cur;
+    cur = Math.max(cur, b);
+    if (cur >= to) break;
+  }
+  if (cur < to) free += to - cur;
+  kept.push([from, to]);
+  return { free, spans: kept };
+}

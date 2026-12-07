@@ -20,7 +20,7 @@ import type { KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 import type { Network } from './network.ts';
 // The state machine is the server's own definition (dependency-free), so the server tests run the same one
-import { workflowDefinition } from '../../../server/src/sfn/definition.ts';
+import { EXECUTION_TIMEOUT_SECONDS, workflowDefinition } from '../../../server/src/sfn/definition.ts';
 
 /** Port the Fastify server listens on inside the API image (AWS_LWA_PORT: the adapter and the server both read it). */
 export const API_PORT = 8080;
@@ -50,7 +50,7 @@ function ecrCode(scope: Construct, id: string, uri: string, cmd?: string[]): lam
 }
 
 /** Handlers of the media image (media/Dockerfile, server/lambda/media.mjs) */
-export const MEDIA_HANDLERS = { ingest: 'server/lambda/media.ingest', ops: 'server/lambda/media.ops' };
+export const MEDIA_HANDLERS = { ingest: 'server/lambda/media.ingest', ops: 'server/lambda/media.ops', step: 'server/lambda/media.step' };
 /** S3 keys a browser PUTs a direct upload to (server/src/uploads.ts): the only keys the ingest rule fires on */
 export const UPLOAD_KEY_PATTERNS = ['media/p/*/uploads/*/file.*', 'media/u/*/uploads/*/file.*'];
 
@@ -59,7 +59,7 @@ const placeholder = (handler: string) =>
   lambda.Code.fromInline(`exports.${handler} = async (event) => { console.log(JSON.stringify(event)); return {}; };`);
 
 /** Handlers of the `tasks` image (KILOFRAME_HANDLER, server/src/lambda/tasks.ts) */
-export type TasksHandler = 'step' | 'notify' | 'chat';
+export type TasksHandler = 'step' | 'notify' | 'scheduled' | 'chat';
 
 /** Longest step Lambda run (Lambda's limit): a node that runs longer inside the step fails (see the PR / README) */
 export const STEP_TIMEOUT = Duration.minutes(15);
@@ -76,6 +76,8 @@ export class Compute extends Construct {
   readonly mediaSigningKey: secretsmanager.Secret;
   readonly notify: lambda.Function;
   readonly step: lambda.Function;
+  /** The steps of nodes that run ffmpeg (server/src/sfn/step.ts MEDIA_NODES): the step handler in the media image */
+  readonly mediaStep: lambda.Function;
   readonly scheduled: lambda.Function;
   readonly render: lambda.Function;
   readonly alb: elbv2.ApplicationLoadBalancer;
@@ -120,6 +122,18 @@ export class Compute extends Construct {
         ...o,
         environment: { ...env, KILOFRAME_HANDLER: handler, KILOFRAME_DATA_DIR: '/tmp/kiloframe' },
       });
+    // ---- Code animation render: isolated subnet, egress to S3 only
+    this.render = new lambda.Function(this, 'Render', {
+      ...fnBase,
+      vpcSubnets: network.isolatedSubnets,
+      securityGroups: [renderSg],
+      handler: 'index.render',
+      code: placeholder('render'), // shortcut: swap for the chrome-headless-shell + ffmpeg image in stage 4b
+      memorySize: 3008,
+      timeout: Duration.minutes(15),
+      environment: env,
+    });
+    data.mainBucket.grantReadWrite(this.render);
     this.tasksFunction = tasksFn;
     this.step = tasksFn('Step', 'step', { timeout: STEP_TIMEOUT, memorySize: 2048 });
     // A fixed name, so the step's SendTaskSuccess grant names the machine without a reference back to it (the
@@ -133,31 +147,64 @@ export class Compute extends Construct {
     });
     this.stateMachine = new sfn.StateMachine(this, 'Workflow', {
       stateMachineName: workflowName,
-      definitionBody: sfn.DefinitionBody.fromString(JSON.stringify(workflowDefinition({ stepFunctionArn: this.step.functionArn }))),
-      timeout: Duration.hours(24),
+      definitionBody: sfn.DefinitionBody.fromString(
+        // shortcut: no Fargate render task yet (renderFargate); a scene over the Lambda limit fails with a clear message
+        JSON.stringify(workflowDefinition({ stepFunctionArn: this.step.functionArn, renderFunctionArn: this.render.functionArn })),
+      ),
+      // The longest human review (7 days) and a day for the rest of the task
+      timeout: Duration.seconds(EXECUTION_TIMEOUT_SECONDS),
     });
     this.step.grantInvoke(this.stateMachine);
-    this.step.addToRolePolicy(
-      new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: [workflowArn] }),
-    );
-    data.table.grantReadWriteData(this.step);
-    data.mainBucket.grantReadWrite(this.step);
+    this.render.grantInvoke(this.stateMachine);
+
+    // Media step: the step handler in the media image (ffmpeg); the step Lambda forwards those nodes to it
+    this.mediaStep = new lambda.Function(this, 'MediaStep', {
+      ...inVpc,
+      architecture: lambda.Architecture.ARM_64,
+      runtime: lambda.Runtime.FROM_IMAGE,
+      handler: lambda.Handler.FROM_IMAGE,
+      code: ecrCode(this, 'MediaRepoStep', cfg.mediaImageUri, [MEDIA_HANDLERS.step]),
+      memorySize: 3008,
+      ephemeralStorageSize: Size.gibibytes(4), // a film's clips and the composed output
+      timeout: STEP_TIMEOUT,
+      environment: { ...env, KILOFRAME_DATA_DIR: '/tmp/kiloframe', KILOFRAME_BLOB_CACHE_MB: '2048' },
+    });
+    // What every task step may do, on both step functions
     // SageMaker async inference of the generation nodes (resources.ts / providers/sagemaker.ts): submit, the endpoint's
     // state, scale-from-zero, and the read-only checks behind the capacity / quota messages
     const endpoints = Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint', resourceName: '*' });
-    this.step.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['sagemaker:InvokeEndpointAsync', 'sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
-        resources: [endpoints],
-      }),
-    );
-    this.step.addToRolePolicy(
-      new iam.PolicyStatement({
-        // These have no resource-level permissions
-        actions: ['application-autoscaling:DescribeScalingActivities', 'cloudwatch:GetMetricStatistics', 'servicequotas:ListServiceQuotas'],
-        resources: ['*'],
-      }),
-    );
+    for (const fn of [this.step, this.mediaStep]) {
+      // Answer this one machine's tokens, and start queued tasks into a freed slot (sfn/runner.ts pump)
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: [workflowArn] }),
+      );
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['states:StartExecution'], resources: [workflowArn] }));
+      fn.addEnvironment('KILOFRAME_STATE_MACHINE', workflowArn);
+      // Scene renders: the project goes to render/in/, the video comes from render/cache/ (motion/runner-cloud.ts)
+      fn.addEnvironment('KILOFRAME_RENDER_FUNCTION', this.render.functionName);
+      fn.addEnvironment('KILOFRAME_RENDER_BUCKET', data.mainBucket.bucketName);
+      data.table.grantReadWriteData(fn);
+      data.mainBucket.grantReadWrite(fn);
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['sagemaker:InvokeEndpointAsync', 'sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
+          resources: [endpoints],
+        }),
+      );
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          // These have no resource-level permissions
+          actions: [
+            'application-autoscaling:DescribeScalingActivities',
+            'cloudwatch:GetMetricStatistics',
+            'servicequotas:ListServiceQuotas',
+          ],
+          resources: ['*'],
+        }),
+      );
+    }
+    this.mediaStep.grantInvoke(this.step);
+    this.step.addEnvironment('KILOFRAME_MEDIA_STEP_FUNCTION', this.mediaStep.functionName);
 
     // ---- API: Fastify in a container image behind the Lambda Web Adapter
     this.api = new lambda.Function(this, 'Api', {
@@ -183,6 +230,7 @@ export class Compute extends Construct {
     this.stateMachine.grantStartExecution(this.api);
     this.stateMachine.grantRead(this.api);
     this.stateMachine.grantExecution(this.api, 'states:StopExecution'); // cancel
+    this.stateMachine.grantTaskResponse(this.api); // a review decision resumes the waiting execution (sfn/review.ts)
     data.restrictOutboundWriter(this.api.role!);
 
     // ---- Media image (server code + ffmpeg): upload ingest and the media ops the API calls (it has no ffmpeg)
@@ -267,33 +315,26 @@ export class Compute extends Construct {
     this.stateMachine.grantTaskResponse(this.notify);
     data.table.grantReadWriteData(this.notify);
 
-    // ---- Periodic housekeeping (EventBridge Scheduler)
-    this.scheduled = new lambda.Function(this, 'Scheduled', {
-      ...fnBase,
-      handler: 'index.tick',
-      code: placeholder('tick'),
-      timeout: Duration.minutes(5),
-      environment: env,
-    });
+    // ---- Periodic housekeeping (EventBridge Scheduler): the tasks image's scheduled handler runs every job
+    // (server/src/sfn/jobs.ts): the SageMaker token sweep, task slots, idle endpoint scale-down
+    this.scheduled = tasksFn('Scheduled', 'scheduled', { timeout: Duration.minutes(5), memorySize: 1024 });
+    this.scheduled.addEnvironment('KILOFRAME_STATE_MACHINE', this.stateMachine.stateMachineArn);
     data.table.grantReadWriteData(this.scheduled);
+    this.stateMachine.grantTaskResponse(this.scheduled);
+    this.stateMachine.grantStartExecution(this.scheduled);
+    // The sweep only looks whether an inference's output or failure object is there
+    data.mainBucket.grantRead(this.scheduled);
+    this.scheduled.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
+        resources: [endpoints],
+      }),
+    );
+    this.scheduled.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudwatch:GetMetricStatistics'], resources: ['*'] }));
     new scheduler.Schedule(this, 'Tick', {
       schedule: scheduler.ScheduleExpression.expression(cfg.scheduleExpression),
       target: new schedulerTargets.LambdaInvoke(this.scheduled),
     });
-
-    // ---- Code animation render: isolated subnet, egress to S3 only
-    this.render = new lambda.Function(this, 'Render', {
-      ...fnBase,
-      vpcSubnets: network.isolatedSubnets,
-      securityGroups: [renderSg],
-      handler: 'index.render',
-      code: placeholder('render'), // shortcut: swap for the chrome-headless-shell + ffmpeg image in stage 4b
-      memorySize: 3008,
-      timeout: Duration.minutes(15),
-      environment: env,
-    });
-    data.mainBucket.grantReadWrite(this.render);
-    this.render.grantInvoke(this.stateMachine);
 
     // ---- Internal ALB -> API Lambda. CloudFront VPC origin ENIs sit in this VPC, so the VPC CIDR is the only source.
     const albSg = new ec2.SecurityGroup(this, 'AlbSg', { vpc, description: 'Kiloframe internal ALB', allowAllOutbound: false });

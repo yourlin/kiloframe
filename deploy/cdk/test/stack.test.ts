@@ -379,7 +379,11 @@ test('task Lambdas: step and notify run the tasks image with their handler; leas
   assert.equal(answer.length, 1);
   assert.ok(actionsOf(answer[0]).includes('states:SendTaskFailure'));
   assert.match(JSON.stringify(answer[0].Resource), /stateMachine:Kiloframe-workflow/);
-  assert.equal(allows(step, 'states:StartExecution').length, 0);
+  // Starts queued tasks of this machine when its task gives a slot back, nothing else
+  const startExec = allows(step, 'states:StartExecution');
+  assert.equal(startExec.length, 1);
+  assert.match(JSON.stringify(startExec[0].Resource), /stateMachine:Kiloframe-workflow/);
+  assert.equal(allows(step, 'states:StopExecution').length, 0);
   const sm = allows(step, 'sagemaker:InvokeEndpointAsync');
   assert.equal(sm.length, 1);
   assert.match(JSON.stringify(sm[0].Resource), /endpoint\/\*/);
@@ -398,7 +402,57 @@ test('task Lambdas: step and notify run the tasks image with their handler; leas
   const stop = allows(api, 'states:StopExecution');
   assert.equal(stop.length, 1);
   assert.match(JSON.stringify(stop[0].Resource), /:execution:/);
-  assert.equal(allows(api, 'states:SendTaskSuccess').length, 0);
+  // A review decision answers the waiting Review token of this machine
+  const apiAnswer = allows(api, 'states:SendTaskSuccess');
+  assert.equal(apiAnswer.length, 1);
+  assert.deepEqual(apiAnswer[0].Resource, { Ref: refOf('ComputeWorkflow', 'AWS::StepFunctions::StateMachine') });
+});
+
+test('long nodes: media step (ffmpeg image) for ffmpeg nodes, renders from the machine, a week-long execution limit', () => {
+  const [, sm] = Object.entries(resources('AWS::StepFunctions::StateMachine'))[0] as [string, any];
+  const defText = JSON.stringify(sm.Properties.DefinitionString);
+  assert.match(defText, /\\"TimeoutSeconds\\":691200/, '8 days');
+  // The definition names the render Lambda; the machine may invoke it
+  const render = refOf('ComputeRender', 'AWS::Lambda::Function');
+  const parts: any[] = sm.Properties.DefinitionString['Fn::Join'][1];
+  assert.ok(parts.some((x) => x?.['Fn::GetAtt']?.[0] === render));
+  const smRole = sm.Properties.RoleArn['Fn::GetAtt'][0];
+  const smInvoke = Object.values(resources('AWS::IAM::Policy'))
+    .filter((p: any) => p.Properties.Roles.some((r: any) => r.Ref === smRole))
+    .flatMap((p: any) => statements(p.Properties.PolicyDocument))
+    .filter((st) => actionsOf(st).includes('lambda:InvokeFunction'));
+  assert.ok(smInvoke.some((st) => JSON.stringify(st.Resource).includes(render)));
+
+  const media = fnOf('ComputeMediaStep');
+  assert.match(JSON.stringify(media.Properties.Code.ImageUri), /kiloframe-media/);
+  assert.deepEqual(media.Properties.ImageConfig.Command, ['server/lambda/media.step']);
+  assert.equal(media.Properties.Timeout, 900);
+  const mv = media.Properties.Environment.Variables;
+  assert.match(JSON.stringify(mv.KILOFRAME_STATE_MACHINE), /stateMachine:Kiloframe-workflow/);
+  assert.deepEqual(mv.KILOFRAME_RENDER_FUNCTION, { Ref: render });
+  assert.equal(allows(media, 'states:SendTaskSuccess').length, 1);
+  // The step forwards to it (asynchronous invoke) and knows its name
+  const step = fnOf('ComputeStep');
+  const mediaRef = refOf('ComputeMediaStep', 'AWS::Lambda::Function');
+  assert.deepEqual(step.Properties.Environment.Variables.KILOFRAME_MEDIA_STEP_FUNCTION, { Ref: mediaRef });
+  assert.ok(allows(step, 'lambda:InvokeFunction').some((st) => JSON.stringify(st.Resource).includes(mediaRef)));
+});
+
+test('scheduled Lambda: the tasks image, every EventBridge tick; sweep, slots and scale-down grants only', () => {
+  const fn = fnOf('ComputeScheduled');
+  assert.match(JSON.stringify(fn.Properties.Code.ImageUri), /kiloframe-tasks/);
+  const v = fn.Properties.Environment.Variables;
+  assert.equal(v.KILOFRAME_HANDLER, 'scheduled');
+  assert.deepEqual(v.KILOFRAME_STATE_MACHINE, { Ref: refOf('ComputeWorkflow', 'AWS::StepFunctions::StateMachine') });
+  const sched = Object.values(resources('AWS::Scheduler::Schedule')) as any[];
+  assert.equal(sched.length, 1);
+  assert.ok(JSON.stringify(sched[0].Properties.Target.Arn).includes(refOf('ComputeScheduled', 'AWS::Lambda::Function')));
+  assert.equal(allows(fn, 'states:SendTaskSuccess').length, 1); // the sweep answers tokens
+  assert.equal(allows(fn, 'states:StartExecution').length, 1); // queued tasks into free slots
+  assert.equal(allows(fn, 'states:StopExecution').length, 0);
+  assert.equal(allows(fn, 'sagemaker:InvokeEndpointAsync').length, 0, 'never submits inference');
+  assert.equal(allows(fn, 'sagemaker:UpdateEndpointWeightsAndCapacities').length, 1); // scale an idle endpoint to zero
+  assert.equal(allows(fn, 's3:PutObject').length + allows(fn, 's3:PutObject*').length, 0, 'reads S3 only');
 });
 
 test('internal ALB: idle timeout of at least 120 s; the API target group health-checks /api/health', () => {
@@ -481,8 +535,8 @@ test('Lambdas: arm64, in private or isolated subnets, never public; no Function 
   const ok = new Set([...subnetIds('private'), ...subnetIds('render')]);
   const fns = Object.entries(resources('AWS::Lambda::Function')) as [string, any][];
   const app = fns.filter(([id]) => id.startsWith('Compute'));
-  // API, media ingest, media ops, notify, scheduled, render, task step, chat worker
-  assert.equal(app.length, 8);
+  // API, media ingest, media ops, media step, notify, scheduled, render, task step, chat worker
+  assert.equal(app.length, 9);
   for (const [id, fn] of app) {
     assert.deepEqual(fn.Properties.Architectures, ['arm64'], id);
     const ids = fn.Properties.VpcConfig.SubnetIds.map((s: any) => s.Ref);
@@ -601,6 +655,21 @@ test('AgentCore wiring: runtime environment, execution role scoped to models, wo
   assert.equal(invoke.length, 1);
   assert.deepEqual(invoke[0].Action, ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession']);
   assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+
+  // Task step Lambda (workflow agent nodes, the quality check's AI review): the same runtime, the same two actions;
+  // one-shot runs have no studio tools, so no bridge URL. The media step runs no agent
+  const step = fnOf('ComputeStep');
+  assert.deepEqual(step.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
+  assert.equal(step.Properties.Environment.Variables.KILOFRAME_AGENT_API_URL, undefined);
+  const stepInvoke = find(of(step.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime');
+  assert.equal(stepInvoke.length, 1);
+  assert.deepEqual(stepInvoke[0].Action, ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession']);
+  assert.deepEqual(stepInvoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+  for (const id of ['ComputeMediaStep', 'ComputeScheduled', 'ComputeNotify']) {
+    const fn = fnOf(id);
+    assert.equal(fn.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, undefined, id);
+    assert.equal(find(of(fn.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime').length, 0, id);
+  }
 
   // Without an agent image: no runtime and nothing to invoke
   const { t: bare } = synth({ agentImageUri: '' });

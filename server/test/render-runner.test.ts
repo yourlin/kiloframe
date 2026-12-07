@@ -326,6 +326,63 @@ function fakeEcs(s3: ReturnType<typeof fakeS3>, opts: { writeResult?: boolean } 
     },
   };
 }
+test('cloud task step (park): a miss is uploaded and handed to the state machine; its result comes back with the next run', async () => {
+  const { ParkedError } = await import('../src/providers/types.ts');
+  const job = scene();
+  const hash = renderKey(job);
+  const output = `render/cache/${hash}.mp4`;
+  const { r, lambda, s3 } = runner();
+  const parked = await r.renderScene(job, { park: {} }).catch((e) => e);
+  assert.ok(parked instanceof ParkedError, String(parked));
+  assert.deepEqual(parked.park, {
+    kind: 'render',
+    renders: [
+      { target: 'lambda', event: { kind: 'render', bucket: BUCKET, input: `render/in/${hash}.json.gz`, output, timeoutMs: 300_000 } },
+    ],
+  });
+  assert.equal(lambda.events.length, 0, 'not invoked from the step');
+  assert.ok(s3.objects.has(`render/in/${hash}.json.gz`), 'the project is uploaded for the render Lambda');
+  // The Render state ran it and it failed: its error is the node's
+  await assert.rejects(
+    r.renderScene(job, {
+      park: { results: [{ target: 'lambda', event: { output }, out: { result: { ok: false, error: 'render', message: 'boom' } } }] },
+    }),
+    /boom/,
+  );
+  await assert.rejects(
+    r.renderScene(job, {
+      park: { results: [{ target: 'lambda', event: { output }, out: { Error: 'Lambda.Unknown', Cause: 'out of memory' } }] },
+    }),
+    /Render failed: Lambda.Unknown: out of memory/,
+  );
+  // It rendered: the video is in the cache, and downloads to a local file for the voice-over mix
+  s3.objects.set(output, Buffer.from('mp4 bytes'));
+  const done = await r.renderScene(job, { park: { results: [{ target: 'lambda', event: { output }, out: { result: { ok: true } } }] } });
+  assert.deepEqual(done, { out: { key: output }, cached: true, seconds: 0 });
+  const file = path.join(tmp('dl-'), 'scene.mp4');
+  await r.download(output, file);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'mp4 bytes');
+});
+
+test('cloud task step (park): a long scene is parked for Fargate with the result key the task writes', async () => {
+  const { ParkedError } = await import('../src/providers/types.ts');
+  const s3 = fakeS3();
+  const { r } = runner({ s3, ecs: fakeEcs(s3), fargate: FARGATE, frames: 2400 });
+  const job = scene();
+  const hash = renderKey(job);
+  const parked = await r.renderScene(job, { park: {} }).catch((e) => e);
+  assert.ok(parked instanceof ParkedError);
+  assert.equal(parked.park.renders[0].target, 'fargate');
+  assert.equal(parked.park.renders[0].event.result, `render/result/${hash}.json`);
+  // The task stopped without writing its result
+  await assert.rejects(
+    r.renderScene(job, {
+      park: { results: [{ target: 'fargate', event: { output: `render/cache/${hash}.mp4` }, out: { fargate: 'stopped' } }] },
+    }),
+    /without a result/,
+  );
+});
+
 const FARGATE = {
   cluster: 'kf',
   taskDefinition: 'kf-render:1',

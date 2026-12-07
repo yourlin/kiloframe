@@ -34,6 +34,8 @@ export interface MotionHost {
   outDir(): string;
   assetFile(ref: unknown, kind: 'image' | 'video' | 'audio'): Promise<{ path: string; id: string } | null>;
   createAsset(a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }): Promise<string>;
+  /** How a scene is rendered (default: this machine's renderer); the cloud renders through RenderRunner */
+  render?(job: Parameters<typeof renderScene>[0], opts: Parameters<typeof renderScene>[1]): ReturnType<typeof renderScene>;
 }
 
 const SIZES: Record<string, Record<string, [number, number]>> = {
@@ -129,7 +131,7 @@ export async function motionSceneNode(h: MotionHost) {
   h.update({ stage: 'running', message: h.tl('准备渲染', 'Preparing render'), progress: 0.02 });
   let r: Awaited<ReturnType<typeof renderScene>>;
   try {
-    r = await renderScene(
+    r = await (h.render ?? renderScene)(
       { engine, code, width, height, fps, seconds, style, props, files, captions: soft ? [] : captions, models, safe },
       {
         signal: h.signal,

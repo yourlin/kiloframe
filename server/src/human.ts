@@ -10,9 +10,10 @@
 import { taskLang, tl, type Lang } from './lang.ts';
 import { readableStored } from './task-outputs.ts';
 import { spawnSync } from 'node:child_process';
-import type { MediaRef, ReviewState } from '@kiloframe/shared';
+import type { MediaRef, NodeRunState, ReviewState } from '@kiloframe/shared';
 import { repo } from './repo/index.ts';
-import { CancelledError } from './providers/types.ts';
+import { CancelledError, ParkedError } from './providers/types.ts';
+import { optionalCloudSetting } from './mode.ts';
 import { agentComplete } from './acp/oneshot.ts';
 import { stripFences } from './acp/prompts.ts';
 
@@ -58,7 +59,20 @@ export interface HumanCtx {
   params: Record<string, unknown>;
   inputs: Record<string, unknown>;
   signal: AbortSignal;
-  update(patch: { stage?: string; message?: string; progress?: number; review?: ReviewState; detail?: any }): void;
+  /** The node's run state (cloud task steps keep the review and the submitted decision in it) */
+  state?: NodeRunState;
+  /** Cloud task steps: park the node for the state machine instead of waiting in this process */
+  detach?: boolean;
+  /** Cloud task steps: the state machine's answer before this run (`Error: States.Timeout` when the review timed out) */
+  previous?: { status?: string; Error?: string };
+  update(patch: {
+    stage?: string;
+    message?: string;
+    progress?: number;
+    review?: ReviewState;
+    detail?: any;
+    reviewDecision?: NodeRunState['reviewDecision'];
+  }): void;
   log(m: string, level?: 'info' | 'warn' | 'error'): void;
   notify(n: { level: 'success' | 'error' | 'info'; title: string; body?: string }): void;
 }
@@ -66,8 +80,15 @@ export interface HumanCtx {
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const isMedia = (v: unknown): v is MediaRef => !!v && typeof v === 'object' && 'assetId' in (v as object);
 
-/** Submit a human decision (API call). Returns false if the node isn't currently waiting. */
-export function submitReview(taskId: string, nodeId: string, d: ReviewDecision) {
+/**
+ * Submit a human decision (API call). Returns false if the node isn't currently waiting. In the cloud (a state machine
+ * runs the tasks) the decision goes to the node's state and the waiting execution is resumed, from any instance.
+ */
+export async function submitReview(taskId: string, nodeId: string, d: ReviewDecision): Promise<boolean> {
+  if (optionalCloudSetting('STATE_MACHINE')) {
+    const { submitCloudReview } = await import('./sfn/review.ts');
+    return submitCloudReview(taskId, nodeId, d);
+  }
   const w = waiters.get(`${taskId}:${nodeId}`);
   if (!w) return false;
   waiters.delete(`${taskId}:${nodeId}`);
@@ -75,11 +96,76 @@ export function submitReview(taskId: string, nodeId: string, d: ReviewDecision) 
   return true;
 }
 
+const timedOut = (ctx: HumanCtx, hours: number) =>
+  new Error(tl(ctx.taskId, `人工审核超时（${hours} 小时内无人处理）`, `Review timed out (no one handled it within ${hours} hours)`));
+
+/**
+ * Cloud task steps: a review spans several steps. The first one puts the node into "waiting" (and tells the creator)
+ * and parks it; the state machine keeps the token until a decision is submitted (submitCloudReview) or the wait times
+ * out, then runs the node again, which applies the decision or records the time-out.
+ */
+function parkedWait(
+  ctx: HumanCtx,
+  opts: { instructions: string; allowEdit: boolean; input: unknown; timeoutHours: number; report?: unknown; reason: string },
+  maxSeconds: number,
+): ReviewDecision {
+  const st = ctx.state ?? { status: 'running' };
+  const cur = st.review;
+  if (cur?.status === 'waiting' && cur.requestedAt) {
+    const d = st.reviewDecision;
+    if (d) {
+      ctx.update({ reviewDecision: undefined });
+      return d;
+    }
+    // Capped in the cloud: "no time-out" waits REVIEW_MAX_SECONDS
+    const deadline = cur.deadline ?? cur.requestedAt + maxSeconds * 1000;
+    if (ctx.previous?.Error === 'States.Timeout' || Date.now() >= deadline) {
+      ctx.update({ review: { ...cur, status: 'expired', decidedAt: Date.now() } });
+      throw timedOut(ctx, opts.timeoutHours > 0 ? opts.timeoutHours : Math.round(maxSeconds / 3600));
+    }
+    // Run again without a decision (a step retried): wait for the rest of the time
+    throw new ParkedError({ kind: 'review', seconds: Math.max(1, Math.ceil((deadline - Date.now()) / 1000)) });
+  }
+  const seconds = opts.timeoutHours > 0 ? Math.min(maxSeconds, Math.ceil(opts.timeoutHours * 3600)) : maxSeconds;
+  const review: ReviewState = {
+    status: 'waiting',
+    instructions: opts.instructions,
+    allowEdit: opts.allowEdit && typeof opts.input === 'string',
+    input: opts.input,
+    requestedAt: Date.now(),
+    deadline: Date.now() + seconds * 1000,
+  };
+  announce(ctx, opts, review);
+  throw new ParkedError({ kind: 'review', seconds });
+}
+
+/** The node shows "waiting for review", the log says why, and the creator is told */
+function announce(ctx: HumanCtx, opts: { instructions: string; report?: unknown; reason: string }, review: ReviewState) {
+  ctx.update({
+    stage: 'review',
+    message: tl(ctx.taskId, '等待人工审核', 'Waiting for review'),
+    review,
+    reviewDecision: undefined,
+    detail: opts.report ? { report: opts.report } : undefined,
+  });
+  ctx.log(tl(ctx.taskId, `等待人工审核：${opts.reason}`, `Waiting for review: ${opts.reason}`));
+  if (ctx.createdBy)
+    ctx.notify({
+      level: 'info',
+      title: tl(ctx.taskId, `「${ctx.title}」等待你审核`, `"${ctx.title}" is waiting for your review`),
+      body: opts.instructions || opts.reason,
+    });
+}
+
+/** Longest cloud review wait (sfn/definition.ts REVIEW_MAX_SECONDS; not imported: human.ts stays free of sfn/) */
+const CLOUD_REVIEW_MAX_SECONDS = 7 * 24 * 3600;
+
 /** Put the node into the "waiting for a human" state until someone decides, it times out, or the task is cancelled. */
 async function waitForHuman(
   ctx: HumanCtx,
   opts: { instructions: string; allowEdit: boolean; input: unknown; timeoutHours: number; report?: unknown; reason: string },
 ): Promise<ReviewDecision> {
+  if (ctx.detach) return parkedWait(ctx, opts, CLOUD_REVIEW_MAX_SECONDS);
   const key = `${ctx.taskId}:${ctx.nodeId}`;
   const deadline = opts.timeoutHours > 0 ? Date.now() + opts.timeoutHours * 3600_000 : null;
   const review: ReviewState = {
@@ -90,19 +176,7 @@ async function waitForHuman(
     requestedAt: Date.now(),
     deadline,
   };
-  ctx.update({
-    stage: 'review',
-    message: tl(ctx.taskId, '等待人工审核', 'Waiting for review'),
-    review,
-    detail: opts.report ? { report: opts.report } : undefined,
-  });
-  ctx.log(tl(ctx.taskId, `等待人工审核：${opts.reason}`, `Waiting for review: ${opts.reason}`));
-  if (ctx.createdBy)
-    ctx.notify({
-      level: 'info',
-      title: tl(ctx.taskId, `「${ctx.title}」等待你审核`, `"${ctx.title}" is waiting for your review`),
-      body: opts.instructions || opts.reason,
-    });
+  announce(ctx, opts, review);
   waitingTasks.add(ctx.taskId);
   onWaitingChange();
   try {
@@ -117,15 +191,7 @@ async function waitForHuman(
         const timer = setTimeout(() => {
           waiters.delete(key);
           ctx.update({ review: { ...review, status: 'expired', decidedAt: Date.now() } });
-          reject(
-            new Error(
-              tl(
-                ctx.taskId,
-                `人工审核超时（${opts.timeoutHours} 小时内无人处理）`,
-                `Review timed out (no one handled it within ${opts.timeoutHours} hours)`,
-              ),
-            ),
-          );
+          reject(timedOut(ctx, opts.timeoutHours));
         }, deadline - Date.now());
         timer.unref?.();
       }
@@ -304,7 +370,11 @@ async function aiCheck(ctx: HumanCtx, input: unknown, criteria: string) {
     if (!imagePath) return null;
   }
   const raw = stripFences(
-    await agentComplete(qcPrompt(input, criteria, imagePath, taskLang(ctx.taskId)), { projectId: ctx.projectId, signal: ctx.signal }),
+    await agentComplete(qcPrompt(input, criteria, imagePath, taskLang(ctx.taskId)), {
+      projectId: ctx.projectId,
+      // Inside a cloud task step (15-minute Lambda) at most 13 minutes, as agent nodes; past it the AI review is a warning
+      signal: ctx.detach ? AbortSignal.any([ctx.signal, AbortSignal.timeout(13 * 60_000)]) : ctx.signal,
+    }),
   );
   const m = raw.match(/\{[\s\S]*\}/);
   if (!m)

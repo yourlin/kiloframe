@@ -967,7 +967,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const b = (req.body ?? {}) as { decision?: string; value?: unknown; comment?: string };
     if (b.decision !== 'approve' && b.decision !== 'reject')
       return reply.code(400).send({ error: ul(req.user, 'decision 必须是 approve 或 reject', 'decision must be approve or reject') });
-    const ok = submitReview(id, nodeId, {
+    const ok = await submitReview(id, nodeId, {
       decision: b.decision,
       value: typeof b.value === 'string' ? b.value.slice(0, 50000) : undefined,
       comment: typeof b.comment === 'string' ? b.comment.slice(0, 2000) : undefined,

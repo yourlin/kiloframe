@@ -97,6 +97,22 @@ async function exists(bucket: string, key: string) {
   }
 }
 /**
+ * Whether a submitted job (its resume state) has ended, from S3 alone: 'Completed' when its output object is there,
+ * 'Failed' when its failure object is, else null. For the cloud sweep that answers a node whose notification never came.
+ */
+export async function inferenceOutcome(resume: Record<string, unknown> | undefined): Promise<'Completed' | 'Failed' | null> {
+  const st = resume as Partial<SmResume> | undefined;
+  if (!st?.outputLocation) return null;
+  const out = parseS3Uri(st.outputLocation);
+  if (await exists(out.bucket, out.key)) return 'Completed';
+  if (st.failureLocation) {
+    const f = parseS3Uri(st.failureLocation);
+    if (await exists(f.bucket, f.key)) return 'Failed';
+  }
+  return null;
+}
+
+/**
  * When the cloud job ran: submitted (Studio's invoke), started (the container's progress file: last update − elapsed),
  * finished (the output object's LastModified). wait = queue + cold start, run = the container's own work.
  */

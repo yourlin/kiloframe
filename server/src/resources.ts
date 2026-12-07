@@ -11,6 +11,10 @@
  *    scaleDownAfterMin minutes (default 1) with zero CloudWatch backlog, set the instance count to 0 instead of waiting
  *    for AWS autoscaling (target tracking takes 15–25 minutes). A sweep (startIdleSweep) does the same for Endpoints
  *    that are up without a Studio task, e.g. after a Studio restart.
+ *    In the cloud the steps that use an Endpoint run in separate Lambdas, so nothing here counts them: the scheduled
+ *    sweep (EventBridge Scheduler -> runScheduled('resources.idleSweep')) scales an Endpoint down once its CloudWatch
+ *    backlog (queued + running async requests) has been zero for scaleDownAfterMin minutes, and the gate counts
+ *    Endpoints as in use from their instance counts only.
  * 4. Scaling diagnosis (diagnoseScaling): when an Endpoint does not come up, read Application Auto Scaling activities to tell
  *    insufficient capacity (InsufficientInstanceCapacity -> retry on another Endpoint with the same capability) from quota limits (wait).
  */
@@ -33,6 +37,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.ts';
 import { scheduler } from './scheduler.ts';
+import { MODE } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { awsClientConfig, smClient } from './providers/aws.ts';
 import { ll, taskLang, type Lang } from './lang.ts';
@@ -246,7 +251,7 @@ async function recentBacklog(name: string, since = Date.now() - 5 * 60_000): Pro
         Namespace: 'AWS/SageMaker',
         MetricName: 'ApproximateBacklogSize',
         Dimensions: [{ Name: 'EndpointName', Value: name }],
-        StartTime: new Date(Date.now() - 5 * 60_000),
+        StartTime: new Date(Math.min(since, Date.now() - 5 * 60_000)),
         EndTime: new Date(),
         Period: 60,
         Statistics: ['Maximum'],
@@ -261,6 +266,8 @@ async function recentBacklog(name: string, since = Date.now() - 5 * 60_000): Pro
 }
 const idleSince = new Map<string, number>();
 export function scheduleScaleDown(t: Target, onDone?: (message: string) => void, retries = 5, lang: Lang = 'en') {
+  // Cloud: a timer would die with the step Lambda; the scheduled sweep decides from the backlog
+  if (MODE === 'cloud') return;
   const min = getSettings().modules[t.module].scaleDownAfterMin ?? 1;
   if (!idleSince.has(t.endpointName)) idleSince.set(t.endpointName, Date.now());
   if (!(min > 0)) return;
@@ -287,8 +294,16 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
     for (const m of MODULES) {
       // a deploy / adopt of this module is in progress: leave its Endpoints alone
       if (!((s.modules[m].scaleDownAfterMin ?? 1) > 0) || deploying(m)) continue;
+      const min = s.modules[m].scaleDownAfterMin ?? 1;
       for (const e of moduleEndpoints(m, s)) {
         const name = e.endpointName;
+        if (MODE === 'cloud') {
+          // Idle = no backlog over the last scaleDownAfterMin minutes (scaleToZero reads it), whoever submitted
+          if (!name) continue;
+          const msg = await scaleToZero(name, 'en', Date.now() - min * 60_000);
+          if (msg && msg !== 'retry') log(msg);
+          continue;
+        }
         if (!name || (occupied.get(name) ?? 0) > 0 || downTimers.has(name)) continue;
         const c = await endpointInstances(name, 25_000);
         if (!isActive(c) || c.status !== 'InService') {
@@ -302,7 +317,7 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
   };
   sweeping = true;
   scheduler.register('resources.idleSweep', 30_000, run);
-  void run().catch(() => {});
+  if (MODE !== 'cloud') void run().catch(() => {});
 }
 
 /** Returns a message; 'retry' = cannot scale down yet (backlog / Endpoint updating), try later; null = nothing to do. */

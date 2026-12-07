@@ -146,11 +146,15 @@ export class AgentRuntime extends Construct {
         // The runtime and its endpoints (DEFAULT or a qualifier), nothing else
         resources: [this.runtime.attrAgentRuntimeArn, `${this.runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
       });
-    // The API still calls the runtime itself: one-shot agent calls (workflow agent nodes, "Test agent")
+    // The API still calls the runtime itself: one-shot agent calls ("Test agent")
     for (const fn of [compute.api, this.chatWorker]) {
       fn.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
       fn.addEnvironment('KILOFRAME_AGENT_API_URL', agentApiUrl);
       fn.addToRolePolicy(invokeRuntime());
     }
+    // The task step: workflow agent nodes and the quality check's AI review (one-shot runs with no studio tools, so
+    // no bridge URL)
+    compute.step.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
+    compute.step.addToRolePolicy(invokeRuntime());
   }
 }

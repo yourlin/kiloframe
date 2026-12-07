@@ -77,6 +77,25 @@ export class DetachedError extends Error {
   }
 }
 
+/**
+ * Cloud task steps: how the state machine continues a node that stopped before it finished (../sfn/definition.ts)
+ *   poll    run the node again after `seconds` (a job polled at an external service, another task to finish)
+ *   review  wait for a person's decision, at most `seconds`, then run the node again
+ *   render  run these renders (render Lambda / Fargate), then run the node again with their results
+ */
+export type Park =
+  | { kind: 'poll'; seconds: number }
+  | { kind: 'review'; seconds: number }
+  | { kind: 'render'; renders: { target: 'lambda' | 'fargate'; event: Record<string, unknown> }[] };
+
+/** The node stopped for the state machine to continue it (`park`); its state holds what the next run needs */
+export class ParkedError extends DetachedError {
+  constructor(public park: Park) {
+    super(`park:${park.kind}`);
+    this.name = 'ParkedError';
+  }
+}
+
 export interface OutputFile {
   /** Role within a multi-file result, e.g. vocals / instrumental from separation. */
   name?: string;
