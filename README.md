@@ -191,3 +191,16 @@ See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more inform
 
 This library is licensed under the MIT-0 License. See the [LICENSE](LICENSE) file. Third-party components and
 model weights are subject to their own licences; see [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).
+
+### Personal use and the Remotion licence
+
+This repository is maintained for **personal use**. The code-generated animation module (`server/src/motion/`,
+`server/motion-runtime/`, `scripts/motion-p0/`) renders with [Remotion](https://www.remotion.dev) 4.0.539, which
+is source-available under the [Remotion License](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md),
+not an open-source licence. Under that licence the free tier covers individuals, for-profit organisations with up to
+3 employees, non-profit organisations, and evaluation; any other organisation needs a
+[Remotion Company License](https://www.remotion.dev/docs/license/pricing) to use it. The MIT-0 licence of this
+repository does not cover Remotion and grants no rights to it.
+
+If you are not eligible for the free tier and do not hold a Company License, remove `server/src/motion/` before
+running the studio: the module is optional and the rest of the studio works without it.

@@ -14,3 +14,17 @@ PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIG
 HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Notice: personal use and Remotion
+
+This repository is maintained for personal use. The MIT-0 licence above covers
+the code in this repository only. The code-generated animation module
+(server/src/motion/, server/motion-runtime/, scripts/motion-p0/) depends on
+Remotion (https://www.remotion.dev), which is licensed separately under the
+Remotion License (https://github.com/remotion-dev/remotion/blob/main/LICENSE.md).
+That licence is free for individuals, for-profit organisations with up to 3
+employees, non-profit organisations and evaluation; other organisations need a
+Remotion Company License. Nothing in this repository grants any right to use
+Remotion. Remove server/src/motion/ if you are not eligible to use Remotion.

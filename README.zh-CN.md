@@ -135,3 +135,13 @@ GPU 实例很贵——每次部署和生成前请查看界面上的估算（Stud
 ## 许可
 
 本项目代码采用 MIT-0 许可，见 [LICENSE](LICENSE)。第三方组件与模型权重各有许可证，见 [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES)。
+
+### 个人自用与 Remotion 许可
+
+本仓库按**个人自用**维护。代码生成动画模块（`server/src/motion/`、`server/motion-runtime/`、`scripts/motion-p0/`）用
+[Remotion](https://www.remotion.dev) 4.0.539 渲染。Remotion 采用 [Remotion License](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md)，
+是源码可见许可，不是开源许可。按这个许可，个人、不超过 3 名员工的营利组织、非营利组织，以及评估阶段可以免费使用；
+其他组织要购买 [Remotion 公司许可](https://www.remotion.dev/docs/license/pricing)。本仓库的 MIT-0 许可不覆盖 Remotion，
+也不授予任何与 Remotion 有关的权利。
+
+如果你不符合免费条件，又没有公司许可，运行 Studio 前请删除 `server/src/motion/`。这个模块是可选的，Studio 的其他功能不受影响。

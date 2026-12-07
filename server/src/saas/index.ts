@@ -1,5 +1,5 @@
 // Third-party generation services as another source for the image / video / song nodes (ported from Slate's gen
-// pipeline, Apache-2.0). Not part of the public sample (scripts/public-exclude.txt): loaded only when present.
+// pipeline, Apache-2.0). Optional module: loaded only when present.
 //  - Model catalog: catalog.json (Slate gen_catalog: fal.ai, kie.ai, Kling, BytePlus ModelArk).
 //  - Keys come from the environment only (never stored, logged, or shown to the agent): FAL_KEY, KIE_API_KEY,
 //    KLING_API_KEY, ARK_API_KEY; optional base URLs KIE_BASE_URL, KLING_BASE_URL, ARK_BASE_URL (regional sites / proxies).
