@@ -712,7 +712,8 @@ test('state machine definition: the long-node states', () => {
   // Inside a re-roll the loop has no Reroll of its own, and its steps say so
   const nested = loop.Reroll.ItemProcessor.States.RerollNodes.ItemProcessor.States;
   assert.equal(nested.Reroll, undefined);
-  assert.equal(nested.Step.Parameters.Payload.nested, true);
+  assert.equal(nested.RerolledStep.Parameters.Payload.nested, true);
+  assert.equal(nested.RerolledAnswered.Default, 'RerolledNodeDone');
   assert.equal(loop.Reroll.MaxConcurrency, 1);
   // Without Fargate the Render items go straight to the Lambda (a Choice needs at least one rule)
   const plain = workflowDefinition({ stepFunctionArn: STEP_FN }) as any;
