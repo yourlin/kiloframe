@@ -8,17 +8,21 @@ import type { Compute } from './compute.ts';
 import type { KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 
-/** SPA fallback for the web app: paths without a file extension load index.html (react-router routes). */
+/**
+ * SPA fallback for the web app, the same rule as the local server's: a path whose last segment has no file extension
+ * loads index.html (react-router routes); a missing file stays a 404 / 403 from S3. Attached to the default behavior only,
+ * so /api/* and /media/* keep their own responses. A distribution-wide custom error response would also rewrite their 404s.
+ */
 const SPA_REWRITE = `function handler(event) {
   var r = event.request;
-  if (r.uri.indexOf('.') === -1) r.uri = '/index.html';
+  if (!/\\.[a-z0-9]+$/i.test(r.uri)) r.uri = '/index.html';
   return r;
 }`;
 
 /**
  * One CloudFront distribution:
  *   /*       web app bucket (OAC)
- *   /api/*   VPC origin -> internal ALB -> API Lambda; no caching, every viewer header (Cookie, Authorization) forwarded
+ *   /api/*   VPC origin -> internal ALB -> API Lambda; no caching, every viewer header (Host, Cookie, Authorization) forwarded
  *   /media/* main bucket (OAC, read + write), signed cookies required; S3 key = "media/" + BlobStore key
  * plus the Cognito user pool the API signs users in with.
  */
@@ -78,8 +82,9 @@ export class Edge extends Construct {
           viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
           allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
           cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-          // All viewer headers, cookies and query strings (Authorization included); Host is the ALB's own
-          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+          // All viewer headers, cookies and query strings (Authorization included), and the viewer's Host: the API checks
+          // Host and Origin against KILOFRAME_ALLOWED_HOSTS (below). CloudFront only accepts Hosts of this distribution.
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
         },
         '/media/*': {
           origin: origins.S3BucketOrigin.withOriginAccessControl(data.mainBucket, {
@@ -105,7 +110,11 @@ export class Edge extends Construct {
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
       removalPolicy: RemovalPolicy.RETAIN,
     });
-    const origin = `https://${cfg.domainName ?? this.distribution.distributionDomainName}`;
+    const publicHost = cfg.domainName ?? this.distribution.distributionDomainName;
+    const origin = `https://${publicHost}`;
+    // Host values the API accepts: the public host (forwarded by /api/*) and the internal ALB's name (in-VPC callers such
+    // as the agent's tool bridge, KILOFRAME_AGENT_API_URL)
+    compute.api.addEnvironment('KILOFRAME_ALLOWED_HOSTS', `${publicHost},${compute.alb.loadBalancerDnsName}`);
     this.userPoolClient = this.userPool.addClient('WebClient', {
       generateSecret: true, // confidential client: the API does the code exchange
       oAuth: {
