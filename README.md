@@ -37,18 +37,86 @@ Weights are **not** shipped with this repository: they are downloaded from their
 Hugging Face) into **your** AWS account when you deploy — staged to your S3 bucket, fetched by the endpoint at a
 pinned commit, or baked into the runtime image you build.
 
-| Capability                       | Model                                                | Weights licence                                                                 |
-| -------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Text-to-image                    | Z-Image Turbo, FLUX.2 klein 4B                       | Apache-2.0                                                                      |
-| Text/image-to-video              | Wan2.2 A14B (GGUF)                                   | Apache-2.0                                                                      |
-| Digital human                    | InfiniteTalk + Wan2.1 I2V 14B, chinese-wav2vec2      | Apache-2.0, MIT                                                                 |
-| Speech / voice cloning / ASR     | Qwen3-TTS, Fun-CosyVoice3, Qwen3-ASR + ForcedAligner | Apache-2.0                                                                      |
-| Song generation                  | ACE-Step 1.5                                         | MIT                                                                             |
-| Upscaling, background removal    | Real-ESRGAN, SwinIR, SeedVR2, BiRefNet               | BSD-3-Clause, Apache-2.0, MIT                                                   |
-| Vocals / instrumental separation | Mel-Band RoFormer, Demucs v4                         | MIT                                                                             |
-| Lip-sync                         | LatentSync 1.6                                       | CreativeML OpenRAIL++-M (use-based restrictions — accept them before deploying) |
+#### Hugging Face weights
 
-Repositories, licences, benchmarks and instance sizing for every model are in [docs/models.md](docs/models.md).
+Licences below are the `license` tag of each Hugging Face repository (checked 2026-12-07). The authoritative text is
+the licence file in each repository.
+
+| Capability                       | Model                              | Hugging Face repository                                                                               | Licence                 |
+| -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------- |
+| Text-to-image                    | Z-Image Turbo                      | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo)                           | Apache-2.0              |
+| Text-to-image                    | FLUX.2 klein 4B                    | [black-forest-labs/FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)         | Apache-2.0              |
+| Background removal               | BiRefNet (general)                 | [ZhengPeng7/BiRefNet_dynamic](https://huggingface.co/ZhengPeng7/BiRefNet_dynamic)                     | MIT                     |
+| Background removal               | BiRefNet (portrait matting)        | [ZhengPeng7/BiRefNet_HR-matting](https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting)               | MIT                     |
+| Upscaling                        | SeedVR2 3B (ComfyUI packaging)     | [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI)                                   | Apache-2.0              |
+| Text-to-video                    | Wan2.2 T2V-A14B (GGUF)             | [QuantStack/Wan2.2-T2V-A14B-GGUF](https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF)             | Apache-2.0              |
+| Image-to-video                   | Wan2.2 I2V-A14B (GGUF)             | [QuantStack/Wan2.2-I2V-A14B-GGUF](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF)             | Apache-2.0              |
+| Video (text encoder)             | UMT5-XXL encoder (GGUF)            | [city96/umt5-xxl-encoder-gguf](https://huggingface.co/city96/umt5-xxl-encoder-gguf)                   | Apache-2.0              |
+| Video (VAE)                      | Wan 2.1 VAE                        | [Comfy-Org/Wan_2.1_ComfyUI_repackaged](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged) ¹ | Apache-2.0              |
+| Lip-sync                         | LatentSync 1.6                     | [ByteDance/LatentSync-1.6](https://huggingface.co/ByteDance/LatentSync-1.6)                           | CreativeML OpenRAIL++-M |
+| Lip-sync (VAE)                   | SD VAE ft-MSE                      | [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse)                         | MIT                     |
+| Text-to-speech                   | Qwen3-TTS 1.7B CustomVoice         | [Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)   | Apache-2.0              |
+| Voice cloning (fallback)         | Qwen3-TTS 1.7B Base                | [Qwen/Qwen3-TTS-12Hz-1.7B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)                 | Apache-2.0              |
+| Voice cloning                    | Fun-CosyVoice3 0.5B                | [FunAudioLLM/Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512)   | Apache-2.0              |
+| Speech recognition               | Qwen3-ASR 1.7B                     | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)                                     | Apache-2.0              |
+| Subtitle timing                  | Qwen3-ForcedAligner 0.6B           | [Qwen/Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)                 | Apache-2.0              |
+| Vocals / instrumental separation | Kim Mel-Band RoFormer              | [KimberleyJSN/melbandroformer](https://huggingface.co/KimberleyJSN/melbandroformer)                   | MIT                     |
+| Digital human                    | InfiniteTalk                       | [MeiGen-AI/InfiniteTalk](https://huggingface.co/MeiGen-AI/InfiniteTalk)                               | Apache-2.0              |
+| Digital human (base model)       | Wan2.1 I2V 14B 480P                | [Wan-AI/Wan2.1-I2V-14B-480P](https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-480P)                       | Apache-2.0              |
+| Digital human (audio encoder)    | chinese-wav2vec2-base              | [TencentGameMate/chinese-wav2vec2-base](https://huggingface.co/TencentGameMate/chinese-wav2vec2-base) | MIT                     |
+| Song generation                  | ACE-Step 1.5 (Turbo + 5Hz LM 1.7B) | [ACE-Step/Ace-Step1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) ¹                                 | MIT                     |
+| Song generation                  | ACE-Step 1.5 XL-sft                | [ACE-Step/acestep-v15-xl-sft](https://huggingface.co/ACE-Step/acestep-v15-xl-sft) ¹                   | MIT                     |
+| Song generation                  | ACE-Step 5Hz LM 4B                 | [ACE-Step/acestep-5Hz-lm-4B](https://huggingface.co/ACE-Step/acestep-5Hz-lm-4B) ¹                     | MIT                     |
+
+¹ The repository has since been renamed and the old name redirects: `Comfy-Org/Wan_2.1_ComfyUI_repackaged` →
+`Comfy-Org/Wan-2.1`, `ACE-Step/*` → `ACE-Music/*`. The code still uses the old names.
+
+**LatentSync 1.6** (CreativeML OpenRAIL++-M) allows commercial use but has use-based restrictions: no impersonation,
+no disinformation, no use of someone's likeness without consent. Accept them before deploying.
+
+#### Weights not hosted on Hugging Face
+
+These are downloaded when the runtime image is built and checked with SHA-256.
+
+| Capability                       | Model                                                                       | Source                                                                                                      | Licence      |
+| -------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------ |
+| Upscaling                        | Real-ESRGAN x4plus, x4plus anime 6B, general v3 (+ denoise), anime video v3 | [xinntao/Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases)                             | BSD-3-Clause |
+| Upscaling                        | SwinIR-L x4 (real-world GAN)                                                | [JingyunLiang/SwinIR releases](https://github.com/JingyunLiang/SwinIR/releases/tag/v0.0)                    | Apache-2.0   |
+| Vocals / instrumental separation | Demucs v4 `htdemucs_ft`                                                     | [facebookresearch/demucs](https://github.com/facebookresearch/demucs) (weights on `dl.fbaipublicfiles.com`) | MIT          |
+| Lip-sync (face landmarks)        | MediaPipe Face Landmarker (float16)                                         | [Google MediaPipe models](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)            | Apache-2.0   |
+
+#### Optional extensions with restrictive licences
+
+`sagemaker/extensions/` adds two models whose licences are **not** permissive. They are only used when you deploy
+them yourself.
+
+| Capability        | Model      | Hugging Face repository                                                                                                                                                                                                      | Licence                                |
+| ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Video with audio  | MiniMax-H3 | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3); GGUF [unsloth/MiniMax-H3-GGUF](https://huggingface.co/unsloth/MiniMax-H3-GGUF); VAE [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | MiniMax H3 Community License (not OSI) |
+| Songs with vocals | YuE2 3B    | [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B), VAE [m-a-p/YuE2-Vae](https://huggingface.co/m-a-p/YuE2-Vae)                                                                                                           | CC BY-NC 4.0 (non-commercial only)     |
+
+- **MiniMax H3 Community License**: the licence applies only outside its Excluded Territories, which are the
+  **European Union, the United Kingdom, the Republic of Korea and the United States**. Use, reproduction or display
+  of the model or its outputs in those territories is not licensed, so deploying it to an AWS Region in the United
+  States or the EU is not covered. It also requires written authorisation from MiniMax above US$20 million annual
+  revenue, a visible "MiniMax H3" label in commercial products, and compliance with its Acceptable Use Policy (no
+  military use, no impersonation, machine-generated content must be disclosed, …). Its encoder, Qwen3-VL-32B, is
+  Apache-2.0. Read the [LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) before deploying.
+- **YuE2** (CC BY-NC 4.0): non-commercial use only, with attribution.
+
+#### Hosted services (no weights)
+
+These are called as APIs and are governed by each provider's terms, not by a model licence:
+
+- **Agent CLIs** – the studio agents (Claude Code, Codex, Gemini CLI, Kiro CLI) and the optional agent review in
+  quality checks use whatever language model you configured for that CLI (for example Claude through Amazon
+  Bedrock or the Anthropic API). The studio does not ship or pick these models.
+- **Amazon Polly** – optional text-to-speech.
+- **External generation services** (optional, `server/src/saas/`, configured with your own API keys): fal.ai,
+  kie.ai, Kling and BytePlus ModelArk, offering models such as Seedream, Seedance, Kling 3.0 Omni, GPT Image 2,
+  MiniMax H3, Suno and ElevenLabs Music (full list in `server/src/saas/catalog.json`).
+
+Benchmarks and instance sizing for every model are in [docs/models.md](docs/models.md).
 **You are responsible for complying with the licence of every model you deploy.**
 
 ### Bring your own models
