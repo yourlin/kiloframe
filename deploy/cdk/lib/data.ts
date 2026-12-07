@@ -22,7 +22,7 @@ const TABLE_DATA_ACTIONS = [
   'dynamodb:Scan',
   'dynamodb:UpdateItem',
   'dynamodb:ExportTableToPointInTime',
-  'dynamodb:ImportTable',
+  // Not dynamodb:ImportTable: it creates a new table, and a table's resource policy rejects it as an invalid action
 ];
 
 /** Object-level S3 actions (plus listing); bucket configuration stays manageable by CloudFormation. */
