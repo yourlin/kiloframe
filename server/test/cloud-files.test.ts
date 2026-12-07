@@ -16,6 +16,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-cloudfiles-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // the cloud semaphore's table name (no call is made)
+process.env.KILOFRAME_BUCKET = 'test-bucket'; // the S3 BlobStore's bucket (only URLs and keys here, no call is made)
 // A JianYing drafts folder that exists: still not used in the cloud
 const drafts = path.join(TEST_DATA, 'jianying-drafts');
 fs.mkdirSync(drafts);

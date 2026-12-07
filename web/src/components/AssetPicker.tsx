@@ -3,9 +3,10 @@ import { Button, Empty, Modal, Space, Typography, Upload, message } from 'antd';
 import { CloseOutlined, PictureOutlined, UploadOutlined, VideoCameraOutlined, SoundOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, fileUrl, type Asset } from '../lib/api';
+import { fileUrl, type Asset } from '../lib/api';
 import { useAssets } from '../lib/hooks';
 import { useProject } from '../lib/project';
+import { uploadAsset } from '../lib/upload';
 import { MediaPreview } from './MediaPreview';
 
 type Kind = 'image' | 'video' | 'audio';
@@ -35,12 +36,10 @@ export function AssetPicker({
   const selected = assets.find((a) => a.id === value);
 
   async function upload(file: File) {
-    const form = new FormData();
-    form.append('file', file);
     try {
-      const r = await api<{ assetId: string }>(`/api/projects/${projectId}/assets/upload`, { form });
+      const assetId = await uploadAsset(projectId!, file);
       await qc.invalidateQueries({ queryKey: ['assets'] });
-      onChange(r.assetId);
+      onChange(assetId);
       setOpen(false);
     } catch (e) {
       message.error((e as Error).message);

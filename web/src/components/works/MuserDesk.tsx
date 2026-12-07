@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { api, type Task } from '../../lib/api';
+import { muserBody } from '../../lib/upload';
 import { registerStrings } from '../../lib/i18n';
 
 registerStrings({
@@ -96,7 +97,7 @@ function useProjectFile(task: Task) {
       const res = await fetch(`/api/motion/muser/${task.id}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: await file.text() }),
+        body: JSON.stringify(await muserBody(task.id, file)),
         credentials: 'same-origin',
       });
       const data = (await res.json().catch(() => ({}))) as { taskId?: string; error?: string; problems?: string[] };

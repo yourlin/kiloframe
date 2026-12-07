@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from '../auth.ts';
 import { DATA_DIR } from '../config.ts';
 import { blobs, userKey } from '../blob.ts';
+import { finishedUpload, uploadText } from '../uploads.ts';
 import { MODE } from '../mode.ts';
 import { renderScene } from './render.ts';
 import { fontDownloads, prefetchFonts } from './fonts.ts';
@@ -44,9 +45,9 @@ async function ownTask(user: { id: string; role?: string }, taskId: string) {
  * hard-linked (else copied) into the user's own blob space and served from there (/media/u/<userId>/style-previews/);
  * no URL reaches the shared cache. Demos are built-in code, so the clip holds nothing of another user.
  */
-export function stylePreviewUrl(userId: string, cacheFile: string) {
+export async function stylePreviewUrl(userId: string, cacheFile: string) {
   const key = userKey(userId, 'style-previews', path.basename(cacheFile));
-  if (!blobs.exists(key)) blobs.putFile(key, cacheFile, { link: true });
+  if (!(await blobs.exists(key))) await blobs.putFile(key, cacheFile, { link: true });
   return blobs.url(key);
 }
 
@@ -152,7 +153,14 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     if (!t) return reply.code(404).send({ error: 'not found' });
     const src = await arrangementOf(t);
     if ('error' in src) return reply.code(400).send({ error: src.error });
-    const text = (req.body as { text?: unknown } | null)?.text;
+    const body = (req.body ?? {}) as { text?: unknown; uploadId?: unknown };
+    let text = body.text;
+    // Cloud: the file was PUT to S3 after POST /api/uploads (purpose muser), not sent in the request body
+    if (body.uploadId !== undefined) {
+      const up = await finishedUpload(user, String(body.uploadId), { purpose: 'muser', taskId: t.id });
+      text = await uploadText(up.file);
+      await blobs.delete(up.key);
+    }
     if (typeof text !== 'string' || !text.trim())
       return reply.code(400).send({ error: 'invalid_project', problems: ['the file is empty'] });
     let project: unknown;
@@ -266,7 +274,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
       { engine: 'remotion', code: demoCode(s, demo), width: 1280, height: 720, fps: 30, seconds: d.seconds, style: s.id },
       { signal: ac.signal },
     );
-    return { url: stylePreviewUrl(req.user!.id, r.file), cached: r.cached, seconds: r.seconds };
+    return { url: await stylePreviewUrl(req.user!.id, r.file), cached: r.cached, seconds: r.seconds };
   });
 
   // Scene preview stills (motion_preview) for the guided view: only still-N.png files inside the stills cache

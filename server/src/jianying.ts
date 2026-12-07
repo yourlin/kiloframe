@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { repo, json, inProject } from './repo/index.ts';
 import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
 import { MODE } from './mode.ts';
-import { blobs } from './blob.ts';
+import { blobs, localBlobs } from './blob.ts';
 import { parseCues, type Cue } from './videotools.ts';
 import type { TaskRow } from './tasks.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
@@ -362,7 +362,7 @@ export async function zipDir(dir: string, out: string, prefix = '') {
 const EXPORT_TTL_MS = 24 * 3600_000;
 /** Drop a project's draft packages older than a day (local store; in the cloud an S3 lifecycle rule does this) */
 function pruneExports(projectId: string) {
-  const dir = path.dirname(blobs.localPath(`p/${projectId}/exports/x.zip`));
+  const dir = path.dirname(localBlobs.pathOf(`p/${projectId}/exports/x.zip`));
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const file = path.join(dir, f);
     try {
@@ -398,7 +398,7 @@ export async function packageDraft(
     const size = fs.statSync(zip).size;
     const files = walkFiles(dir).length;
     pruneExports(ctx.projectId);
-    blobs.putFile(key, zip, { link: true });
+    await blobs.putFile(key, zip, { link: true });
     return { ...r, dir: path.basename(dir), key, url: blobs.url(key, { download: `${r.name}.zip` }), size, files };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });

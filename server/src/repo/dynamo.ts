@@ -73,7 +73,7 @@ export { MemorySpillStore, type DynamoClient, type SpillStore } from './dynamo-b
 export interface DynamoRepoOptions {
   table: string;
   client?: DynamoClient;
-  /** Where fields too big for an item go; without one such a write fails (shortcut: no S3 store yet, add it with the cloud BlobStore) */
+  /** Where fields too big for an item go (cloud: S3SpillStore, spill-s3.ts); without one such a write fails */
   spill?: SpillStore;
 }
 

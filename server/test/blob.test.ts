@@ -69,7 +69,7 @@ test('keys: project files map to p/<projectId>/..., nothing else does', async ()
   assert.equal(store.keyOf(file), 'p/p1/t1/n1/clip 1%.mp4');
   assert.equal(store.keyOf(outside), null);
   assert.equal(store.keyOf(path.join(ASSETS_DIR, 'loose.png')), null);
-  assert.equal(store.localPath('p/p1/t1/n1/clip 1%.mp4'), file);
+  assert.equal(await store.localPath('p/p1/t1/n1/clip 1%.mp4'), file);
   assert.equal(store.url('p/p1/t1/n1/clip 1%.mp4'), '/media/p/p1/t1/n1/clip%201%25.mp4');
   for (const bad of ['', 'p/p1/../x', 'p/p1/./x', 'p//x', 'p/p1/a\\b', 'p/p1/a\0b'])
     assert.equal(validKey(bad), false, JSON.stringify(bad));

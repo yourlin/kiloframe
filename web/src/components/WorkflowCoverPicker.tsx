@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { WORKFLOW_COVERS } from '@kiloframe/shared';
 import { api } from '../lib/api';
+import { uploadCover } from '../lib/upload';
 import { pick, registerStrings } from '../lib/i18n';
 
 registerStrings({
@@ -55,14 +56,13 @@ function CoverSession({ target, onClose }: { target: CoverTarget; onClose: () =>
   // nosemgrep: react-props-in-state -- the selection is a draft seeded from the current cover; CoverSession is keyed by target so another target remounts it
   const [selected, setSelected] = useState<string | null>(target.coverUrl ?? null);
   const [saving, setSaving] = useState(false);
-  async function save(form?: FormData) {
+  async function save(file?: File) {
     if (!target) return;
     setSaving(true);
     try {
-      await api(`/api/workflow-covers/${target.kind}/${encodeURIComponent(target.id)}`, {
-        method: 'PUT',
-        ...(form ? { form } : { body: { coverUrl: selected } }),
-      });
+      if (file) await uploadCover(target.kind, target.id, file);
+      else
+        await api(`/api/workflow-covers/${target.kind}/${encodeURIComponent(target.id)}`, { method: 'PUT', body: { coverUrl: selected } });
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['templates'] }),
         qc.invalidateQueries({ queryKey: ['workflows'] }),
@@ -122,9 +122,7 @@ function CoverSession({ target, onClose }: { target: CoverTarget; onClose: () =>
               message.error(t('ui.workflowcover.invalid'));
               return false;
             }
-            const form = new FormData();
-            form.append('image', file);
-            void save(form);
+            void save(file);
             return false;
           }}
         >

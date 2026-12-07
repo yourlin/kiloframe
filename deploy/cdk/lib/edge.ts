@@ -20,10 +20,26 @@ const SPA_REWRITE = `function handler(event) {
 }`;
 
 /**
+ * /media/* viewer requests: reads (GET / HEAD) pass on to the signed-cookie check; the only write is a PUT to a direct
+ * upload's key (server/src/uploads.ts) that carries a signed URL, which CloudFront checks for exactly that object.
+ * Without this a project's read cookie, which covers /media/p/<projectId>/*, would also let its holder PUT over any of
+ * the project's files. DELETE, POST and the rest are refused: the API deletes through S3 itself.
+ */
+export const MEDIA_GUARD = `function handler(event) {
+  var r = event.request;
+  if (r.method === 'GET' || r.method === 'HEAD') return r;
+  var q = r.querystring;
+  var upload = /^\\/media\\/(p|u)\\/[^\\/]+\\/uploads\\/[0-9a-f-]{36}\\/file\\.[a-z0-9]+$/;
+  if (r.method === 'PUT' && upload.test(r.uri) && q.Signature && q.Expires && q['Key-Pair-Id']) return r;
+  return { statusCode: 403, statusDescription: 'Forbidden' };
+}`;
+
+/**
  * One CloudFront distribution:
  *   /*       web app bucket (OAC)
  *   /api/*   VPC origin -> internal ALB -> API Lambda; no caching, every viewer header (Host, Cookie, Authorization) forwarded
- *   /media/* main bucket (OAC, read + write), signed cookies required; S3 key = "media/" + BlobStore key
+ *   /media/* main bucket (OAC, read + write), signed cookies (reads) or a signed URL (upload PUTs) required; S3 key =
+ *            "media/" + BlobStore key. Only response-content-disposition is forwarded (download names, server/src/blob-s3.ts)
  * plus the Cognito user pool the API signs users in with.
  */
 export class Edge extends Construct {
@@ -41,6 +57,19 @@ export class Edge extends Construct {
       comment: 'Kiloframe /media/* signed cookies',
     });
     this.keyGroup = new cloudfront.KeyGroup(this, 'MediaKeyGroup', { items: [publicKey] });
+    // The API signs with the matching private key (Compute.mediaSigningKey) and names this key in each signature
+    compute.api.addEnvironment('KILOFRAME_MEDIA_KEY_PAIR_ID', publicKey.publicKeyId);
+    const mediaCache = new cloudfront.CachePolicy(this, 'MediaCache', {
+      comment: 'Kiloframe /media/*: by path, plus the download name',
+      defaultTtl: Duration.days(1),
+      minTtl: Duration.seconds(0),
+      maxTtl: Duration.days(365),
+      queryStringBehavior: cloudfront.CacheQueryStringBehavior.allowList('response-content-disposition'),
+      headerBehavior: cloudfront.CacheHeaderBehavior.none(),
+      cookieBehavior: cloudfront.CacheCookieBehavior.none(),
+      enableAcceptEncodingGzip: false,
+      enableAcceptEncodingBrotli: false,
+    });
 
     const mediaHeaders = new cloudfront.ResponseHeadersPolicy(this, 'MediaHeaders', {
       comment: 'Kiloframe /media/*: never sniff, never run as a page',
@@ -91,10 +120,19 @@ export class Edge extends Construct {
             originAccessLevels: [cloudfront.AccessLevel.READ, cloudfront.AccessLevel.WRITE],
           }),
           viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
-          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL, // PUT uploads
-          cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL, // PUT uploads (the guard below refuses every other write)
+          cachePolicy: mediaCache,
           responseHeadersPolicy: mediaHeaders,
           trustedKeyGroups: [this.keyGroup],
+          functionAssociations: [
+            {
+              eventType: cloudfront.FunctionEventType.VIEWER_REQUEST,
+              function: new cloudfront.Function(this, 'MediaGuard', {
+                code: cloudfront.FunctionCode.fromInline(MEDIA_GUARD),
+                runtime: cloudfront.FunctionRuntime.JS_2_0,
+              }),
+            },
+          ],
         },
       },
     });

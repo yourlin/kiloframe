@@ -80,7 +80,7 @@ test('keys: u/<userId>/ and admin/ map to their own folders; admin/ keys have no
   assert.deepEqual(parseKey('u/owner/characters/c/x.png'), { scope: 'u', owner: 'owner', rest: 'characters/c/x.png' });
   assert.deepEqual(parseKey('admin/deploy-logs/x.log'), { scope: 'admin', owner: '', rest: 'deploy-logs/x.log' });
   for (const bad of ['u/owner', 'u/../x', 'admin', 'admin/../p/p1/x', 'x/y/z']) assert.equal(parseKey(bad), null, bad);
-  const f = blobs.localPath('u/owner/covers/a.png');
+  const f = await blobs.localPath('u/owner/covers/a.png');
   assert.equal(f, path.join(DATA_DIR, 'users', 'owner', 'covers', 'a.png'));
   assert.equal(blobs.keyOf(f), 'u/owner/covers/a.png');
   assert.equal(blobs.keyOf(path.join(DATA_DIR, 'admin', 'deploy-logs', 'a.log')), 'admin/deploy-logs/a.log');
@@ -292,12 +292,12 @@ test('style previews: linked from the shared render cache into the user space, n
   fs.mkdirSync(cache, { recursive: true });
   const hash = 'a'.repeat(64);
   fs.writeFileSync(path.join(cache, `${hash}.mp4`), 'demo');
-  const url = stylePreviewUrl('owner', path.join(cache, `${hash}.mp4`));
+  const url = await stylePreviewUrl('owner', path.join(cache, `${hash}.mp4`));
   assert.equal(url, `/media/u/owner/style-previews/${hash}.mp4`);
   assert.equal((await getAs(url, 'owner')).body, 'demo');
   assert.equal((await getAs(url, 'owner')).headers['content-type'], 'video/mp4');
   await onlyOwnerAndAdmin(url);
-  assert.equal(stylePreviewUrl('other', path.join(cache, `${hash}.mp4`)), `/media/u/other/style-previews/${hash}.mp4`);
+  assert.equal(await stylePreviewUrl('other', path.join(cache, `${hash}.mp4`)), `/media/u/other/style-previews/${hash}.mp4`);
   // Nothing maps onto the shared cache
   assert.equal(blobs.keyOf(path.join(cache, `${hash}.mp4`)), null);
 });

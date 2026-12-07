@@ -36,6 +36,7 @@ import { repo, now, uid, json, inProject } from './repo/index.ts';
 import { emit } from './events.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
+import { mimeOf } from './blob.ts';
 import { thumbOnSave } from './media.ts';
 import { providerFor, acquireSlot } from './providers/index.ts';
 import { acquireEndpoint, routeFor } from './resources.ts';
@@ -644,23 +645,7 @@ async function executeTask(taskId: string, signal: AbortSignal) {
 }
 
 // ---------------- Assets ----------------
-const MIME: Record<string, string> = {
-  flac: 'audio/flac',
-  wav: 'audio/wav',
-  mp3: 'audio/mpeg',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  mp4: 'video/mp4',
-  mov: 'video/quicktime',
-  webm: 'video/webm',
-  m4a: 'audio/mp4',
-  ogg: 'audio/ogg',
-  glb: 'model/gltf-binary',
-};
-/** Content type by file extension (never the client-supplied type: an uploaded SVG / HTML must not be served as such). */
-export const mimeOf = (fmt: string) => MIME[fmt.toLowerCase()] ?? 'application/octet-stream';
+export { mimeOf };
 
 export async function createAsset(a: {
   projectId: string;
