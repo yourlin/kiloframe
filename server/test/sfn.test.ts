@@ -397,3 +397,23 @@ test('Lambda runtime loop: results posted as responses, thrown errors with their
     { path: '/2018-06-01/runtime/invocation/r2/error', type: 'NodeFailed', body: { errorType: 'NodeFailed', errorMessage: 'boom' } },
   ]);
 });
+
+test('state machine: every state name is unique across the whole definition (nested Maps included)', () => {
+  const fargate = { cluster: 'c', taskDefinition: 'td', subnets: ['s'], securityGroups: ['g'], container: 'render' };
+  for (const d of [
+    workflowDefinition({ stepFunctionArn: STEP_FN }),
+    workflowDefinition({ stepFunctionArn: STEP_FN, renderFunctionArn: 'r', renderFargate: fargate }),
+  ]) {
+    const names: string[] = [];
+    const walk = (states: Record<string, any>) => {
+      for (const [name, s] of Object.entries(states)) {
+        names.push(name);
+        if (s.ItemProcessor?.States) walk(s.ItemProcessor.States);
+        for (const b of s.Branches ?? []) walk(b.States);
+      }
+    };
+    walk((d as any).States);
+    const dup = names.filter((n, i) => names.indexOf(n) !== i);
+    assert.deepEqual(dup, [], `duplicate state names: ${dup.join(', ')}`);
+  }
+});

@@ -126,21 +126,24 @@ export function workflowDefinition(o: DefinitionOptions) {
     ...(nested ? { nested: true } : {}),
   });
 
-  /** One render: the render Lambda (synchronous, up to 15 minutes) or a Fargate task (.sync); errors become the result */
-  const renderItem = {
+  /**
+   * One render: the render Lambda (synchronous, up to 15 minutes) or a Fargate task (.sync); errors become the result.
+   * `p` prefixes its state names: Step Functions wants every state name unique in the whole machine, nested Maps included.
+   */
+  const renderItem = (p: string) => ({
     ProcessorConfig: { Mode: 'INLINE' },
-    StartAt: o.renderFargate ? 'RenderTarget' : 'RenderLambda',
+    StartAt: o.renderFargate ? `${p}RenderTarget` : `${p}RenderLambda`,
     States: {
       ...(o.renderFargate
         ? {
-            RenderTarget: {
+            [`${p}RenderTarget`]: {
               Type: 'Choice',
-              Choices: [{ Variable: '$.target', StringEquals: 'fargate', Next: 'RenderFargate' }],
-              Default: 'RenderLambda',
+              Choices: [{ Variable: '$.target', StringEquals: 'fargate', Next: `${p}RenderFargate` }],
+              Default: `${p}RenderLambda`,
             },
           }
         : {}),
-      RenderLambda: {
+      [`${p}RenderLambda`]: {
         Type: 'Task',
         Resource: 'arn:aws:states:::lambda:invoke',
         Parameters: { FunctionName: o.renderFunctionArn ?? 'render-function-not-configured', 'Payload.$': '$.event' },
@@ -148,12 +151,12 @@ export function workflowDefinition(o: DefinitionOptions) {
         ResultPath: '$.out',
         TimeoutSeconds: RENDER_TIMEOUT_SECONDS + 60,
         Retry: LAMBDA_RETRY,
-        Catch: [{ ErrorEquals: ['States.ALL'], ResultPath: '$.out', Next: 'Rendered' }],
-        Next: 'Rendered',
+        Catch: [{ ErrorEquals: ['States.ALL'], ResultPath: '$.out', Next: `${p}Rendered` }],
+        Next: `${p}Rendered`,
       },
       ...(o.renderFargate
         ? {
-            RenderFargate: {
+            [`${p}RenderFargate`]: {
               Type: 'Task',
               Resource: 'arn:aws:states:::ecs:runTask.sync',
               Parameters: {
@@ -177,95 +180,98 @@ export function workflowDefinition(o: DefinitionOptions) {
               ResultSelector: { fargate: 'stopped' },
               ResultPath: '$.out',
               TimeoutSeconds: 4 * 3600,
-              Catch: [{ ErrorEquals: ['States.ALL'], ResultPath: '$.out', Next: 'Rendered' }],
-              Next: 'Rendered',
+              Catch: [{ ErrorEquals: ['States.ALL'], ResultPath: '$.out', Next: `${p}Rendered` }],
+              Next: `${p}Rendered`,
             },
           }
         : {}),
-      Rendered: { Type: 'Succeed' },
-    },
-  };
-
-  /** The loop of one node; `nested` inside a re-roll (no re-roll of its own) */
-  const nodeLoop = (nested: boolean): Record<string, unknown> => ({
-    ProcessorConfig: { Mode: 'INLINE' },
-    StartAt: 'Step',
-    States: {
-      Step: {
-        Type: 'Task',
-        Resource: 'arn:aws:states:::lambda:invoke.waitForTaskToken',
-        Parameters: invoke({
-          action: 'node',
-          'taskId.$': '$.taskId',
-          'nodeId.$': '$.nodeId',
-          'token.$': '$$.Task.Token',
-          'previous.$': '$.answer',
-          ...(nested ? { nested: true } : {}),
-        }),
-        ResultPath: '$.answer',
-        TimeoutSeconds: STEP_TIMEOUT_SECONDS,
-        Retry: LAMBDA_RETRY,
-        Next: 'Answered',
-      },
-      Answered: {
-        Type: 'Choice',
-        Choices: [
-          { Variable: '$.answer.status', StringEquals: 'notified', Next: 'Step' },
-          { Variable: '$.answer.status', StringEquals: 'wait', Next: 'Pause' },
-          { Variable: '$.answer.status', StringEquals: 'review', Next: 'Review' },
-          { Variable: '$.answer.status', StringEquals: 'render', Next: 'Render' },
-          ...(nested ? [] : [{ Variable: '$.answer.status', StringEquals: 'reroll', Next: 'Reroll' }]),
-        ],
-        Default: 'NodeDone',
-      },
-      Pause: { Type: 'Wait', SecondsPath: '$.answer.seconds', Next: 'Step' },
-      Review: {
-        Type: 'Task',
-        Resource: 'arn:aws:states:::lambda:invoke.waitForTaskToken',
-        Parameters: invoke({ action: 'park', 'taskId.$': '$.taskId', 'nodeId.$': '$.nodeId', 'token.$': '$$.Task.Token' }),
-        TimeoutSecondsPath: '$.answer.seconds',
-        ResultPath: '$.answer',
-        Retry: LAMBDA_RETRY,
-        // No decision in time: the node's next visit records the time-out (as the local runner does)
-        Catch: [{ ErrorEquals: ['States.Timeout'], ResultPath: '$.answer', Next: 'Step' }],
-        Next: 'Step',
-      },
-      Render: {
-        Type: 'Map',
-        ItemsPath: '$.answer.renders',
-        ItemProcessor: renderItem,
-        ResultPath: '$.answer.results',
-        Next: 'Step',
-      },
-      ...(nested
-        ? {}
-        : {
-            Reroll: {
-              Type: 'Map',
-              ItemsPath: '$.answer.layers',
-              MaxConcurrency: 1,
-              ItemSelector: { 'taskId.$': '$.taskId', 'nodeIds.$': '$$.Map.Item.Value' },
-              ItemProcessor: {
-                ProcessorConfig: { Mode: 'INLINE' },
-                StartAt: 'RerollNodes',
-                States: {
-                  RerollNodes: {
-                    Type: 'Map',
-                    ItemsPath: '$.nodeIds',
-                    ItemSelector: nodeIn(true),
-                    ItemProcessor: nodeLoop(true),
-                    ResultPath: null,
-                    End: true,
-                  },
-                },
-              },
-              ResultPath: null,
-              Next: 'Step',
-            },
-          }),
-      NodeDone: { Type: 'Succeed' },
+      [`${p}Rendered`]: { Type: 'Succeed' },
     },
   });
+
+  /** The loop of one node; `nested` inside a re-roll (no re-roll of its own; its states are prefixed "Rerolled") */
+  const nodeLoop = (nested: boolean): Record<string, unknown> => {
+    const p = nested ? 'Rerolled' : '';
+    return {
+      ProcessorConfig: { Mode: 'INLINE' },
+      StartAt: `${p}Step`,
+      States: {
+        [`${p}Step`]: {
+          Type: 'Task',
+          Resource: 'arn:aws:states:::lambda:invoke.waitForTaskToken',
+          Parameters: invoke({
+            action: 'node',
+            'taskId.$': '$.taskId',
+            'nodeId.$': '$.nodeId',
+            'token.$': '$$.Task.Token',
+            'previous.$': '$.answer',
+            ...(nested ? { nested: true } : {}),
+          }),
+          ResultPath: '$.answer',
+          TimeoutSeconds: STEP_TIMEOUT_SECONDS,
+          Retry: LAMBDA_RETRY,
+          Next: `${p}Answered`,
+        },
+        [`${p}Answered`]: {
+          Type: 'Choice',
+          Choices: [
+            { Variable: '$.answer.status', StringEquals: 'notified', Next: `${p}Step` },
+            { Variable: '$.answer.status', StringEquals: 'wait', Next: `${p}Pause` },
+            { Variable: '$.answer.status', StringEquals: 'review', Next: `${p}Review` },
+            { Variable: '$.answer.status', StringEquals: 'render', Next: `${p}Render` },
+            ...(nested ? [] : [{ Variable: '$.answer.status', StringEquals: 'reroll', Next: 'Reroll' }]),
+          ],
+          Default: `${p}NodeDone`,
+        },
+        [`${p}Pause`]: { Type: 'Wait', SecondsPath: '$.answer.seconds', Next: `${p}Step` },
+        [`${p}Review`]: {
+          Type: 'Task',
+          Resource: 'arn:aws:states:::lambda:invoke.waitForTaskToken',
+          Parameters: invoke({ action: 'park', 'taskId.$': '$.taskId', 'nodeId.$': '$.nodeId', 'token.$': '$$.Task.Token' }),
+          TimeoutSecondsPath: '$.answer.seconds',
+          ResultPath: '$.answer',
+          Retry: LAMBDA_RETRY,
+          // No decision in time: the node's next visit records the time-out (as the local runner does)
+          Catch: [{ ErrorEquals: ['States.Timeout'], ResultPath: '$.answer', Next: `${p}Step` }],
+          Next: `${p}Step`,
+        },
+        [`${p}Render`]: {
+          Type: 'Map',
+          ItemsPath: '$.answer.renders',
+          ItemProcessor: renderItem(p),
+          ResultPath: '$.answer.results',
+          Next: `${p}Step`,
+        },
+        ...(nested
+          ? {}
+          : {
+              Reroll: {
+                Type: 'Map',
+                ItemsPath: '$.answer.layers',
+                MaxConcurrency: 1,
+                ItemSelector: { 'taskId.$': '$.taskId', 'nodeIds.$': '$$.Map.Item.Value' },
+                ItemProcessor: {
+                  ProcessorConfig: { Mode: 'INLINE' },
+                  StartAt: 'RerollNodes',
+                  States: {
+                    RerollNodes: {
+                      Type: 'Map',
+                      ItemsPath: '$.nodeIds',
+                      ItemSelector: nodeIn(true),
+                      ItemProcessor: nodeLoop(true),
+                      ResultPath: null,
+                      End: true,
+                    },
+                  },
+                },
+                ResultPath: null,
+                Next: 'Step',
+              },
+            }),
+        [`${p}NodeDone`]: { Type: 'Succeed' },
+      },
+    };
+  };
 
   return {
     Comment: 'Kiloframe task: workflow nodes layer by layer (server/src/sfn/definition.ts)',
