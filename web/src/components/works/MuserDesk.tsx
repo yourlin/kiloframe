@@ -102,13 +102,7 @@ export function MuserDesk({ task, compact }: { task: Task; compact?: boolean }) 
           </Button>
         )}
         <Space.Compact>
-          <Tooltip
-            title={
-              desk?.error
-                ? t('ui.desk.failed', { error: desk.error })
-                : `${t('ui.desk.sub')}。${t('ui.desk.plugins')}`
-            }
-          >
+          <Tooltip title={desk?.error ? t('ui.desk.failed', { error: desk.error }) : `${t('ui.desk.sub')}。${t('ui.desk.plugins')}`}>
             <Button icon={<AppstoreOutlined />} loading={busy} danger={!!desk?.error} onClick={() => void open()}>
               {busy ? t('ui.desk.opening') : t('ui.desk.title')}
             </Button>

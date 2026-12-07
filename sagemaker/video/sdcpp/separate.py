@@ -8,6 +8,7 @@ Model choice: see docs/models.md (community RoFormer weights without a licence a
 Mel-Band RoFormer code comes from ZFTurbo/Music-Source-Separation-Training (MIT) at a pinned commit; weights from
 KimberleyJSN/melbandroformer at a pinned revision. Demucs weights are baked into the image (sha256-checked).
 """
+
 from __future__ import annotations
 
 import gc
@@ -34,13 +35,17 @@ STAGE_RANGES = {"loading": (0, 0.15), "separating": (0.15, 0.92), "uploading": (
 _LOCK = threading.Lock()
 
 
-
 def config_loader(yaml):
     """SafeLoader that also accepts !!python/tuple (used by the upstream MSST configs); no other Python tags."""
+
     class TupleSafeLoader(yaml.SafeLoader):
         pass
-    TupleSafeLoader.add_constructor("tag:yaml.org,2002:python/tuple", lambda loader, node: tuple(loader.construct_sequence(node)))
+
+    TupleSafeLoader.add_constructor(
+        "tag:yaml.org,2002:python/tuple", lambda loader, node: tuple(loader.construct_sequence(node))
+    )
     return TupleSafeLoader
+
 
 def validate(req: dict) -> dict:
     uri = str((req.get("input") or {}).get("uri") or "").strip()
@@ -80,7 +85,9 @@ def _load_melband():
     cfg = yaml.load((MSST_DIR / MELBAND_CONFIG).read_text(), Loader=config_loader(yaml))  # noqa: S506 # nosec B506 - SafeLoader subclass that only adds !!python/tuple (config_loader)
     model = MelBandRoformer(**cfg["model"])
     cache = os.environ.get("HF_HOME")
-    ckpt = hf.hf_hub_download(MELBAND_REPO, "MelBandRoformer.ckpt", revision=MELBAND_REV, cache_dir=f"{cache}/hub" if cache else None)
+    ckpt = hf.hf_hub_download(
+        MELBAND_REPO, "MelBandRoformer.ckpt", revision=MELBAND_REV, cache_dir=f"{cache}/hub" if cache else None
+    )
     state = torch.load(ckpt, map_location="cpu", weights_only=True)
     state = state.get("state_dict", state) if isinstance(state, dict) else state
     missing, _ = model.load_state_dict(state, strict=False)
@@ -107,15 +114,15 @@ def separate_vocals(wav, reporter):
         for i, s in enumerate(starts):
             if reporter.cancelled():
                 raise InterruptedError("cancelled")
-            seg = wav[:, s:s + chunk]
+            seg = wav[:, s : s + chunk]
             pad = chunk - seg.shape[1]
             if pad:
                 seg = torch.nn.functional.pad(seg, (0, pad))
             y = model(seg.unsqueeze(0).to(device)).float().cpu()
-            y = y.reshape(-1, 2, chunk)[0][:, :chunk - pad]
-            w = window[:chunk - pad]
-            out[:, s:s + chunk - pad] += y * w
-            weight[s:s + chunk - pad] += w
+            y = y.reshape(-1, 2, chunk)[0][:, : chunk - pad]
+            w = window[: chunk - pad]
+            out[:, s : s + chunk - pad] += y * w
+            weight[s : s + chunk - pad] += w
             reporter.set_count(i + 1, len(starts))
     vocals = out / weight.clamp_min(1e-6)
     del model
@@ -127,9 +134,23 @@ def separate_4stems(path, workdir, reporter):
     reporter.set_stage("separating", label="Separating 4 stems (Demucs htdemucs_ft)")
     out = os.path.join(workdir, "demucs")
     # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
-    subprocess.run([sys.executable, "-m", "demucs", "-n", "htdemucs_ft", "--repo", os.environ.get("DEMUCS_REPO", "/opt/models/demucs"),  # nosemgrep
-                    "-o", out, "--float32", path],
-                   check=True, timeout=3000)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "demucs",
+            "-n",
+            "htdemucs_ft",
+            "--repo",
+            os.environ.get("DEMUCS_REPO", "/opt/models/demucs"),  # nosemgrep
+            "-o",
+            out,
+            "--float32",
+            path,
+        ],
+        check=True,
+        timeout=3000,
+    )
     base = Path(out) / "htdemucs_ft" / Path(path).stem
     return {s: str(base / f"{s}.wav") for s in ("vocals", "drums", "bass", "other")}
 
@@ -137,8 +158,19 @@ def separate_4stems(path, workdir, reporter):
 def run_separate(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="video")
-    result = {"task_id": task_id, "model": "video", "mode": "separate", "status": "failed", "images": [], "video": None,
-              "audio": None, "stems": [], "artifacts_prefix": None, "timing": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "video",
+        "mode": "separate",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "audio": None,
+        "stems": [],
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="sep-")
     try:
@@ -146,13 +178,34 @@ def run_separate(payload: dict, storage, reporter=None) -> dict:
         reporter.set_stage("loading", label="Loading audio")
         src = rt.fetch_uri(r["uri"], workdir, storage.s3_client(), "source")
         mix = os.path.join(workdir, "mix.wav")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", src, "-vn", "-ac", "2", "-ar", str(SR),
-                        "-t", str(MAX_SECONDS), mix], check=True, timeout=600)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-i",
+                src,
+                "-vn",
+                "-ac",
+                "2",
+                "-ar",
+                str(SR),
+                "-t",
+                str(MAX_SECONDS),
+                mix,
+            ],
+            check=True,
+            timeout=600,
+        )
         import soundfile as sf  # noqa: PLC0415
+
         stems: dict[str, str] = {}
         with _LOCK:
             if r["mode"] == "vocals":
                 import torch  # noqa: PLC0415
+
                 data, _ = sf.read(mix, dtype="float32", always_2d=True)
                 vocals, inst = separate_vocals(torch.from_numpy(data.T.copy()), reporter)
                 for name, t in (("vocals", vocals), ("instrumental", inst)):
@@ -165,8 +218,15 @@ def run_separate(payload: dict, storage, reporter=None) -> dict:
         for name, p in stems.items():
             uri = storage.write_file(f"{name}.wav", p, "audio/wav")
             info = sf.info(p)
-            result["stems"].append({"name": name, **storage.ref(uri), "format": "wav", "seconds": round(info.duration, 3),
-                                    "sample_rate": info.samplerate})
+            result["stems"].append(
+                {
+                    "name": name,
+                    **storage.ref(uri),
+                    "format": "wav",
+                    "seconds": round(info.duration, 3),
+                    "sample_rate": info.samplerate,
+                }
+            )
         result["separate"] = {"mode": r["mode"]}
         result["status"] = "succeeded"
     except InterruptedError:
@@ -179,6 +239,7 @@ def run_separate(payload: dict, storage, reporter=None) -> dict:
         gc.collect()
         try:
             import torch  # noqa: PLC0415
+
             torch.cuda.empty_cache()
         except Exception:  # noqa: BLE001
             pass

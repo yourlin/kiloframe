@@ -7,6 +7,7 @@ can be unit-tested without a GPU stack.
 Payload / result / progress JSON formats are the contract with the Muse Studio Node app; see
 sagemaker/README.md ("接口契约"). Storage / progress / cancel primitives live in common/studio_runtime.py.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -58,8 +59,14 @@ class ProgressReporter(_rt.ProgressReporter):
     """YuE2 progress reporter: adds a hook compatible with ``YuE2Pipeline._status``."""
 
     def __init__(self, task_id, storage, interval=None, cancel_interval=None):
-        super().__init__(task_id, storage, interval=interval, cancel_interval=cancel_interval,
-                         stage_ranges=STAGE_RANGES, model="yue2")
+        super().__init__(
+            task_id,
+            storage,
+            interval=interval,
+            cancel_interval=cancel_interval,
+            stage_ranges=STAGE_RANGES,
+            model="yue2",
+        )
         self.default_totals = dict(DEFAULT_MAX_TOKENS)
 
     def status_hook(self):
@@ -130,8 +137,10 @@ def check_fp8_capability(torch):
         raise RuntimeError("YUE2_QUANTIZATION=fp8 requires a CUDA GPU with compute capability >= 8.9 (L4/L40S/H100)")
     major, minor = torch.cuda.get_device_capability()
     if (major, minor) < (8, 9):
-        raise RuntimeError(f"YUE2_QUANTIZATION=fp8 requires compute capability >= 8.9 (L4/L40S/H100); this GPU is "
-                           f"{major}.{minor} (e.g. A10G). Use quantization=none or a g7/g7e instance.")
+        raise RuntimeError(
+            f"YUE2_QUANTIZATION=fp8 requires compute capability >= 8.9 (L4/L40S/H100); this GPU is "
+            f"{major}.{minor} (e.g. A10G). Use quantization=none or a g7/g7e instance."
+        )
 
 
 def pipeline_kwargs():
@@ -157,10 +166,16 @@ def load_pipeline():
     kwargs = pipeline_kwargs()
     if kwargs["quantization"] == "fp8":
         import torch
+
         check_fp8_capability(torch)
     model_id = os.environ.get("YUE2_MODEL_ID", "m-a-p/YuE2-3B")
-    logger.info("loading YuE2 pipeline %s (vae=%s, quantization=%s, budget=%sGiB)", model_id, kwargs["vae"],
-                kwargs["quantization"], kwargs["memory_budget_gib"])
+    logger.info(
+        "loading YuE2 pipeline %s (vae=%s, quantization=%s, budget=%sGiB)",
+        model_id,
+        kwargs["vae"],
+        kwargs["quantization"],
+        kwargs["memory_budget_gib"],
+    )
     return YuE2Pipeline.from_pretrained(model_id, **kwargs)
 
 
@@ -244,8 +259,22 @@ def _write_audio(audio, sample_rate, fmt, workdir):
     if ffmpeg:
         mp3 = workdir / "audio.mp3"
         # semgrep: argument list (no shell) to ffmpeg found on PATH; inputs are paths this runner created
-        proc = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(flac), "-codec:a", "libmp3lame",  # nosemgrep
-                               "-b:a", "320k", str(mp3)], capture_output=True)
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(flac),
+                "-codec:a",
+                "libmp3lame",  # nosemgrep
+                "-b:a",
+                "320k",
+                str(mp3),
+            ],
+            capture_output=True,
+        )
         if proc.returncode == 0 and mp3.exists():
             return mp3, "mp3"
         logger.warning("ffmpeg mp3 encode failed, falling back to flac: %s", proc.stderr.decode(errors="ignore"))
@@ -261,8 +290,18 @@ def run_job(pipe, payload: dict, storage: Storage, reporter: ProgressReporter | 
     """Run one generate/plan job. Never raises; returns the RESULT document."""
     task_id = str(payload.get("task_id") or "unknown")
     mode = payload.get("mode", "generate")
-    result = {"task_id": task_id, "model": "yue2", "mode": mode, "status": "failed", "audio": None, "abc": None,
-              "artifacts_prefix": None, "timing": {}, "truncated": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "yue2",
+        "mode": mode,
+        "status": "failed",
+        "audio": None,
+        "abc": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "truncated": {},
+        "error": None,
+    }
     reporter = reporter or ProgressReporter(task_id, storage)
     start = time.perf_counter()
     previous_status = getattr(pipe, "_status", None)
@@ -272,8 +311,10 @@ def run_job(pipe, payload: dict, storage: Storage, reporter: ProgressReporter | 
         result["mode"] = mode
         abc_sampling = _clean_sampling(payload.get("abc_sampling"))
         semantic_sampling = _clean_sampling(payload.get("semantic_sampling"))
-        reporter.default_totals = {"planning": _max_tokens(pipe, "abc", abc_sampling),
-                                   "semantic": _max_tokens(pipe, "semantic", semantic_sampling)}
+        reporter.default_totals = {
+            "planning": _max_tokens(pipe, "abc", abc_sampling),
+            "semantic": _max_tokens(pipe, "semantic", semantic_sampling),
+        }
         reporter.set_stage("loading", label="Preparing request")
         pipe.progress = True  # makes the pipeline feed our tracker
         pipe._status = reporter.status_hook()
@@ -294,8 +335,9 @@ def run_job(pipe, payload: dict, storage: Storage, reporter: ProgressReporter | 
             reporter.set_stage("uploading", label="Uploading score")
             if plan.abc:
                 storage.write_bytes("score.abc", plan.abc.encode("utf-8"), "text/plain; charset=utf-8")
-            storage.write_bytes("request.json", json.dumps(request_doc, ensure_ascii=False, indent=2).encode(),
-                                "application/json")
+            storage.write_bytes(
+                "request.json", json.dumps(request_doc, ensure_ascii=False, indent=2).encode(), "application/json"
+            )
         else:
             semantic = pipe.generate_semantic(plan, sampling=semantic_sampling, cancelled=cancelled)
             result["truncated"]["semantic"] = bool(getattr(semantic, "truncated", False))
@@ -317,23 +359,35 @@ def run_job(pipe, payload: dict, storage: Storage, reporter: ProgressReporter | 
                 uri = storage.write_file(f"audio.{actual}", str(path), CONTENT_TYPES[actual])
                 if os.environ.get("YUE2_SAVE_NPY", "").lower() in {"1", "true", "yes"}:
                     import numpy as np
-                    for name, arr, dt in (("semantic.npy", semantic.tokens, "int32"), ("latent.npy", latents, "float32")):
+
+                    for name, arr, dt in (
+                        ("semantic.npy", semantic.tokens, "int32"),
+                        ("latent.npy", latents, "float32"),
+                    ):
                         p = Path(workdir) / name
                         np.save(p, np.asarray(arr, dtype=dt))
                         storage.write_file(name, str(p))
             reporter.set_count(1, 2)
             if plan.abc:
                 storage.write_bytes("score.abc", plan.abc.encode("utf-8"), "text/plain; charset=utf-8")
-            storage.write_bytes("request.json", json.dumps(request_doc, ensure_ascii=False, indent=2).encode(),
-                                "application/json")
+            storage.write_bytes(
+                "request.json", json.dumps(request_doc, ensure_ascii=False, indent=2).encode(), "application/json"
+            )
             try:
                 config = pipe.effective_config(request, abc_sampling, semantic_sampling)
-                storage.write_bytes("config.json", json.dumps(config, ensure_ascii=False, indent=2, default=str).encode(),
-                                    "application/json")
+                storage.write_bytes(
+                    "config.json",
+                    json.dumps(config, ensure_ascii=False, indent=2, default=str).encode(),
+                    "application/json",
+                )
             except Exception as exc:
                 logger.warning("could not write config.json: %s", exc)
-            result["audio"] = {**storage.audio_ref(uri), "format": actual, "sample_rate": sample_rate,
-                               "seconds": round(seconds, 3)}
+            result["audio"] = {
+                **storage.audio_ref(uri),
+                "format": actual,
+                "sample_rate": sample_rate,
+                "seconds": round(seconds, 3),
+            }
         result["status"] = "succeeded"
     except InterruptedError as exc:
         result["status"] = "cancelled"
@@ -353,8 +407,11 @@ def run_job(pipe, payload: dict, storage: Storage, reporter: ProgressReporter | 
     result["artifacts_prefix"] = storage.artifacts_prefix()
     if result["status"] == "succeeded":
         try:
-            storage.write_bytes("result.json", json.dumps(result, ensure_ascii=False, indent=2, default=str).encode(),
-                                "application/json")
+            storage.write_bytes(
+                "result.json",
+                json.dumps(result, ensure_ascii=False, indent=2, default=str).encode(),
+                "application/json",
+            )
         except Exception as exc:
             logger.warning("could not write result.json: %s", exc)
         reporter.set_stage("done", label="Done")

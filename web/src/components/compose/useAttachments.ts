@@ -199,7 +199,15 @@ export function useAttachments(projectId: string | null | undefined) {
       const body = text.slice(0, Math.min(TEXT_CHARS, room));
       setList((l) => [
         ...l,
-        { key: newKey(), kind: 'text', name: t('ui.attach.pasteName', { n: c.texts + 1 }), text: body, desc: '', state: 'done', progress: 1 },
+        {
+          key: newKey(),
+          kind: 'text',
+          name: t('ui.attach.pasteName', { n: c.texts + 1 }),
+          text: body,
+          desc: '',
+          state: 'done',
+          progress: 1,
+        },
       ]);
     },
     [message, t],

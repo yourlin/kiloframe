@@ -40,7 +40,7 @@ registerStrings({
   },
   en: {
     perfProj: {
-      sub: "Every recent run of this project: where the time went, which platforms and models were called, the slowest ones. Click a row for its timeline",
+      sub: 'Every recent run of this project: where the time went, which platforms and models were called, the slowest ones. Click a row for its timeline',
       days: '{{n}} days',
       runs: 'Runs',
       runsFoot: '{{ok}} done · {{bad}} not finished',

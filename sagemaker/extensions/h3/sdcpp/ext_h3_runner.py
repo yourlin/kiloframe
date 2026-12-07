@@ -27,6 +27,7 @@ Env:
   HF_TOKEN / HF_HOME       Hugging Face auth / cache
 License: these GGUF files are Model Derivatives under the MiniMax H3 Community License (see the repo NOTICE).
 """
+
 from __future__ import annotations
 
 import json
@@ -137,7 +138,9 @@ def ensure_weights(q: str | None = None, hf=None) -> dict:
                 listing[repo] = list(hf.list_repo_files(repo, token=token))
             path_in_repo = _find_in_repo(listing[repo], fname)
             logger.info("downloading %s/%s", repo, path_in_repo)
-            found[key] = hf.hf_hub_download(repo, path_in_repo, token=token, cache_dir=(f"{cache}/hub" if cache else None))
+            found[key] = hf.hf_hub_download(
+                repo, path_in_repo, token=token, cache_dir=(f"{cache}/hub" if cache else None)
+            )
     return found
 
 
@@ -164,16 +167,51 @@ def frames_for(duration) -> int:
     return max(4, int(round(d * 24 / 4)) * 4)
 
 
-def build_args(binary, weights, *, prompt, width, height, frames, steps, seed, output, caps,
-               offload=True, init_img=None, end_img=None) -> list[str]:
-    args = [binary, "--mode", "vid_gen",
-            "--diffusion-model", weights["diffusion"], "--llm", weights["llm"],
-            "--vae", weights["vae"], "--audio-vae", weights["audio_vae"],
-            "--prompt", prompt, "--width", str(width), "--height", str(height),
-            "--video-frames", str(frames), "--steps", str(steps),
-            "--cfg-scale", "1.0",          # distilled + cfg-free: sd-cli aborts above 1.0
-            "--backend", "te=cpu",         # keep the 12-17 GB text encoder off the GPU
-            "--output", output]
+def build_args(
+    binary,
+    weights,
+    *,
+    prompt,
+    width,
+    height,
+    frames,
+    steps,
+    seed,
+    output,
+    caps,
+    offload=True,
+    init_img=None,
+    end_img=None,
+) -> list[str]:
+    args = [
+        binary,
+        "--mode",
+        "vid_gen",
+        "--diffusion-model",
+        weights["diffusion"],
+        "--llm",
+        weights["llm"],
+        "--vae",
+        weights["vae"],
+        "--audio-vae",
+        weights["audio_vae"],
+        "--prompt",
+        prompt,
+        "--width",
+        str(width),
+        "--height",
+        str(height),
+        "--video-frames",
+        str(frames),
+        "--steps",
+        str(steps),
+        "--cfg-scale",
+        "1.0",  # distilled + cfg-free: sd-cli aborts above 1.0
+        "--backend",
+        "te=cpu",  # keep the 12-17 GB text encoder off the GPU
+        "--output",
+        output,
+    ]
     if caps.get("diffusion_fa", True):
         args.append("--diffusion-fa")
     if offload and caps.get("offload", True):
@@ -225,15 +263,30 @@ def validate(payload, caps):
     return task, req, target, first, last
 
 
-def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | None = None,
-            weights: dict | None = None, caps: dict | None = None, binary: str | None = None) -> dict:
+def run_job(
+    payload: dict,
+    storage: rt.Storage,
+    reporter: rt.ProgressReporter | None = None,
+    weights: dict | None = None,
+    caps: dict | None = None,
+    binary: str | None = None,
+) -> dict:
     """Run one H3 job with sd-cli. Never raises; returns the RESULT document."""
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="h3")
     q = os.environ.get("H3_GGUF_QUANT", "Q4_K")
-    result = {"task_id": task_id, "model": "h3", "mode": None, "status": "failed", "video": None,
-              "artifacts_prefix": None, "sglang_id": None, "timing": {}, "error": None,
-              "variant": {"runtime": "sdcpp", "quant": q}}
+    result = {
+        "task_id": task_id,
+        "model": "h3",
+        "mode": None,
+        "status": "failed",
+        "video": None,
+        "artifacts_prefix": None,
+        "sglang_id": None,
+        "timing": {},
+        "error": None,
+        "variant": {"runtime": "sdcpp", "quant": q},
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="h3sd-")
     proc = None
@@ -245,19 +298,41 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
         result["mode"] = task
         reporter.set_stage("loading", label="Loading GGUF weights")
         weights = weights or ensure_weights(q)
-        init_img = rt.fetch_uri(first["uri"], workdir, storage.s3_client() if hasattr(storage, "s3") else None, "first") if first else None
-        end_img = rt.fetch_uri(last["uri"], workdir, storage.s3_client() if hasattr(storage, "s3") else None, "last") if last else None
+        init_img = (
+            rt.fetch_uri(first["uri"], workdir, storage.s3_client() if hasattr(storage, "s3") else None, "first")
+            if first
+            else None
+        )
+        end_img = (
+            rt.fetch_uri(last["uri"], workdir, storage.s3_client() if hasattr(storage, "s3") else None, "last")
+            if last
+            else None
+        )
         width, height = plan_size(target)
         frames = frames_for(target.get("duration_seconds"))
         steps = _env_int("H3_SDCPP_STEPS", 8)
         out_webm = os.path.join(workdir, "out.webm")
-        args = build_args(binary, weights, prompt=req["prompt"], width=width, height=height, frames=frames, steps=steps,
-                          seed=req.get("seed"), output=out_webm, caps=caps,
-                          offload=os.environ.get("H3_SDCPP_OFFLOAD", "1") != "0", init_img=init_img, end_img=end_img)
+        args = build_args(
+            binary,
+            weights,
+            prompt=req["prompt"],
+            width=width,
+            height=height,
+            frames=frames,
+            steps=steps,
+            seed=req.get("seed"),
+            output=out_webm,
+            caps=caps,
+            offload=os.environ.get("H3_SDCPP_OFFLOAD", "1") != "0",
+            init_img=init_img,
+            end_img=end_img,
+        )
         logger.info("sd-cli %dx%d %d frames %d steps quant=%s", width, height, frames, steps, q)
         reporter.set_stage("encoding", label="Encoding prompt")
         # semgrep: argument list (no shell) to the fixed sd-cli binary; the prompt is one argv item, never parsed by a shell
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)  # nosemgrep
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+        )  # nosemgrep
         lines: queue.Queue = queue.Queue()
         threading.Thread(target=lambda: [lines.put(ln) for ln in proc.stdout] and None, daemon=True).start()
         timeout = _env_int("H3_TIMEOUT_SECONDS", 3500)
@@ -284,9 +359,17 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
                 continue
             stage, done, total = parsed
             if stage != reporter.stage:
-                reporter.set_stage(stage, label={"denoising": "Generating video + audio", "decoding": "Decoding video + audio",
-                                                 "encoding": "Encoding prompt", "loading": "Loading GGUF weights"}[stage],
-                                   total=total, unit="steps" if total else None)
+                reporter.set_stage(
+                    stage,
+                    label={
+                        "denoising": "Generating video + audio",
+                        "decoding": "Decoding video + audio",
+                        "encoding": "Encoding prompt",
+                        "loading": "Loading GGUF weights",
+                    }[stage],
+                    total=total,
+                    unit="steps" if total else None,
+                )
             if done is not None:
                 reporter.set_count(done, total)
         if proc.returncode != 0:
@@ -302,11 +385,34 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
             path, fmt, ctype = out_webm, "webm", "video/webm"
         meta = ffprobe_meta(path)
         uri = storage.write_file(f"video.{fmt}", path, ctype)
-        storage.write_bytes("request.json", json.dumps({"payload_request": req, "sdcpp": {
-            "width": width, "height": height, "frames": frames, "steps": steps, "quant": q,
-            "first_frame": bool(init_img), "last_frame": bool(end_img)}}, ensure_ascii=False, indent=2).encode(), "application/json")
-        result["video"] = {**storage.ref(uri), "format": fmt, "seconds": meta.get("seconds") or round(frames / 24, 3),
-                           "width": meta.get("width") or width, "height": meta.get("height") or height, "fps": meta.get("fps", 24)}
+        storage.write_bytes(
+            "request.json",
+            json.dumps(
+                {
+                    "payload_request": req,
+                    "sdcpp": {
+                        "width": width,
+                        "height": height,
+                        "frames": frames,
+                        "steps": steps,
+                        "quant": q,
+                        "first_frame": bool(init_img),
+                        "last_frame": bool(end_img),
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            ).encode(),
+            "application/json",
+        )
+        result["video"] = {
+            **storage.ref(uri),
+            "format": fmt,
+            "seconds": meta.get("seconds") or round(frames / 24, 3),
+            "width": meta.get("width") or width,
+            "height": meta.get("height") or height,
+            "fps": meta.get("fps", 24),
+        }
         result["status"] = "succeeded"
     except InterruptedError as exc:
         result["status"] = "cancelled"
@@ -324,7 +430,9 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
     result["artifacts_prefix"] = storage.artifacts_prefix()
     if result["status"] == "succeeded":
         try:
-            storage.write_bytes("result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(), "application/json")
+            storage.write_bytes(
+                "result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(), "application/json"
+            )
         except Exception as exc:
             logger.warning("could not write result.json: %s", exc)
     reporter.finish(result["status"], result["error"] or "done")

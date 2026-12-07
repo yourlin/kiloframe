@@ -25,6 +25,7 @@ Last STDOUT line: MUSE_RESULT {"weights_s3_uri","key","bytes","files","skipped",
   --list   → {"items":[{"key","module","s3_uri","complete","bytes","created","repos"}]}
   --delete → {"deleted_objects","bytes"} or {"plan":{...}}
 """
+
 from __future__ import annotations
 
 import argparse
@@ -48,42 +49,118 @@ POLICY_NAME = f"{dc.ROLE_PREFIX}WeightsStaging"
 TOKEN_PARAM = f"{dc.SSM_PREFIX}/hf-token"
 MARKER = "_MUSE_COMPLETE.json"
 BUILD_IMAGE = "aws/codebuild/standard:7.0"
-ACE_STEP_MAIN = {"repo": "ACE-Step/Ace-Step1.5", "revision": "19671f406d603126926c1b7e2adc169acbcade22", "subdir": "",
-                 "ignore": ["*.md"]}
+ACE_STEP_MAIN = {
+    "repo": "ACE-Step/Ace-Step1.5",
+    "revision": "19671f406d603126926c1b7e2adc169acbcade22",
+    "subdir": "",
+    "ignore": ["*.md"],
+}
 # key -> S3 prefix + Hugging Face sources, each pinned to a commit. Patterns use fnmatch against repo paths. Only permissively licensed
 # models are built in; anything else comes from the user's model config (config/models.local.yaml → --spec-file).
 KEYS = {
-    "zimage": {"prefix": "image", "sources": [{"repo": "Tongyi-MAI/Z-Image-Turbo", "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6", "subdir": "", "ignore": ["assets/*", "*.md"]}]},
-    "flux2-klein": {"prefix": "image", "sources": [{"repo": "black-forest-labs/FLUX.2-klein-4B", "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294", "subdir": "", "ignore": ["assets/*"]}]},
+    "zimage": {
+        "prefix": "image",
+        "sources": [
+            {
+                "repo": "Tongyi-MAI/Z-Image-Turbo",
+                "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+                "subdir": "",
+                "ignore": ["assets/*", "*.md"],
+            }
+        ],
+    },
+    "flux2-klein": {
+        "prefix": "image",
+        "sources": [
+            {
+                "repo": "black-forest-labs/FLUX.2-klein-4B",
+                "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+                "subdir": "",
+                "ignore": ["assets/*"],
+            }
+        ],
+    },
     # Wan2.2 A14B (Apache-2.0): T2V + I2V high/low-noise experts (GGUF Q8_0, ~15.4 GB each) + umT5 Q8 + Wan2.1 VAE
     # Digital human InfiniteTalk (Apache-2.0): Wan2.1-I2V-14B-480P base + InfiniteTalk weights + chinese-wav2vec2-base (MIT), ~93 GB
-    "infinitetalk": {"prefix": "video", "sources": [
-        {"repo": "Wan-AI/Wan2.1-I2V-14B-480P", "revision": "6b73f84e66371cdfe870c72acd6826e1d61cf279", "subdir": "Wan2.1-I2V-14B-480P/", "ignore": ["assets/*", "examples/*", "*.md"]},
-        {"repo": "TencentGameMate/chinese-wav2vec2-base", "revision": "3991242c806928916fff4a8c0e4f76acf661b743", "subdir": "chinese-wav2vec2-base/", "ignore": ["*fairseq-ckpt.pt", "*.md"]},
-        {"repo": "MeiGen-AI/InfiniteTalk", "revision": "d59847ebdacf19245bfca3fb23311c0cada8378a", "subdir": "InfiniteTalk/", "allow": ["single/infinitetalk.safetensors"]},
-    ]},
+    "infinitetalk": {
+        "prefix": "video",
+        "sources": [
+            {
+                "repo": "Wan-AI/Wan2.1-I2V-14B-480P",
+                "revision": "6b73f84e66371cdfe870c72acd6826e1d61cf279",
+                "subdir": "Wan2.1-I2V-14B-480P/",
+                "ignore": ["assets/*", "examples/*", "*.md"],
+            },
+            {
+                "repo": "TencentGameMate/chinese-wav2vec2-base",
+                "revision": "3991242c806928916fff4a8c0e4f76acf661b743",
+                "subdir": "chinese-wav2vec2-base/",
+                "ignore": ["*fairseq-ckpt.pt", "*.md"],
+            },
+            {
+                "repo": "MeiGen-AI/InfiniteTalk",
+                "revision": "d59847ebdacf19245bfca3fb23311c0cada8378a",
+                "subdir": "InfiniteTalk/",
+                "allow": ["single/infinitetalk.safetensors"],
+            },
+        ],
+    },
     # Music ACE-Step 1.5 (code + weights MIT): main repo = 2B turbo DiT + VAE + Qwen3-Embedding-0.6B + 5Hz LM 1.7B, ~10.1 GB.
     # Upstream requires all four at startup, so the XL key adds the XL-sft DiT (~20 GB) + 4B LM (~8.4 GB) on top, ~38.5 GB total.
     "ace-step-15": {"prefix": "music", "sources": [ACE_STEP_MAIN]},
-    "ace-step-15-xl": {"prefix": "music", "sources": [
-        ACE_STEP_MAIN,
-        {"repo": "ACE-Step/acestep-v15-xl-sft", "revision": "d06de46b4622f781cf07f4a013a67d591ca52819",
-         "subdir": "acestep-v15-xl-sft/", "ignore": ["*.md"]},
-        {"repo": "ACE-Step/acestep-5Hz-lm-4B", "revision": "0a3ec94b557aea7d508da38b31cfe7341f6ff737",
-         "subdir": "acestep-5Hz-lm-4B/", "ignore": ["*.md"]},
-    ]},
-    "wan22-a14b-q8": {"prefix": "video", "sources": [
-        {"repo": "QuantStack/Wan2.2-T2V-A14B-GGUF", "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f", "subdir": "", "files": ["Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf"]},
-        {"repo": "QuantStack/Wan2.2-I2V-A14B-GGUF", "revision": "6c6717459277b9cd1f72579d78a0fd62a79e57dc", "subdir": "", "files": ["Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf"]},
-        {"repo": "city96/umt5-xxl-encoder-gguf", "revision": "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7", "subdir": "", "files": ["umt5-xxl-encoder-Q8_0.gguf"]},
-        # Repo was renamed to Comfy-Org/Wan-2.1 (Hugging Face redirects); the old name is kept so weights staged under it are reused
-        {"repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged", "revision": "123acf1cc74bccbb9bfff8ac1ee72edc08c2341d", "subdir": "", "files": ["wan_2.1_vae.safetensors"]},
-    ]},
+    "ace-step-15-xl": {
+        "prefix": "music",
+        "sources": [
+            ACE_STEP_MAIN,
+            {
+                "repo": "ACE-Step/acestep-v15-xl-sft",
+                "revision": "d06de46b4622f781cf07f4a013a67d591ca52819",
+                "subdir": "acestep-v15-xl-sft/",
+                "ignore": ["*.md"],
+            },
+            {
+                "repo": "ACE-Step/acestep-5Hz-lm-4B",
+                "revision": "0a3ec94b557aea7d508da38b31cfe7341f6ff737",
+                "subdir": "acestep-5Hz-lm-4B/",
+                "ignore": ["*.md"],
+            },
+        ],
+    },
+    "wan22-a14b-q8": {
+        "prefix": "video",
+        "sources": [
+            {
+                "repo": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+                "revision": "73eafba53a1a8f29254e4c77f92e74ea27d7cd6f",
+                "subdir": "",
+                "files": ["Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf"],
+            },
+            {
+                "repo": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+                "revision": "6c6717459277b9cd1f72579d78a0fd62a79e57dc",
+                "subdir": "",
+                "files": ["Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf"],
+            },
+            {
+                "repo": "city96/umt5-xxl-encoder-gguf",
+                "revision": "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7",
+                "subdir": "",
+                "files": ["umt5-xxl-encoder-Q8_0.gguf"],
+            },
+            # Repo was renamed to Comfy-Org/Wan-2.1 (Hugging Face redirects); the old name is kept so weights staged under it are reused
+            {
+                "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+                "revision": "123acf1cc74bccbb9bfff8ac1ee72edc08c2341d",
+                "subdir": "",
+                "files": ["wan_2.1_vae.safetensors"],
+            },
+        ],
+    },
 }
 
 
 MODULE_PREFIX = {m: m for m in dc.MODULES}  # module -> S3 prefix for new copies
-PREFIX_MODULE = dict(dc.PREFIX_TO_MODULE)    # every readable prefix (new + pre-rename) -> module
+PREFIX_MODULE = dict(dc.PREFIX_TO_MODULE)  # every readable prefix (new + pre-rename) -> module
 CUSTOM_RE = re.compile(r"^custom-[a-z0-9][a-z0-9-]{0,40}$")
 
 
@@ -138,7 +215,9 @@ def key_spec(args):
     if args.key in KEYS:
         return KEYS[args.key]
     if not CUSTOM_RE.match(args.key or ""):
-        raise cli.UsageError(f"--key must be one of {', '.join(sorted(KEYS))} or custom-<slug> (lowercase, digits, '-')")
+        raise cli.UsageError(
+            f"--key must be one of {', '.join(sorted(KEYS))} or custom-<slug> (lowercase, digits, '-')"
+        )
     if not args.repo or not args.module:
         raise cli.UsageError("custom keys need --repo <hf_repo_id> and --module {image,music,video}")
     src = {"repo": args.repo, "subdir": ""}
@@ -178,10 +257,16 @@ def repo_info(repo, revision, token, gated_hint=None):
         d = HF_GET(url, token)
     except StageError as e:
         if any(code in str(e) for code in (" 401 ", " 403 ")):
-            raise StageError(f"cannot access {repo} (gated repo or token lacks permission)",
-                             gated_hint or "Check that the Hugging Face token is valid and that you accepted the licence on the model page.") from e
+            raise StageError(
+                f"cannot access {repo} (gated repo or token lacks permission)",
+                gated_hint
+                or "Check that the Hugging Face token is valid and that you accepted the licence on the model page.",
+            ) from e
         raise
-    files = [{"path": s["rfilename"], "size": s.get("size") or (s.get("lfs") or {}).get("size") or 0} for s in d.get("siblings", [])]
+    files = [
+        {"path": s["rfilename"], "size": s.get("size") or (s.get("lfs") or {}).get("size") or 0}
+        for s in d.get("siblings", [])
+    ]
     return {"sha": d.get("sha") or revision, "files": files}
 
 
@@ -216,14 +301,22 @@ def build_plan(key, revision, token, spec=None):
         for f in chosen:
             # explicit-file sources land flat at the destination root; repo mirrors keep their relative paths
             rel = f["path"].rsplit("/", 1)[-1] if src.get("files") else f["path"]
-            items.append({"repo": src["repo"], "revision": info["sha"], "path": f["path"], "dest": src["subdir"] + rel, "size": f["size"]})
+            items.append(
+                {
+                    "repo": src["repo"],
+                    "revision": info["sha"],
+                    "path": f["path"],
+                    "dest": src["subdir"] + rel,
+                    "size": f["size"],
+                }
+            )
     return {"key": key, "repos": repos, "files": items, "bytes": sum(i["size"] for i in items)}
 
 
 # --------------------------------------------------------------------------------------------
 # AWS side
 # --------------------------------------------------------------------------------------------
-WORKER = r'''
+WORKER = r"""
 import json, os, sys, time, boto3, shutil
 from huggingface_hub import hf_hub_download
 plan = json.loads(open("/tmp/plan.json").read())
@@ -243,7 +336,7 @@ marker = {k: plan[k] for k in ("key", "repos", "bytes")}
 marker.update({"files": len(plan["files"]), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
 s3.put_object(Bucket=bucket, Key=base + "_MUSE_COMPLETE.json", Body=json.dumps(marker).encode())
 print("staging complete", flush=True)
-'''
+"""
 
 BUILDSPEC = """version: 0.2
 phases:
@@ -260,18 +353,43 @@ phases:
 
 def staging_policy(part, region, account, bucket, prefix):
     weights = f"arn:{part}:s3:::{bucket}/{prefix}/weights/*"
-    return {"Version": "2012-10-17", "Statement": [
-        {"Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
-         "Resource": f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{PROJECT}*"},
-        {"Sid": "WeightsWrite", "Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
-         "Resource": weights},
-        {"Sid": "WeightsList", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": f"arn:{part}:s3:::{bucket}",
-         "Condition": {"StringLike": {"s3:prefix": [f"{prefix}/weights/*"]}}},
-        {"Sid": "HfToken", "Effect": "Allow", "Action": ["ssm:GetParameter", "ssm:GetParameters"],
-         "Resource": f"arn:{part}:ssm:{region}:{account}:parameter{TOKEN_PARAM}"},
-        {"Sid": "HfTokenDecrypt", "Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*",
-         "Condition": {"StringEquals": {"kms:ViaService": f"ssm.{region}.amazonaws.com"}}},
-    ]}
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "Logs",
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{PROJECT}*",
+            },
+            {
+                "Sid": "WeightsWrite",
+                "Effect": "Allow",
+                "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
+                "Resource": weights,
+            },
+            {
+                "Sid": "WeightsList",
+                "Effect": "Allow",
+                "Action": "s3:ListBucket",
+                "Resource": f"arn:{part}:s3:::{bucket}",
+                "Condition": {"StringLike": {"s3:prefix": [f"{prefix}/weights/*"]}},
+            },
+            {
+                "Sid": "HfToken",
+                "Effect": "Allow",
+                "Action": ["ssm:GetParameter", "ssm:GetParameters"],
+                "Resource": f"arn:{part}:ssm:{region}:{account}:parameter{TOKEN_PARAM}",
+            },
+            {
+                "Sid": "HfTokenDecrypt",
+                "Effect": "Allow",
+                "Action": "kms:Decrypt",
+                "Resource": "*",
+                "Condition": {"StringEquals": {"kms:ViaService": f"ssm.{region}.amazonaws.com"}},
+            },
+        ],
+    }
 
 
 def ensure_staging_role(iam, policy, prefix, account=None):
@@ -283,9 +401,13 @@ def ensure_staging_role(iam, policy, prefix, account=None):
     except Exception as e:  # noqa: BLE001
         if cli.error_code(e) != "NoSuchEntity":
             raise
-        role = iam.create_role(**dc.role_boundary_kwargs(), RoleName=ROLE_NAME, AssumeRolePolicyDocument=json.dumps(trust),
-                               Description="Kiloframe: copy model weights from Hugging Face to S3",
-                               Tags=[{"Key": dc.TAG, "Value": "weights-staging"}])["Role"]
+        role = iam.create_role(
+            **dc.role_boundary_kwargs(),
+            RoleName=ROLE_NAME,
+            AssumeRolePolicyDocument=json.dumps(trust),
+            Description="Kiloframe: copy model weights from Hugging Face to S3",
+            Tags=[{"Key": dc.TAG, "Value": "weights-staging"}],
+        )["Role"]
         fresh = True
         cli.log(f"created IAM role {ROLE_NAME}")
     name = f"{POLICY_NAME}-{prefix}"
@@ -302,10 +424,15 @@ def ensure_staging_role(iam, policy, prefix, account=None):
 
 
 def ensure_project(cb, role_arn, timeout_min):
-    spec = dict(name=PROJECT, description="Kiloframe: stage Hugging Face weights into S3 (file by file)",
-                source={"type": "NO_SOURCE", "buildspec": BUILDSPEC}, artifacts={"type": "NO_ARTIFACTS"},
-                environment={"type": "LINUX_CONTAINER", "image": BUILD_IMAGE, "computeType": "BUILD_GENERAL1_LARGE"},
-                serviceRole=role_arn, timeoutInMinutes=max(5, min(timeout_min, 480)))
+    spec = dict(
+        name=PROJECT,
+        description="Kiloframe: stage Hugging Face weights into S3 (file by file)",
+        source={"type": "NO_SOURCE", "buildspec": BUILDSPEC},
+        artifacts={"type": "NO_ARTIFACTS"},
+        environment={"type": "LINUX_CONTAINER", "image": BUILD_IMAGE, "computeType": "BUILD_GENERAL1_LARGE"},
+        serviceRole=role_arn,
+        timeoutInMinutes=max(5, min(timeout_min, 480)),
+    )
     if cb.batch_get_projects(names=[PROJECT]).get("projects"):
         cb.update_project(**spec)
     else:
@@ -332,7 +459,9 @@ def log_tail(logs, build, n=30):
     if not info.get("groupName") or not info.get("streamName"):
         return ""
     try:
-        ev = logs.get_log_events(logGroupName=info["groupName"], logStreamName=info["streamName"], limit=n, startFromHead=False)
+        ev = logs.get_log_events(
+            logGroupName=info["groupName"], logStreamName=info["streamName"], limit=n, startFromHead=False
+        )
         return "\n".join(e["message"].rstrip() for e in ev.get("events", []))
     except Exception:  # noqa: BLE001
         return ""
@@ -341,8 +470,12 @@ def log_tail(logs, build, n=30):
 def wait_build(cb, logs, build_id, timeout_min):
     started, last_phase = time.monotonic(), None
     while True:
-        b = dc.call_retrying_offline(lambda: cb.batch_get_builds(ids=[build_id])["builds"][0],
-                                     what=f"weights copy {build_id}", sleep=cli.SLEEP, log=cli.log)
+        b = dc.call_retrying_offline(
+            lambda: cb.batch_get_builds(ids=[build_id])["builds"][0],
+            what=f"weights copy {build_id}",
+            sleep=cli.SLEEP,
+            log=cli.log,
+        )
         phase, status = b.get("currentPhase"), b.get("buildStatus")
         if phase != last_phase:
             cli.log(f"CodeBuild {build_id.split(':')[-1]}: {phase}")
@@ -351,8 +484,10 @@ def wait_build(cb, logs, build_id, timeout_min):
             return b
         if status in ("FAILED", "FAULT", "STOPPED", "TIMED_OUT"):
             tail = log_tail(logs, b)
-            raise StageError(f"weight staging build {status}" + (f":\n{tail}" if tail else ""),
-                             "See the build logs of the CodeBuild project kiloframe-stage-weights; gated models need their licence accepted on Hugging Face first.")
+            raise StageError(
+                f"weight staging build {status}" + (f":\n{tail}" if tail else ""),
+                "See the build logs of the CodeBuild project kiloframe-stage-weights; gated models need their licence accepted on Hugging Face first.",
+            )
         if (time.monotonic() - started) / 60 > timeout_min:
             cb.stop_build(id=build_id)
             raise StageError(f"weight staging exceeded {timeout_min} min (build stopped)")
@@ -377,7 +512,7 @@ def list_weights(s3, bucket):
     for prefix, module in PREFIX_MODULE.items():
         groups = {}
         for o in _iter_objects(s3, bucket, f"{prefix}/weights/"):
-            rest = o["Key"][len(f"{prefix}/weights/"):]
+            rest = o["Key"][len(f"{prefix}/weights/") :]
             key = rest.split("/", 1)[0]
             if not key or key == "_staging":
                 continue
@@ -386,9 +521,18 @@ def list_weights(s3, bucket):
             g["marker"] = g["marker"] or rest == f"{key}/{MARKER}"
         for key, g in sorted(groups.items()):
             marker = read_marker(s3, bucket, f"{prefix}/weights/{key}/{MARKER}") if g["marker"] else None
-            items.append({"key": key, "module": module, "s3_uri": f"s3://{bucket}/{prefix}/weights/{key}/",
-                          "complete": bool(marker), "status": "complete" if marker else "partial", "bytes": g["bytes"],
-                          "created": (marker or {}).get("created"), "repos": (marker or {}).get("repos", [])})
+            items.append(
+                {
+                    "key": key,
+                    "module": module,
+                    "s3_uri": f"s3://{bucket}/{prefix}/weights/{key}/",
+                    "complete": bool(marker),
+                    "status": "complete" if marker else "partial",
+                    "bytes": g["bytes"],
+                    "created": (marker or {}).get("created"),
+                    "repos": (marker or {}).get("repos", []),
+                }
+            )
     return items
 
 
@@ -430,7 +574,9 @@ def delete_weights(s3, bucket, key, prefix, yes):
         cli.log(f"[plan] delete {len(objs)} objects ({total / 1e9:.2f} GB) under s3://{bucket}/{targets[0]}")
         return {"plan": {"key": key, "s3_uri": f"s3://{bucket}/{targets[0]}", "objects": len(objs), "bytes": total}}
     for i in range(0, len(objs), 1000):
-        s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": o["Key"]} for o in objs[i:i + 1000]], "Quiet": True})
+        s3.delete_objects(
+            Bucket=bucket, Delete={"Objects": [{"Key": o["Key"]} for o in objs[i : i + 1000]], "Quiet": True}
+        )
     cli.log(f"deleted {len(objs)} objects ({total / 1e9:.2f} GB) under s3://{bucket}/{targets[0]}")
     return {"key": key, "deleted_objects": len(objs), "bytes": total}
 
@@ -488,16 +634,35 @@ def main(argv=None):
             offline_uri = f"s3://{bucket}/{legacy}/weights/{args.key}/" if legacy else uri
         if not marker or args.force:
             raise
-        cli.log(f"WARNING Hugging Face unreachable ({getattr(e, 'reason', e)}); reusing the complete staged copy "
-                f"{offline_uri} (revisions {marker.get('repos') or marker.get('revisions')}) without re-checking")
-        return {"weights_s3_uri": offline_uri, "key": args.key, "module": PREFIX_MODULE[prefix], "bytes": marker.get("bytes"),
-                "files": len(marker.get("files") or []) if isinstance(marker.get("files"), list) else marker.get("files"),
-                "revisions": {r["repo"]: r["revision"] for r in marker.get("repos", []) if isinstance(r, dict)},
-                "build_id": None, "skipped": True, "offline": True, **({"legacy_prefix": legacy} if legacy else {})}
-    cli.log(f"{len(plan['files'])} files, {plan['bytes'] / 1e9:.1f} GB from {', '.join(r['repo'] + '@' + r['revision'][:10] for r in plan['repos'])}")
+        cli.log(
+            f"WARNING Hugging Face unreachable ({getattr(e, 'reason', e)}); reusing the complete staged copy "
+            f"{offline_uri} (revisions {marker.get('repos') or marker.get('revisions')}) without re-checking"
+        )
+        return {
+            "weights_s3_uri": offline_uri,
+            "key": args.key,
+            "module": PREFIX_MODULE[prefix],
+            "bytes": marker.get("bytes"),
+            "files": len(marker.get("files") or []) if isinstance(marker.get("files"), list) else marker.get("files"),
+            "revisions": {r["repo"]: r["revision"] for r in marker.get("repos", []) if isinstance(r, dict)},
+            "build_id": None,
+            "skipped": True,
+            "offline": True,
+            **({"legacy_prefix": legacy} if legacy else {}),
+        }
+    cli.log(
+        f"{len(plan['files'])} files, {plan['bytes'] / 1e9:.1f} GB from {', '.join(r['repo'] + '@' + r['revision'][:10] for r in plan['repos'])}"
+    )
     marker = read_marker(s3, bucket, dest_prefix + MARKER)
-    base = {"weights_s3_uri": uri, "key": args.key, "module": PREFIX_MODULE[prefix], "bytes": plan["bytes"], "files": len(plan["files"]),
-            "revisions": {r["repo"]: r["revision"] for r in plan["repos"]}, "build_id": None}
+    base = {
+        "weights_s3_uri": uri,
+        "key": args.key,
+        "module": PREFIX_MODULE[prefix],
+        "bytes": plan["bytes"],
+        "files": len(plan["files"]),
+        "revisions": {r["repo"]: r["revision"] for r in plan["repos"]},
+        "build_id": None,
+    }
     if same_revisions(marker, plan) and not args.force:
         cli.log("already staged with the same revisions — skipping")
         return {**base, "skipped": True}
@@ -505,7 +670,9 @@ def main(argv=None):
         legacy, _ = find_legacy_copy(s3, bucket, args.key, prefix, plan)
         if legacy:
             legacy_uri = f"s3://{bucket}/{legacy}/weights/{args.key}/"
-            cli.log(f"already staged with the same revisions under the pre-rename prefix {legacy}/ — reusing {legacy_uri}")
+            cli.log(
+                f"already staged with the same revisions under the pre-rename prefix {legacy}/ — reusing {legacy_uri}"
+            )
             return {**base, "weights_s3_uri": legacy_uri, "skipped": True, "legacy_prefix": legacy}
     if args.dry_run:
         for f in plan["files"][:50]:
@@ -513,19 +680,28 @@ def main(argv=None):
         return {**base, "skipped": False, "dry_run": True}
 
     part = cli.partition(region)
-    role_arn = ensure_staging_role(session.client("iam"), staging_policy(part, region, account, bucket, prefix), prefix, account=account)
+    role_arn = ensure_staging_role(
+        session.client("iam"), staging_policy(part, region, account, bucket, prefix), prefix, account=account
+    )
     env = []
     if token:
-        session.client("ssm").put_parameter(Name=TOKEN_PARAM, Value=token, Type="SecureString", Overwrite=True,
-                                            Description="Kiloframe: Hugging Face token for weight staging")
+        session.client("ssm").put_parameter(
+            Name=TOKEN_PARAM,
+            Value=token,
+            Type="SecureString",
+            Overwrite=True,
+            Description="Kiloframe: Hugging Face token for weight staging",
+        )
         cli.log(f"stored Hugging Face token as SSM SecureString {TOKEN_PARAM}")
         env.append({"name": "HF_TOKEN", "value": TOKEN_PARAM, "type": "PARAMETER_STORE"})
     staging = f"{prefix}/weights/_staging/{args.key}/"
     plan_doc = {**plan, "bucket": bucket, "dest_prefix": dest_prefix}
     s3.put_object(Bucket=bucket, Key=staging + "plan.json", Body=json.dumps(plan_doc).encode())
     s3.put_object(Bucket=bucket, Key=staging + "stage.py", Body=WORKER.encode())
-    env += [{"name": "PLAN_URI", "value": f"s3://{bucket}/{staging}plan.json", "type": "PLAINTEXT"},
-            {"name": "WORKER_URI", "value": f"s3://{bucket}/{staging}stage.py", "type": "PLAINTEXT"}]
+    env += [
+        {"name": "PLAN_URI", "value": f"s3://{bucket}/{staging}plan.json", "type": "PLAINTEXT"},
+        {"name": "WORKER_URI", "value": f"s3://{bucket}/{staging}stage.py", "type": "PLAINTEXT"},
+    ]
     cb = session.client("codebuild")
     ensure_project(cb, role_arn, args.timeout_min)
     build = cb.start_build(projectName=PROJECT, environmentVariablesOverride=env)["build"]

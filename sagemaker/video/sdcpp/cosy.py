@@ -7,6 +7,7 @@ Why CosyVoice3 for cloning: highest Chinese speaker similarity among permissive 
 Seed-TTS-eval test-zh SIM 78.0) and the best test-hard CER with the RL checkpoint (5.44) — we load llm.rl.pt.
 The reference transcript is required; serve.py fills it in with Qwen3-ASR when the caller doesn't provide one.
 """
+
 from __future__ import annotations
 
 import gc
@@ -46,8 +47,13 @@ def validate(req: dict) -> dict:
     speed = float(req.get("speed") or 1.0)
     if not 0.5 <= speed <= 2.0:
         raise ValueError("speed must be within 0.5..2.0")
-    return {"text": text, "ref_uri": uri, "ref_text": ref_text[:500], "instruct": str(req.get("instruct") or "").strip()[:200],
-            "speed": speed}
+    return {
+        "text": text,
+        "ref_uri": uri,
+        "ref_text": ref_text[:500],
+        "instruct": str(req.get("instruct") or "").strip()[:200],
+        "speed": speed,
+    }
 
 
 def prompt_text(ref_text: str) -> str:
@@ -70,6 +76,7 @@ def model_dir() -> str:
 
 def _model_dir() -> str:
     import huggingface_hub as hf  # noqa: PLC0415
+
     cache = os.environ.get("HF_HOME")
     snap = Path(hf.snapshot_download(REPO, revision=REV, cache_dir=f"{cache}/hub" if cache else None))
     out = Path(os.environ.get("COSY_MODEL_DIR", os.path.join(tempfile.gettempdir(), "cosyvoice3-rl")))
@@ -92,12 +99,18 @@ def patch_torchaudio(torchaudio=None):
     import numpy as np  # noqa: PLC0415
     import soundfile as sf  # noqa: PLC0415
     import torch  # noqa: PLC0415
+
     if torchaudio is None:
         import torchaudio  # noqa: PLC0415
 
     def load(uri, frame_offset=0, num_frames=-1, normalize=True, channels_first=True, **_):
-        data, sr = sf.read(str(uri), dtype="float32", always_2d=True, start=int(frame_offset or 0),
-                           frames=int(num_frames) if num_frames and num_frames > 0 else -1)
+        data, sr = sf.read(
+            str(uri),
+            dtype="float32",
+            always_2d=True,
+            start=int(frame_offset or 0),
+            frames=int(num_frames) if num_frames and num_frames > 0 else -1,
+        )
         t = torch.from_numpy(np.ascontiguousarray(data.T))
         return (t if channels_first else t.T), sr
 
@@ -117,14 +130,30 @@ def _import_cosyvoice():
         if str(p) not in sys.path:
             sys.path.insert(0, str(p))
     from cosyvoice.cli.cosyvoice import AutoModel  # noqa: PLC0415
+
     return AutoModel
 
 
 def run_clone(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
-    reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges={"loading": (0, 0.3), "speaking": (0.3, 0.95), "uploading": (0.95, 1)}, model="video")
-    result = {"task_id": task_id, "model": "video", "mode": "tts", "status": "failed", "images": [], "video": None, "audio": None,
-              "artifacts_prefix": None, "timing": {}, "error": None}
+    reporter = reporter or rt.ProgressReporter(
+        task_id,
+        storage,
+        stage_ranges={"loading": (0, 0.3), "speaking": (0.3, 0.95), "uploading": (0.95, 1)},
+        model="video",
+    )
+    result = {
+        "task_id": task_id,
+        "model": "video",
+        "mode": "tts",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "audio": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="cosy-")
     model = None
@@ -132,20 +161,44 @@ def run_clone(payload: dict, storage, reporter=None) -> dict:
         r = validate(payload.get("request") or {})
         reporter.set_stage("loading", label="Loading CosyVoice3")
         import torch  # noqa: PLC0415
+
         torchaudio = patch_torchaudio()
         src = rt.fetch_uri(r["ref_uri"], workdir, storage.s3_client(), "in_ref")
         ref = os.path.join(workdir, "ref.wav")  # 16 kHz mono, ≤ 30 s
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-t", "30", ref],
-                       check=True, timeout=300)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-i",
+                src,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-t",
+                "30",
+                ref,
+            ],
+            check=True,
+            timeout=300,
+        )
         AutoModel = _import_cosyvoice()
         with _LOCK:
             model = AutoModel(model_dir=model_dir())
             result["timing"]["load_seconds"] = round(time.perf_counter() - start, 3)
             reporter.set_stage("speaking", label="Cloning voice")
             if r["instruct"]:
-                gen = model.inference_instruct2(r["text"], instruct_text(r["instruct"]), ref, stream=False, speed=r["speed"])
+                gen = model.inference_instruct2(
+                    r["text"], instruct_text(r["instruct"]), ref, stream=False, speed=r["speed"]
+                )
             else:
-                gen = model.inference_zero_shot(r["text"], prompt_text(r["ref_text"]), ref, stream=False, speed=r["speed"])
+                gen = model.inference_zero_shot(
+                    r["text"], prompt_text(r["ref_text"]), ref, stream=False, speed=r["speed"]
+                )
             pieces = []
             for j in gen:
                 if reporter.cancelled():
@@ -160,7 +213,12 @@ def run_clone(payload: dict, storage, reporter=None) -> dict:
         reporter.set_stage("uploading", label="Uploading")
         uri = storage.write_file("voice.wav", out, "audio/wav")
         result["audio"] = {**storage.ref(uri), "format": "wav", "seconds": round(seconds, 3), "sample_rate": sr}
-        result["tts"] = {"engine": "cosyvoice3", "speed": r["speed"], "instruct": r["instruct"], "chars": len(r["text"])}
+        result["tts"] = {
+            "engine": "cosyvoice3",
+            "speed": r["speed"],
+            "instruct": r["instruct"],
+            "chars": len(r["text"]),
+        }
         result["status"] = "succeeded"
     except InterruptedError:
         result["status"], result["error"] = "cancelled", "cancelled"
@@ -174,6 +232,7 @@ def run_clone(payload: dict, storage, reporter=None) -> dict:
             gc.collect()
             try:
                 import torch  # noqa: PLC0415
+
                 torch.cuda.empty_cache()
             except Exception:  # noqa: BLE001
                 pass

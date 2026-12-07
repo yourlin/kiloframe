@@ -354,7 +354,11 @@ export default function Works() {
           {!selecting &&
             drafts.map((w) => (
               <div key={w.id} className="work-card-wrap">
-                <button type="button" className="work-card is-video is-unfinished is-draft" onClick={() => nav(viewPath(w.id, wizardView(w.graph)))}>
+                <button
+                  type="button"
+                  className="work-card is-video is-unfinished is-draft"
+                  onClick={() => nav(viewPath(w.id, wizardView(w.graph)))}
+                >
                   <div className="work-art">
                     <div className="work-placeholder mono">{(w.description || w.name).slice(0, 80)}</div>
                     <span className="work-status is-draft">{t('ui.works.draft')}</span>

@@ -9,6 +9,7 @@ DIS-TE / HRSOD; RMBG-2.0 (same architecture) is CC BY-NC and excluded.
 The repos ship their model code (birefnet.py). We download it at a pinned commit and build the module directly instead
 of AutoModel(trust_remote_code=True), so transformers' remote-code loader is not involved and weights load via safetensors.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -23,8 +24,18 @@ import studio_runtime as rt
 
 logger = logging.getLogger("cutout")
 MODELS = {
-    "general": {"repo": "ZhengPeng7/BiRefNet_dynamic", "rev": "280306042f57b7a33854319da62fd86aaa89ec4c", "size": None, "max": 2048},
-    "portrait": {"repo": "ZhengPeng7/BiRefNet_HR-matting", "rev": "5d6b6f8adcb5b417c871b1d84ceaae9871355b7f", "size": 2048, "max": 2048},
+    "general": {
+        "repo": "ZhengPeng7/BiRefNet_dynamic",
+        "rev": "280306042f57b7a33854319da62fd86aaa89ec4c",
+        "size": None,
+        "max": 2048,
+    },
+    "portrait": {
+        "repo": "ZhengPeng7/BiRefNet_HR-matting",
+        "rev": "5d6b6f8adcb5b417c871b1d84ceaae9871355b7f",
+        "size": 2048,
+        "max": 2048,
+    },
 }
 STAGE_RANGES = {"loading": (0.0, 0.4), "matting": (0.4, 0.9), "uploading": (0.9, 1.0)}
 _LOCK = threading.Lock()
@@ -69,8 +80,12 @@ def _load(mode: str):
 
     spec = MODELS[mode]
     cache = os.environ.get("HF_HOME")
-    d = hf.snapshot_download(spec["repo"], revision=spec["rev"], cache_dir=f"{cache}/hub" if cache else None,
-                             allow_patterns=["*.py", "config.json", "model.safetensors"])
+    d = hf.snapshot_download(
+        spec["repo"],
+        revision=spec["rev"],
+        cache_dir=f"{cache}/hub" if cache else None,
+        allow_patterns=["*.py", "config.json", "model.safetensors"],
+    )
     # birefnet.py does `from .BiRefNet_config import BiRefNetConfig`: load both files as a small package
     pkg = f"birefnet_{mode}"
     pkg_spec = importlib.util.spec_from_loader(pkg, loader=None, is_package=True)
@@ -113,14 +128,25 @@ def matte(img, mode: str):
 def run_cutout(payload: dict, storage, reporter=None) -> dict:
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="image")
-    result = {"task_id": task_id, "model": "image", "mode": "cutout", "status": "failed", "images": [], "video": None,
-              "artifacts_prefix": None, "timing": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "image",
+        "mode": "cutout",
+        "status": "failed",
+        "images": [],
+        "video": None,
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     import tempfile  # noqa: PLC0415
+
     workdir = tempfile.mkdtemp(prefix="cutout-")
     try:
         r = validate(payload.get("request") or {})
         from PIL import Image  # noqa: PLC0415
+
         Image.MAX_IMAGE_PIXELS = None
         reporter.set_stage("loading", label=f"Loading {MODELS[r['mode']]['repo'].split('/')[-1]}")
         src = rt.fetch_uri(r["uri"], workdir, storage.s3_client(), "source")
@@ -146,6 +172,7 @@ def run_cutout(payload: dict, storage, reporter=None) -> dict:
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         import shutil  # noqa: PLC0415
+
         shutil.rmtree(workdir, ignore_errors=True)
     result["timing"]["e2e_seconds"] = round(time.perf_counter() - start, 3)
     result["artifacts_prefix"] = storage.artifacts_prefix()

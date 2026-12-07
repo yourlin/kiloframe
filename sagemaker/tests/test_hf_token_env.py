@@ -1,4 +1,5 @@
 """The HF token only goes into the SageMaker Model environment when the endpoint downloads from the Hub at run time."""
+
 import argparse
 import io
 import sys

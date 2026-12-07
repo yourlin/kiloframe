@@ -1,4 +1,5 @@
 """Unit tests for yue2_runner using a fake yue2 package (no torch / GPU required)."""
+
 import json
 import os
 import shutil
@@ -107,6 +108,7 @@ def install_fake_modules():
 
     def write(path, audio, sr, subtype=None):
         Path(path).write_bytes(b"FAKEAUDIO" + str(len(audio)).encode())
+
     sf.write = write
     sys.modules["soundfile"] = sf
 
@@ -117,14 +119,24 @@ import yue2_runner  # noqa: E402
 
 
 def payload(**over):
-    p = {"task_id": "t-123", "mode": "generate",
-         "request": {"style": "City Pop, upbeat", "lyrics": "[Verse]\nla la", "cot": "full", "seed": 7,
-                     "abc": None, "cfg_scale": None},
-         "abc_sampling": None, "semantic_sampling": {"max_tokens": 100, "temperature": 0.9},
-         "output_format": "flac",
-         "output": {"bucket": "b", "prefix": "yue2/outputs/t-123"},
-         "progress": {"bucket": "b", "key": "yue2/progress/t-123.json"},
-         "cancel": {"bucket": "b", "key": "yue2/cancel/t-123"}}
+    p = {
+        "task_id": "t-123",
+        "mode": "generate",
+        "request": {
+            "style": "City Pop, upbeat",
+            "lyrics": "[Verse]\nla la",
+            "cot": "full",
+            "seed": 7,
+            "abc": None,
+            "cfg_scale": None,
+        },
+        "abc_sampling": None,
+        "semantic_sampling": {"max_tokens": 100, "temperature": 0.9},
+        "output_format": "flac",
+        "output": {"bucket": "b", "prefix": "yue2/outputs/t-123"},
+        "progress": {"bucket": "b", "key": "yue2/progress/t-123.json"},
+        "cancel": {"bucket": "b", "key": "yue2/cancel/t-123"},
+    }
     p.update(over)
     return p
 
@@ -151,8 +163,21 @@ class FakeS3:
         return {}
 
 
-PROGRESS_KEYS = {"task_id", "model", "status", "stage", "stage_label", "progress", "completed", "total", "unit",
-                 "tokens_per_second", "elapsed", "message", "updated_at"}
+PROGRESS_KEYS = {
+    "task_id",
+    "model",
+    "status",
+    "stage",
+    "stage_label",
+    "progress",
+    "completed",
+    "total",
+    "unit",
+    "tokens_per_second",
+    "elapsed",
+    "message",
+    "updated_at",
+}
 RESULT_KEYS = {"task_id", "model", "mode", "status", "audio", "abc", "artifacts_prefix", "timing", "truncated", "error"}
 
 
@@ -297,6 +322,7 @@ class RunnerTests(unittest.TestCase):
 class HandlerTests(unittest.TestCase):
     def test_inference_handler(self):
         import inference
+
         s3 = FakeS3()
         orig = yue2_runner.S3Storage
         yue2_runner.S3Storage = lambda data: orig(data, client=s3)
@@ -311,6 +337,7 @@ class HandlerTests(unittest.TestCase):
 
     def test_handler_missing_bucket(self):
         import inference
+
         p = payload()
         p["output"] = {}
         res = inference.predict_fn(p, FakePipeline())
@@ -322,6 +349,7 @@ class DeployTests(unittest.TestCase):
         sys.path.insert(0, str(HERE.parent))
         sys.modules.setdefault("boto3", types.ModuleType("boto3"))
         import deploy_yue2 as deploy
+
         # HF token is never taken from argv: env HF_TOKEN > $HF_HOME/token
         self.assertNotIn("--hf-token", deploy.dc.add_common_args.__code__.co_consts)
         tmp = tempfile.mkdtemp()
@@ -341,7 +369,9 @@ class DeployTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
             shutil.rmtree(tmp, ignore_errors=True)
-        self.assertTrue(deploy.default_image_uri("us-west-2").startswith("763104351884.dkr.ecr.us-west-2.amazonaws.com/"))
+        self.assertTrue(
+            deploy.default_image_uri("us-west-2").startswith("763104351884.dkr.ecr.us-west-2.amazonaws.com/")
+        )
         self.assertIn("amazonaws.com.cn", deploy.default_image_uri("cn-north-1"))
 
 

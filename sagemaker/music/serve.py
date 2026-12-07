@@ -5,6 +5,7 @@ loading, 500 with the error when loading failed. POST /invocations runs one job 
 engine of this image ("engine": "<name>"), which is then loaded on first use.
 Binds 0.0.0.0:8080 because SageMaker requires it inside the container's isolated network; no port is published.
 """
+
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ import studio_runtime as rt  # noqa: E402
 
 logging.basicConfig(level=os.environ.get("MUSIC_LOG_LEVEL", "INFO"))
 log = logging.getLogger("music-serve")
-LOCK = threading.Lock()   # one job (and one engine load) at a time per instance
+LOCK = threading.Lock()  # one job (and one engine load) at a time per instance
 CAPABILITIES = ["generate"]  # no "score": symbolic score planning is not part of this runtime
 DEFAULT_ENGINE = os.environ.get("MUSIC_ENGINE", "ace-step").strip().lower()
 STATE = {"engines": {}, "error": None, "ready": False}
@@ -62,8 +63,13 @@ def warm_up():
 
 def ping():
     """(status code, body) of GET /ping."""
-    body = {"ready": STATE["ready"], "error": STATE["error"], "capabilities": CAPABILITIES, "engine": DEFAULT_ENGINE,
-            "engines": available()}
+    body = {
+        "ready": STATE["ready"],
+        "error": STATE["error"],
+        "capabilities": CAPABILITIES,
+        "engine": DEFAULT_ENGINE,
+        "engines": available(),
+    }
     return (500 if STATE["error"] else 200 if STATE["ready"] else 503), body
 
 
@@ -82,10 +88,12 @@ def invoke(payload, storage_factory=None):
             eng = load_engine(name)
         except Exception as exc:  # noqa: BLE001
             log.exception("engine %s unavailable", name)
-            result = rt.failed_result(task_id, runner.MODEL, "generate", f"{type(exc).__name__}: {exc}", storage, audio=None,
-                                      engine=name)
+            result = rt.failed_result(
+                task_id, runner.MODEL, "generate", f"{type(exc).__name__}: {exc}", storage, audio=None, engine=name
+            )
             rt.ProgressReporter(str(task_id), storage, stage_ranges=runner.STAGE_RANGES, model=runner.MODEL).finish(
-                "failed", result["error"])
+                "failed", result["error"]
+            )
             return result
         return runner.run_job(eng, payload, storage)
 
@@ -110,7 +118,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except Exception as exc:  # noqa: BLE001
-            return self._send(200, rt.failed_result(None, runner.MODEL, "generate", f"{type(exc).__name__}: {exc}", audio=None))
+            return self._send(
+                200, rt.failed_result(None, runner.MODEL, "generate", f"{type(exc).__name__}: {exc}", audio=None)
+            )
         result = invoke(payload)
         log.info("task %s -> %s (%s)", result.get("task_id"), result.get("status"), result.get("engine"))
         self._send(200, result)

@@ -82,11 +82,18 @@ function assetsByNode(taskId: string) {
 }
 
 /** Platform and model a node ran on, in words a person reads */
-function platformOf(type: string, params: Record<string, unknown>, st: NodeRunState, metas: Record<string, any>[], providers: Record<string, string>) {
+function platformOf(
+  type: string,
+  params: Record<string, unknown>,
+  st: NodeRunState,
+  metas: Record<string, any>[],
+  providers: Record<string, string>,
+) {
   const meta = metas[0] ?? {};
   if (type === 'motion.scene') return { platform: '本机 · 代码动画', model: String(params.engine ?? 'remotion') };
   if (type.startsWith('edit.')) return { platform: '本机 · ffmpeg', model: NODE_TYPE_MAP[type]?.title?.zh ?? type };
-  if (type === 'music.procedural') return { platform: '本机 · muser', model: params.arrangement ? 'Agent 编曲' : String(params.mood ?? '') };
+  if (type === 'music.procedural')
+    return { platform: '本机 · muser', model: params.arrangement ? 'Agent 编曲' : String(params.mood ?? '') };
   if (type === 'audio.polly') return { platform: 'Amazon Polly', model: `${params.voice ?? ''} · ${params.engine ?? 'neural'}` };
   if (meta.vendor || meta.source) return { platform: String(meta.vendor ?? 'external'), model: String(meta.model ?? meta.source ?? '') };
   const mod = NODE_TYPE_MAP[type]?.module;
@@ -107,7 +114,9 @@ function platformOf(type: string, params: Record<string, unknown>, st: NodeRunSt
  */
 function splitWall(spans: { from: number; to: number; stage: PerfStage }[], start: number, end: number) {
   const out: Record<string, number> = {};
-  const pts = [...new Set([start, end, ...spans.flatMap((s) => [s.from, s.to])])].filter((x) => x >= start && x <= end).sort((a, b) => a - b);
+  const pts = [...new Set([start, end, ...spans.flatMap((s) => [s.from, s.to])])]
+    .filter((x) => x >= start && x <= end)
+    .sort((a, b) => a - b);
   let idle = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
@@ -186,7 +195,8 @@ export function taskPerf(t: TaskRow) {
   // Platforms and models: calls, time (node time, not wall), cost
   const calls = new Map<string, PerfCall>();
   const agent = agentName(t.chat_id);
-  if (requestedAt) calls.set(`agent`, { platform: 'Agent', model: agent, stage: 'plan', calls: 1, ms: t.created_at - requestedAt, costUsd: 0 });
+  if (requestedAt)
+    calls.set(`agent`, { platform: 'Agent', model: agent, stage: 'plan', calls: 1, ms: t.created_at - requestedAt, costUsd: 0 });
   for (const n of nodes) {
     if (n.reused || !n.startedAt) continue;
     const k = `${n.platform}|${n.model}`;
@@ -225,7 +235,7 @@ function toolsOf(chatId: string | null, from: number, to: number): PerfTool[] {
     from,
     to + 60_000,
   ))
-    for (const x of (json<{ tools?: { title?: string; startedAt?: number; endedAt?: number }[] }>(row.meta_json, {}).tools ?? [])) {
+    for (const x of json<{ tools?: { title?: string; startedAt?: number; endedAt?: number }[] }>(row.meta_json, {}).tools ?? []) {
       const title = String(x.title ?? 'tool').replace(/^mcp__kiloframe__/, '');
       const e = m.get(title) ?? { title, calls: 0, ms: 0 };
       e.calls++;
@@ -304,6 +314,14 @@ export function projectPerf(projectId: string, days: number) {
     slow: [...ok]
       .sort((a, b) => b.wallMs - a.wallMs)
       .slice(0, 15)
-      .map((r) => ({ id: r.id, title: r.title, workflowId: r.workflowId, createdAt: r.createdAt, wallMs: r.wallMs, costUsd: r.costUsd, stages: r.stages })),
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        workflowId: r.workflowId,
+        createdAt: r.createdAt,
+        wallMs: r.wallMs,
+        costUsd: r.costUsd,
+        stages: r.stages,
+      })),
   };
 }

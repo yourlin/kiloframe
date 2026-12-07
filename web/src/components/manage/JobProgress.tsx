@@ -152,7 +152,9 @@ export function JobProgress({
     <div className={`jp is-${job.status}`} style={{ ['--jp-accent' as string]: accent }}>
       <div className="jp-head">
         <span className="jp-count">
-          {job.status === 'succeeded' ? t('ui.jp.allDone') : t('ui.jp.step', { n: Math.min(curIdx >= 0 ? curIdx + 1 : finished, total), total })}
+          {job.status === 'succeeded'
+            ? t('ui.jp.allDone')
+            : t('ui.jp.step', { n: Math.min(curIdx >= 0 ? curIdx + 1 : finished, total), total })}
         </span>
         <span className="jp-time">{fmt(elapsed)}</span>
       </div>

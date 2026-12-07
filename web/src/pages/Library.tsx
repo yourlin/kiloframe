@@ -206,7 +206,9 @@ function AssetCard({ a }: { a: Asset }) {
         <AssetViewer a={a} open={view} onClose={() => setView(false)} />
       )}
       <Typography.Text
-        editable={{ onChange: (v) => v.trim() && v !== a.name && patch({ name: v.trim() }).then(() => message.success(t('ui.mg.renameOk'))) }}
+        editable={{
+          onChange: (v) => v.trim() && v !== a.name && patch({ name: v.trim() }).then(() => message.success(t('ui.mg.renameOk'))),
+        }}
         ellipsis={{ tooltip: a.name }}
         style={{ fontSize: 13, fontWeight: 600 }}
       >
@@ -366,9 +368,13 @@ export default function Library() {
           ) : assets.length === 0 ? (
             <CollectionEmpty
               icon={<UploadOutlined />}
-              title={models && !q && !fav ? t('ui.model3d.tab') : t(kind !== 'all' || q || fav ? 'refine.noMatches' : 'refine.libraryEmpty')}
+              title={
+                models && !q && !fav ? t('ui.model3d.tab') : t(kind !== 'all' || q || fav ? 'refine.noMatches' : 'refine.libraryEmpty')
+              }
               description={
-                models && !q && !fav ? t('ui.model3d.empty') : t(kind !== 'all' || q || fav ? 'refine.noMatchesSub' : 'refine.libraryEmptySub')
+                models && !q && !fav
+                  ? t('ui.model3d.empty')
+                  : t(kind !== 'all' || q || fav ? 'refine.noMatchesSub' : 'refine.libraryEmptySub')
               }
               action={kind !== 'all' || q || fav ? t('ui.refine.reset') : undefined}
               onAction={() => {

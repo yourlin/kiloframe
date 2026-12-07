@@ -45,7 +45,10 @@ export const isTransientNetworkError = (e: any) =>
 export const isCredentialError = (e: any) =>
   ['CredentialsProviderError', 'ExpiredToken', 'ExpiredTokenException', 'InvalidClientTokenId', 'UnrecognizedClientException'].includes(
     e?.name,
-  ) || /could not load credentials|security token included in the request is (expired|invalid)|token has expired/i.test(String(e?.message ?? ''));
+  ) ||
+  /could not load credentials|security token included in the request is (expired|invalid)|token has expired/i.test(
+    String(e?.message ?? ''),
+  );
 /** How long polling waits for credentials to come back (time to sign in again) before the node fails */
 const CREDENTIAL_GRACE_MS = 10 * 60_000;
 const emptyToNull = (o: unknown) => (o && typeof o === 'object' && Object.keys(o).length ? o : null);

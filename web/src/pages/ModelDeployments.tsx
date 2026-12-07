@@ -46,7 +46,11 @@ export default function ModelDeployments({ embedded = false }: { embedded?: bool
   if (me && me.role !== 'admin') return <Result status="403" title="403" />;
   if (error)
     return (
-      <Result status="error" title={t('ui.cloudmanage.loadFailed')} extra={<Button onClick={() => refetch()}>{t('ui.common.retry')}</Button>} />
+      <Result
+        status="error"
+        title={t('ui.cloudmanage.loadFailed')}
+        extra={<Button onClick={() => refetch()}>{t('ui.common.retry')}</Button>}
+      />
     );
   const prepared = !!data?.aws?.bucket && !!data?.aws?.roleArn && !!data?.notifications?.queueUrl;
   async function save() {

@@ -19,6 +19,7 @@ Example:
       --success-topic-arn <arn> --error-topic-arn <arn> --autoscale-to-zero
 GPU instances are billed while InService — use --autoscale-to-zero and clean up with ../cleanup.py.
 """
+
 import argparse
 import re
 import sys
@@ -72,8 +73,10 @@ def extension_for_model(video_model):
 
 
 def _unavailable(kind, value, public):
-    return dc.cli.UsageError(f"{kind} {value!r} is not available in this checkout (public: {', '.join(public)}); "
-                             f"extension {kind}s are registered by sagemaker/extensions/<ext>/deploy_ext.py, which is not present")
+    return dc.cli.UsageError(
+        f"{kind} {value!r} is not available in this checkout (public: {', '.join(public)}); "
+        f"extension {kind}s are registered by sagemaker/extensions/<ext>/deploy_ext.py, which is not present"
+    )
 
 
 def check_quant(video_model, quant):
@@ -113,15 +116,27 @@ def build_env(args, hf_token):
 def parse_args(argv=None):
     d = defaults()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    dc.add_common_args(p, default_instance=None, default_prefix=MODEL,
-                       instance_help=f"default per runtime: {', '.join(f'{k} {v}' for k, v in DEFAULT_INSTANCE.items())}")
-    p.add_argument("--image-uri", required=True, help="BYOC image from infra/build_image.py (flavor video / video-plus / avatar)")
+    dc.add_common_args(
+        p,
+        default_instance=None,
+        default_prefix=MODEL,
+        instance_help=f"default per runtime: {', '.join(f'{k} {v}' for k, v in DEFAULT_INSTANCE.items())}",
+    )
+    p.add_argument(
+        "--image-uri", required=True, help="BYOC image from infra/build_image.py (flavor video / video-plus / avatar)"
+    )
     p.add_argument("--model-s3-uri", default=None, help="alias of --weights-s3-uri")
     p.add_argument("--volume-size-gb", type=int, default=500, help="EBS size; ignored on NVMe-instance-store types")
     p.add_argument("--runtime", default=d["runtime"], help=f"{' | '.join(runtimes())} (default {d['runtime']})")
-    p.add_argument("--video-model", default=d["video_model"], help=f"{' | '.join(video_models())} (default {d['video_model']})")
-    p.add_argument("--gguf-quant", default=None, help=f"--runtime sdcpp: denoiser quantization (default {d['gguf_quant']}); Wan: any "
-                                                      "GGUF quant whose files are in the staged weights, e.g. Q8_0 / Q4_K_M")
+    p.add_argument(
+        "--video-model", default=d["video_model"], help=f"{' | '.join(video_models())} (default {d['video_model']})"
+    )
+    p.add_argument(
+        "--gguf-quant",
+        default=None,
+        help=f"--runtime sdcpp: denoiser quantization (default {d['gguf_quant']}); Wan: any "
+        "GGUF quant whose files are in the staged weights, e.g. Q8_0 / Q4_K_M",
+    )
     p.add_argument("--wan-steps", type=int, default=20)
     for e in EXTENSIONS:
         if hasattr(e, "add_args"):
@@ -135,13 +150,20 @@ def parse_args(argv=None):
         args.runtime = "avatar"
     ext = extension_for(args)
     # an extension's default quant applies only to its own models (Wan keeps the public default even when one is installed)
-    args.gguf_quant = args.gguf_quant or getattr(extension_for_model(args.video_model), "DEFAULT_QUANT", None) or DEFAULTS["gguf_quant"]
+    args.gguf_quant = (
+        args.gguf_quant
+        or getattr(extension_for_model(args.video_model), "DEFAULT_QUANT", None)
+        or DEFAULTS["gguf_quant"]
+    )
     check_quant(args.video_model, args.gguf_quant)
     # --weights-s3-uri (infra/stage_weights.py) is the common name; --model-s3-uri kept as an alias
     args.model_s3_uri = args.model_s3_uri or args.weights_s3_uri
     if not args.instance_type:
-        args.instance_type = (getattr(ext, "DEFAULT_INSTANCE", {}) or {}).get(args.runtime) or DEFAULT_INSTANCE.get(args.runtime) \
+        args.instance_type = (
+            (getattr(ext, "DEFAULT_INSTANCE", {}) or {}).get(args.runtime)
+            or DEFAULT_INSTANCE.get(args.runtime)
             or SDCPP_DEFAULT_INSTANCE
+        )
     if ext is not None and hasattr(ext, "validate"):
         ext.validate(args)
     return args, ext
@@ -160,8 +182,11 @@ def main(argv=None):
     name = args.endpoint_name or dc.default_endpoint_name(MODEL)
     hf_token, source = dc.resolve_hf_token()
     fallbacks = dc.fallback_types(args)
-    dc.log(f"region={region} bucket={bucket} endpoint={name} instance={args.instance_type} runtime={args.runtime} "
-           f"video_model={args.video_model}", TAG)
+    dc.log(
+        f"region={region} bucket={bucket} endpoint={name} instance={args.instance_type} runtime={args.runtime} "
+        f"video_model={args.video_model}",
+        TAG,
+    )
     dc.log(f"role={role}", TAG)
     dc.log(f"hf_token={'****** (from ' + source + ')' if hf_token else 'not set'}", TAG)
     if args.runtime == "sdcpp":
@@ -179,11 +204,25 @@ def main(argv=None):
             plan.append(f"configure autoscale-to-zero (keep-warm={keep_warm['mode']})")
         for line in plan:
             dc.log(f"[dry-run] {line}", TAG)
-        return dc.result(MODEL, endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                         instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscale,
-                         dry_run=True, plan=plan, role_arn=role, image_uri=args.image_uri, **extra,
-                         variant=variant, keep_warm=keep_warm["mode"], weights_s3_uri=args.model_s3_uri,
-                         env=build_env(args, None))
+        return dc.result(
+            MODEL,
+            endpoint_name=name,
+            bucket=bucket,
+            region=region,
+            s3_prefix=args.s3_prefix,
+            instance_type=args.instance_type,
+            instance_pools=[args.instance_type, *fallbacks],
+            autoscale_to_zero=autoscale,
+            dry_run=True,
+            plan=plan,
+            role_arn=role,
+            image_uri=args.image_uri,
+            **extra,
+            variant=variant,
+            keep_warm=keep_warm["mode"],
+            weights_s3_uri=args.model_s3_uri,
+            env=build_env(args, None),
+        )
     dc.ensure_bucket(session.client("s3"), bucket, region, TAG)
 
     model_data_source = dc.weights_model_data_source(args.model_s3_uri)
@@ -191,16 +230,47 @@ def main(argv=None):
     volume_gb = 200 if small and args.volume_size_gb == 500 else args.volume_size_gb
     volume = None if args.instance_type.startswith(NVME_ONLY_PREFIXES) else volume_gb
     status, autoscaled = dc.create_async_endpoint(
-        session, name=name, role=role, image_uri=args.image_uri, env=build_env(args, dc.endpoint_hf_token(args, hf_token, TAG)),
-        instance_type=args.instance_type, fallback_instance_types=fallbacks, provision_timeout=args.provision_timeout, instance_count=args.instance_count, bucket=bucket, prefix=args.s3_prefix,
-        notification=dc.notification_config(args), model_data_source=model_data_source,
-        startup_timeout=3600, download_timeout=3600, volume_size_gb=volume, wait=not args.no_wait,
-        autoscale=autoscale, max_capacity=args.max_capacity, tag=TAG, model=MODEL, keep_warm=keep_warm)
-    out = dc.result(MODEL, endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                    instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscaled, status=status,
-                    image_uri=args.image_uri, **extra, notification=dc.notification_config(args),
-                    hf_token=dc.mask(hf_token), variant=variant,
-                    keep_warm=keep_warm["mode"] if autoscaled else "none", weights_s3_uri=args.model_s3_uri)
+        session,
+        name=name,
+        role=role,
+        image_uri=args.image_uri,
+        env=build_env(args, dc.endpoint_hf_token(args, hf_token, TAG)),
+        instance_type=args.instance_type,
+        fallback_instance_types=fallbacks,
+        provision_timeout=args.provision_timeout,
+        instance_count=args.instance_count,
+        bucket=bucket,
+        prefix=args.s3_prefix,
+        notification=dc.notification_config(args),
+        model_data_source=model_data_source,
+        startup_timeout=3600,
+        download_timeout=3600,
+        volume_size_gb=volume,
+        wait=not args.no_wait,
+        autoscale=autoscale,
+        max_capacity=args.max_capacity,
+        tag=TAG,
+        model=MODEL,
+        keep_warm=keep_warm,
+    )
+    out = dc.result(
+        MODEL,
+        endpoint_name=name,
+        bucket=bucket,
+        region=region,
+        s3_prefix=args.s3_prefix,
+        instance_type=args.instance_type,
+        instance_pools=[args.instance_type, *fallbacks],
+        autoscale_to_zero=autoscaled,
+        status=status,
+        image_uri=args.image_uri,
+        **extra,
+        notification=dc.notification_config(args),
+        hf_token=dc.mask(hf_token),
+        variant=variant,
+        keep_warm=keep_warm["mode"] if autoscaled else "none",
+        weights_s3_uri=args.model_s3_uri,
+    )
     dc.print_summary(out)
     return out
 

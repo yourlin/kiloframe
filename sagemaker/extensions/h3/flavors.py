@@ -5,10 +5,16 @@
 The H3 GGUF runner (sdcpp/ext_h3_runner.py) needs no flavor of its own: build_image.py merges extensions/*/sdcpp/ into
 the public video / video-plus images (archive path video/sdcpp/ext/).
 """
+
 DEFAULT_SGLANG_IMAGE = "lmsysorg/sglang:latest"  # TODO pin: a tag listed by the SGLang MiniMax-H3 cookbook
 
 FLAVORS = {
-    "h3-sglang": {"prefix": "video", "buildspec": "extensions/h3/byoc/buildspec.yml", "compute": "BUILD_GENERAL1_2XLARGE",
-                  "dirs": ["extensions/h3/byoc"], "files": ["common/studio_runtime.py", "extensions/h3/h3_runner.py"],
-                  "args": {"SGLANG_IMAGE": DEFAULT_SGLANG_IMAGE}},
+    "h3-sglang": {
+        "prefix": "video",
+        "buildspec": "extensions/h3/byoc/buildspec.yml",
+        "compute": "BUILD_GENERAL1_2XLARGE",
+        "dirs": ["extensions/h3/byoc"],
+        "files": ["common/studio_runtime.py", "extensions/h3/h3_runner.py"],
+        "args": {"SGLANG_IMAGE": DEFAULT_SGLANG_IMAGE},
+    },
 }

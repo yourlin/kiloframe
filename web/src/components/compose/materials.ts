@@ -143,7 +143,8 @@ registerStrings({
         id: 'asset_id',
         model3dHint: '3D 素材可以在代码动画场景里用 models 参数引用：每行「m01 asset_id」，场景代码里写 <Model3D id="m01" …>',
         photosHint: '这些是参考照片，照着它们建模（只当造型和配色参考）',
-        mediaHint: '素材都在当前项目的素材库里，用 asset_id 引用；没写说明的图片和视频，先用 view_asset 看一下再决定怎么用（有说明的按说明用，也可以看）',
+        mediaHint:
+          '素材都在当前项目的素材库里，用 asset_id 引用；没写说明的图片和视频，先用 view_asset 看一下再决定怎么用（有说明的按说明用，也可以看）',
       },
       card: { files: '资料', none: '没有', models: '3D 素材' },
     },
@@ -213,7 +214,8 @@ registerStrings({
         model3dHint:
           'Use it in code-animation scenes through the models param (one "m01 asset_id" per line, <Model3D id="m01" …> in the scene code)',
         photosHint: 'These are reference photos: model from them (shape and colour reference only)',
-        mediaHint: "All of them are in this project's library; refer to them by asset_id. For images and videos without a note, look at them with view_asset before deciding how to use them (those with a note: as the note says; looking is fine too)",
+        mediaHint:
+          "All of them are in this project's library; refer to them by asset_id. For images and videos without a note, look at them with view_asset before deciding how to use them (those with a note: as the note says; looking is fine too)",
       },
       card: { files: 'Materials', none: 'None', models: '3D assets' },
     },

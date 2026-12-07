@@ -1,4 +1,5 @@
 """infra/lock_deps.py: CodeBuild log → per-venv constraint files; build sources include constraints/."""
+
 import sys
 import tempfile
 import unittest

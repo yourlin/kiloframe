@@ -2,6 +2,7 @@
 
 boto3 only. Nothing here runs at import time; every AWS call happens inside the deploy scripts' main().
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -34,7 +35,9 @@ LEGACY_MODULE_PREFIXES = {"h3": "video", "yue2": "music"}
 PREFIX_TO_MODULE = {**{m: m for m in MODULES}, **LEGACY_MODULE_PREFIXES}
 ALL_PREFIXES = tuple(PREFIX_TO_MODULE)  # every S3 prefix the studio may read: new + legacy
 MODULE_OF = PREFIX_TO_MODULE  # model id (new or legacy) -> module
-ENDPOINT_NAME_RE = re.compile(rf"^(?:{'|'.join((PREFIX, *LEGACY_PREFIXES))})-({'|'.join(PREFIX_TO_MODULE)})-(\d{{8}}-\d{{6}})$")
+ENDPOINT_NAME_RE = re.compile(
+    rf"^(?:{'|'.join((PREFIX, *LEGACY_PREFIXES))})-({'|'.join(PREFIX_TO_MODULE)})-(\d{{8}}-\d{{6}})$"
+)
 
 
 def legacy_prefixes(module):
@@ -54,11 +57,20 @@ DLC_DEFAULT_ACCOUNT = "763104351884"
 DEFAULT_DLC_REPO = "pytorch-inference"
 DEFAULT_DLC_TAG = "2.6.0-gpu-py312-cu124-ubuntu22.04-sagemaker"
 DLC_ACCOUNTS = {  # regions whose DLC registry is not 763104351884
-    "af-south-1": "626614931356", "ap-east-1": "871362719292", "ap-south-2": "772153158452",
-    "ap-southeast-3": "907027046896", "ap-southeast-4": "457447274322", "ca-west-1": "204538143572",
-    "eu-central-2": "380420809688", "eu-south-1": "692866216735", "eu-south-2": "503227376785",
-    "il-central-1": "780543022126", "me-central-1": "914824155844", "me-south-1": "217643126080",
-    "cn-north-1": "727897471807", "cn-northwest-1": "727897471807",
+    "af-south-1": "626614931356",
+    "ap-east-1": "871362719292",
+    "ap-south-2": "772153158452",
+    "ap-southeast-3": "907027046896",
+    "ap-southeast-4": "457447274322",
+    "ca-west-1": "204538143572",
+    "eu-central-2": "380420809688",
+    "eu-south-1": "692866216735",
+    "eu-south-2": "503227376785",
+    "il-central-1": "780543022126",
+    "me-central-1": "914824155844",
+    "me-south-1": "217643126080",
+    "cn-north-1": "727897471807",
+    "cn-northwest-1": "727897471807",
 }
 
 
@@ -113,6 +125,7 @@ def ensure_trust(iam, role, trust):
     current = role.get("AssumeRolePolicyDocument")
     if isinstance(current, str):
         import urllib.parse
+
         current = json.loads(urllib.parse.unquote(current))
     if current == trust:
         return False
@@ -121,8 +134,10 @@ def ensure_trust(iam, role, trust):
     except Exception as e:  # noqa: BLE001
         if cli.error_code(e) not in ("AccessDenied", "AccessDeniedException"):
             raise
-        cli.log(f"IAM role {role['RoleName']}: no permission to add the aws:SourceAccount condition to its trust policy; "
-                "run the script once with administrator credentials to tighten it")
+        cli.log(
+            f"IAM role {role['RoleName']}: no permission to add the aws:SourceAccount condition to its trust policy; "
+            "run the script once with administrator credentials to tighten it"
+        )
         return False
     cli.log(f"IAM role {role['RoleName']} trust policy updated (aws:SourceAccount condition)")
     return True
@@ -132,7 +147,9 @@ def role_boundary_kwargs():
     """Extra iam.create_role kwargs: when the studio runs with a restricted identity (the EC2 CloudFormation stack),
     every role it creates must carry the stack's permissions boundary (KILOFRAME_ROLE_PERMISSIONS_BOUNDARY = policy ARN; MUSE_* still accepted),
     otherwise IAM denies CreateRole. Locally (env unset) nothing changes."""
-    arn = (os.environ.get("KILOFRAME_ROLE_PERMISSIONS_BOUNDARY") or os.environ.get("MUSE_ROLE_PERMISSIONS_BOUNDARY") or "").strip()
+    arn = (
+        os.environ.get("KILOFRAME_ROLE_PERMISSIONS_BOUNDARY") or os.environ.get("MUSE_ROLE_PERMISSIONS_BOUNDARY") or ""
+    ).strip()
     return {"PermissionsBoundary": arn} if arn else {}
 
 
@@ -209,43 +226,77 @@ def ensure_bucket(s3, bucket, region, tag="deploy"):
     if region != "us-east-1":
         kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
     s3.create_bucket(**kwargs)
-    s3.put_public_access_block(Bucket=bucket, PublicAccessBlockConfiguration={
-        "BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
-    s3.put_bucket_encryption(Bucket=bucket, ServerSideEncryptionConfiguration={
-        "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]})
+    s3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        },
+    )
+    s3.put_bucket_encryption(
+        Bucket=bucket,
+        ServerSideEncryptionConfiguration={
+            "Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+        },
+    )
     return True
 
 
 def add_common_args(p, *, default_instance, default_prefix, instance_help=""):
     p.add_argument("--region", default=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"))
     p.add_argument("--profile", default=None)
-    p.add_argument("--role-arn", default=None, help="SageMaker execution role (default: KiloframeSageMakerRole from infra/prepare.py, then pre-rename roles)")
+    p.add_argument(
+        "--role-arn",
+        default=None,
+        help="SageMaker execution role (default: KiloframeSageMakerRole from infra/prepare.py, then pre-rename roles)",
+    )
     p.add_argument("--bucket", default=None, help="default: sagemaker-<region>-<account>")
     p.add_argument("--instance-type", default=default_instance, help=instance_help)
-    p.add_argument("--fallback-instance-types", default="",
-                   help="comma-separated fallback instance types, in priority order after --instance-type (SageMaker instance "
-                        "pools, max 4): when the primary type has no capacity, the endpoint provisions the next one, also on "
-                        "scale-out from zero")
-    p.add_argument("--provision-timeout", type=int, default=1800,
-                   help="seconds SageMaker keeps trying the instance pools before failing (300-3600; with fallbacks only)")
+    p.add_argument(
+        "--fallback-instance-types",
+        default="",
+        help="comma-separated fallback instance types, in priority order after --instance-type (SageMaker instance "
+        "pools, max 4): when the primary type has no capacity, the endpoint provisions the next one, also on "
+        "scale-out from zero",
+    )
+    p.add_argument(
+        "--provision-timeout",
+        type=int,
+        default=1800,
+        help="seconds SageMaker keeps trying the instance pools before failing (300-3600; with fallbacks only)",
+    )
     p.add_argument("--instance-count", type=int, default=1)
     p.add_argument("--endpoint-name", default=None)
     p.add_argument("--s3-prefix", default=default_prefix)
-    p.add_argument("--success-topic-arn", default=None,
-                   help="SNS topic for async success notifications (from infra/setup_notifications.py)")
+    p.add_argument(
+        "--success-topic-arn",
+        default=None,
+        help="SNS topic for async success notifications (from infra/setup_notifications.py)",
+    )
     p.add_argument("--error-topic-arn", default=None, help="SNS topic for async error notifications")
-    p.add_argument("--include-inference-response", action="store_true",
-                   help="embed the inference response in SNS notifications (IncludeInferenceResponseIn)")
+    p.add_argument(
+        "--include-inference-response",
+        action="store_true",
+        help="embed the inference response in SNS notifications (IncludeInferenceResponseIn)",
+    )
     p.add_argument("--autoscale-to-zero", action="store_true", help="scale to 0 instances when idle (recommended)")
     p.add_argument("--max-capacity", type=int, default=1)
     p.add_argument("--no-wait", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print the plan; only read-only API calls")
-    p.add_argument("--weights-s3-uri", default=None,
-                   help="s3://bucket/<prefix>/weights/<key>/ staged by infra/stage_weights.py; mounted read-only at "
-                        "/opt/ml/model via ModelDataSource (no Hugging Face download at cold start)")
-    p.add_argument("--pass-hf-token", action="store_true",
-                   help="put the HF token into the endpoint environment even when weights are staged on S3 (only for "
-                        "gated models downloaded at run time; the Model environment is visible via DescribeModel)")
+    p.add_argument(
+        "--weights-s3-uri",
+        default=None,
+        help="s3://bucket/<prefix>/weights/<key>/ staged by infra/stage_weights.py; mounted read-only at "
+        "/opt/ml/model via ModelDataSource (no Hugging Face download at cold start)",
+    )
+    p.add_argument(
+        "--pass-hf-token",
+        action="store_true",
+        help="put the HF token into the endpoint environment even when weights are staged on S3 (only for "
+        "gated models downloaded at run time; the Model environment is visible via DescribeModel)",
+    )
     add_keep_warm_args(p)
     # HF token: env HF_TOKEN or ~/.cache/huggingface/token only (never on the command line)
     return p
@@ -266,7 +317,9 @@ def fallback_types(args):
                 raise ValueError(f"invalid instance type {t!r} in --fallback-instance-types")
             out.append(t)
     if len(out) > MAX_INSTANCE_POOLS - 1:
-        raise ValueError(f"at most {MAX_INSTANCE_POOLS - 1} fallback instance types (SageMaker allows {MAX_INSTANCE_POOLS} pools)")
+        raise ValueError(
+            f"at most {MAX_INSTANCE_POOLS - 1} fallback instance types (SageMaker allows {MAX_INSTANCE_POOLS} pools)"
+        )
     return out
 
 
@@ -276,7 +329,10 @@ def instance_variant(instance_type, fallbacks=(), provision_timeout=1800):
     if not fallbacks:
         return {"InstanceType": instance_type}
     pools = [{"InstanceType": t, "Priority": i + 1} for i, t in enumerate([instance_type, *fallbacks])]
-    return {"InstancePools": pools, "VariantInstanceProvisionTimeoutInSeconds": max(300, min(3600, int(provision_timeout)))}
+    return {
+        "InstancePools": pools,
+        "VariantInstanceProvisionTimeoutInSeconds": max(300, min(3600, int(provision_timeout))),
+    }
 
 
 def notification_config(args):
@@ -287,14 +343,22 @@ def notification_config(args):
     if args.error_topic_arn:
         cfg["ErrorTopic"] = args.error_topic_arn
     if cfg and args.include_inference_response:
-        cfg["IncludeInferenceResponseIn"] = [k for k, v in (("SUCCESS_NOTIFICATION_TOPIC", args.success_topic_arn),
-                                                              ("ERROR_NOTIFICATION_TOPIC", args.error_topic_arn)) if v]
+        cfg["IncludeInferenceResponseIn"] = [
+            k
+            for k, v in (
+                ("SUCCESS_NOTIFICATION_TOPIC", args.success_topic_arn),
+                ("ERROR_NOTIFICATION_TOPIC", args.error_topic_arn),
+            )
+            if v
+        ]
     return cfg or None
 
 
 def async_output_config(bucket, prefix, notification=None):
-    out = {"S3OutputPath": f"s3://{bucket}/{prefix}/async/output",
-           "S3FailurePath": f"s3://{bucket}/{prefix}/async/failure"}
+    out = {
+        "S3OutputPath": f"s3://{bucket}/{prefix}/async/output",
+        "S3FailurePath": f"s3://{bucket}/{prefix}/async/failure",
+    }
     if notification:
         out["NotificationConfig"] = notification
     return out
@@ -319,7 +383,7 @@ def upload_code_files(s3, weights_uri, files, tag="deploy"):
 
 
 def split_s3_uri(uri):
-    rest = uri[len("s3://"):]
+    rest = uri[len("s3://") :]
     bucket, _, key = rest.partition("/")
     return bucket, key
 
@@ -329,8 +393,12 @@ KEEP_WARM = ("none", "workhours", "always")
 
 
 def add_keep_warm_args(p):
-    p.add_argument("--keep-warm", choices=KEEP_WARM, default="none",
-                   help="none: scale to 0 when idle; workhours: keep 1 instance during --work-hours; always: keep >=1")
+    p.add_argument(
+        "--keep-warm",
+        choices=KEEP_WARM,
+        default="none",
+        help="none: scale to 0 when idle; workhours: keep 1 instance during --work-hours; always: keep >=1",
+    )
     p.add_argument("--timezone", default="Asia/Shanghai", help="IANA timezone for --keep-warm workhours")
     p.add_argument("--work-hours", default="9-19", help="H-H, e.g. 9-19 (start inclusive, stop at the end hour)")
     p.add_argument("--work-days", default="MON-FRI", help="cron day-of-week field, e.g. MON-FRI or MON-SAT")
@@ -345,8 +413,12 @@ def resolve_autoscale(args, tag="deploy"):
 
 
 def keep_warm_opts(args):
-    return {"mode": getattr(args, "keep_warm", "none") or "none", "timezone": getattr(args, "timezone", "Asia/Shanghai"),
-            "work_hours": getattr(args, "work_hours", "9-19"), "work_days": getattr(args, "work_days", "MON-FRI")}
+    return {
+        "mode": getattr(args, "keep_warm", "none") or "none",
+        "timezone": getattr(args, "timezone", "Asia/Shanghai"),
+        "work_hours": getattr(args, "work_hours", "9-19"),
+        "work_days": getattr(args, "work_days", "MON-FRI"),
+    }
 
 
 def _parse_hours(text):
@@ -374,8 +446,13 @@ def apply_keep_warm(session, endpoint_name, opts, max_capacity, tag="deploy"):
     resource_id = f"endpoint/{endpoint_name}/variant/AllTraffic"
     dim = "sagemaker:variant:DesiredInstanceCount"
     if mode == "always":
-        aas.register_scalable_target(ServiceNamespace="sagemaker", ResourceId=resource_id, ScalableDimension=dim,
-                                     MinCapacity=1, MaxCapacity=max(1, max_capacity))
+        aas.register_scalable_target(
+            ServiceNamespace="sagemaker",
+            ResourceId=resource_id,
+            ScalableDimension=dim,
+            MinCapacity=1,
+            MaxCapacity=max(1, max_capacity),
+        )
         log("keep-warm=always: at least 1 instance stays running (billed continuously)", tag)
         return mode
     start_h, stop_h = _parse_hours(opts.get("work_hours", "9-19"))
@@ -383,9 +460,15 @@ def apply_keep_warm(session, endpoint_name, opts, max_capacity, tag="deploy"):
     tz = opts.get("timezone", "Asia/Shanghai")
     start_name, stop_name = warm_action_names(endpoint_name)
     for name, hour, min_cap in ((start_name, start_h, 1), (stop_name, stop_h, 0)):
-        aas.put_scheduled_action(ServiceNamespace="sagemaker", ScheduledActionName=name, ResourceId=resource_id,
-                                 ScalableDimension=dim, Schedule=f"cron(0 {hour} ? * {days} *)", Timezone=tz,
-                                 ScalableTargetAction={"MinCapacity": min_cap, "MaxCapacity": max(1, max_capacity)})
+        aas.put_scheduled_action(
+            ServiceNamespace="sagemaker",
+            ScheduledActionName=name,
+            ResourceId=resource_id,
+            ScalableDimension=dim,
+            Schedule=f"cron(0 {hour} ? * {days} *)",
+            Timezone=tz,
+            ScalableTargetAction={"MinCapacity": min_cap, "MaxCapacity": max(1, max_capacity)},
+        )
     log(f"keep-warm=workhours: 1 instance {start_h}:00-{stop_h}:00 {days} ({tz}), scale to 0 otherwise", tag)
     return mode
 
@@ -396,35 +479,87 @@ def setup_autoscale_to_zero(session, endpoint_name, max_capacity, tag="deploy"):
     cw = session.client("cloudwatch")
     resource_id = f"endpoint/{endpoint_name}/variant/AllTraffic"
     dim = "sagemaker:variant:DesiredInstanceCount"
-    aas.register_scalable_target(ServiceNamespace="sagemaker", ResourceId=resource_id, ScalableDimension=dim,
-                                 MinCapacity=0, MaxCapacity=max_capacity)
+    aas.register_scalable_target(
+        ServiceNamespace="sagemaker",
+        ResourceId=resource_id,
+        ScalableDimension=dim,
+        MinCapacity=0,
+        MaxCapacity=max_capacity,
+    )
     aas.put_scaling_policy(
-        PolicyName=f"{endpoint_name}-backlog-target", ServiceNamespace="sagemaker", ResourceId=resource_id,
-        ScalableDimension=dim, PolicyType="TargetTrackingScaling",
+        PolicyName=f"{endpoint_name}-backlog-target",
+        ServiceNamespace="sagemaker",
+        ResourceId=resource_id,
+        ScalableDimension=dim,
+        PolicyType="TargetTrackingScaling",
         TargetTrackingScalingPolicyConfiguration={
             "TargetValue": 2.0,
             "CustomizedMetricSpecification": {
-                "MetricName": "ApproximateBacklogSizePerInstance", "Namespace": "AWS/SageMaker",
-                "Dimensions": [{"Name": "EndpointName", "Value": endpoint_name}], "Statistic": "Average"},
-            "ScaleInCooldown": 600, "ScaleOutCooldown": 120})
+                "MetricName": "ApproximateBacklogSizePerInstance",
+                "Namespace": "AWS/SageMaker",
+                "Dimensions": [{"Name": "EndpointName", "Value": endpoint_name}],
+                "Statistic": "Average",
+            },
+            "ScaleInCooldown": 600,
+            "ScaleOutCooldown": 120,
+        },
+    )
     step = aas.put_scaling_policy(
-        PolicyName=f"{endpoint_name}-scale-from-zero", ServiceNamespace="sagemaker", ResourceId=resource_id,
-        ScalableDimension=dim, PolicyType="StepScaling",
-        StepScalingPolicyConfiguration={"AdjustmentType": "ChangeInCapacity", "MetricAggregationType": "Average",
-                                        "Cooldown": 120,
-                                        "StepAdjustments": [{"MetricIntervalLowerBound": 0, "ScalingAdjustment": 1}]})
+        PolicyName=f"{endpoint_name}-scale-from-zero",
+        ServiceNamespace="sagemaker",
+        ResourceId=resource_id,
+        ScalableDimension=dim,
+        PolicyType="StepScaling",
+        StepScalingPolicyConfiguration={
+            "AdjustmentType": "ChangeInCapacity",
+            "MetricAggregationType": "Average",
+            "Cooldown": 120,
+            "StepAdjustments": [{"MetricIntervalLowerBound": 0, "ScalingAdjustment": 1}],
+        },
+    )
     cw.put_metric_alarm(
-        AlarmName=f"{endpoint_name}-has-backlog-without-capacity", MetricName="HasBacklogWithoutCapacity",
-        Namespace="AWS/SageMaker", Statistic="Average", EvaluationPeriods=1, DatapointsToAlarm=1, Threshold=1,
-        ComparisonOperator="GreaterThanOrEqualToThreshold", TreatMissingData="missing", Period=60,
-        Dimensions=[{"Name": "EndpointName", "Value": endpoint_name}], AlarmActions=[step["PolicyARN"]])
+        AlarmName=f"{endpoint_name}-has-backlog-without-capacity",
+        MetricName="HasBacklogWithoutCapacity",
+        Namespace="AWS/SageMaker",
+        Statistic="Average",
+        EvaluationPeriods=1,
+        DatapointsToAlarm=1,
+        Threshold=1,
+        ComparisonOperator="GreaterThanOrEqualToThreshold",
+        TreatMissingData="missing",
+        Period=60,
+        Dimensions=[{"Name": "EndpointName", "Value": endpoint_name}],
+        AlarmActions=[step["PolicyARN"]],
+    )
     log("autoscale-to-zero configured (min 0, scale out on backlog)", tag)
 
 
-def create_async_endpoint(session, *, name, role, image_uri, env, instance_type, instance_count, bucket, prefix,
-                          notification, model_data=None, model_data_source=None, startup_timeout=1800, download_timeout=1800,
-                          volume_size_gb=None, wait=True, autoscale=False, max_capacity=1, tag="deploy", model="music",
-                          keep_warm=None, fallback_instance_types=(), provision_timeout=1800):
+def create_async_endpoint(
+    session,
+    *,
+    name,
+    role,
+    image_uri,
+    env,
+    instance_type,
+    instance_count,
+    bucket,
+    prefix,
+    notification,
+    model_data=None,
+    model_data_source=None,
+    startup_timeout=1800,
+    download_timeout=1800,
+    volume_size_gb=None,
+    wait=True,
+    autoscale=False,
+    max_capacity=1,
+    tag="deploy",
+    model="music",
+    keep_warm=None,
+    fallback_instance_types=(),
+    provision_timeout=1800,
+):
     """Create Model + EndpointConfig + Endpoint (tagged with the Studio module). Returns (status, autoscaled)."""
     sm = session.client("sagemaker")
     tags = module_tags(model)
@@ -456,12 +591,29 @@ def create_async_endpoint(session, *, name, role, image_uri, env, instance_type,
         sm.create_model(ModelName=name, ExecutionRoleArn=role, PrimaryContainer=container, Tags=tags)
         created.append("model")
         log(f"created model {name}", tag)
-        return _create_config_and_endpoint(session, sm, name=name, tags=tags, instance_type=instance_type, instance_count=instance_count,
-                                           fallbacks=list(fallback_instance_types or ()), provision_timeout=provision_timeout,
-                                           startup_timeout=startup_timeout, download_timeout=download_timeout, volume_size_gb=volume_size_gb,
-                                           has_model_data=bool(model_data or model_data_source), bucket=bucket, prefix=prefix,
-                                           notification=notification, wait=wait, autoscale=autoscale, max_capacity=max_capacity,
-                                           tag=tag, created=created, keep_warm=keep_warm)
+        return _create_config_and_endpoint(
+            session,
+            sm,
+            name=name,
+            tags=tags,
+            instance_type=instance_type,
+            instance_count=instance_count,
+            fallbacks=list(fallback_instance_types or ()),
+            provision_timeout=provision_timeout,
+            startup_timeout=startup_timeout,
+            download_timeout=download_timeout,
+            volume_size_gb=volume_size_gb,
+            has_model_data=bool(model_data or model_data_source),
+            bucket=bucket,
+            prefix=prefix,
+            notification=notification,
+            wait=wait,
+            autoscale=autoscale,
+            max_capacity=max_capacity,
+            tag=tag,
+            created=created,
+            keep_warm=keep_warm,
+        )
     except TimeoutError:
         raise  # still creating: keep it; adopt it in Studio or delete it manually
     except _ReadyButNotAutoscaled:
@@ -494,32 +646,71 @@ class _ReadyButNotAutoscaled(RuntimeError):
     pass
 
 
-def _create_config_and_endpoint(session, sm, *, name, tags, instance_type, instance_count, startup_timeout, download_timeout,
-                                volume_size_gb, has_model_data, bucket, prefix, notification, wait, autoscale, max_capacity, tag, created,
-                                keep_warm=None, fallbacks=(), provision_timeout=1800):
-    variant = {"VariantName": "AllTraffic", "ModelName": name, **instance_variant(instance_type, fallbacks, provision_timeout),
-               "InitialInstanceCount": instance_count,
-               "ContainerStartupHealthCheckTimeoutInSeconds": startup_timeout}
+def _create_config_and_endpoint(
+    session,
+    sm,
+    *,
+    name,
+    tags,
+    instance_type,
+    instance_count,
+    startup_timeout,
+    download_timeout,
+    volume_size_gb,
+    has_model_data,
+    bucket,
+    prefix,
+    notification,
+    wait,
+    autoscale,
+    max_capacity,
+    tag,
+    created,
+    keep_warm=None,
+    fallbacks=(),
+    provision_timeout=1800,
+):
+    variant = {
+        "VariantName": "AllTraffic",
+        "ModelName": name,
+        **instance_variant(instance_type, fallbacks, provision_timeout),
+        "InitialInstanceCount": instance_count,
+        "ContainerStartupHealthCheckTimeoutInSeconds": startup_timeout,
+    }
     if fallbacks:
-        log(f"instance pools: {' > '.join([instance_type, *fallbacks])} (fallback on insufficient capacity, "
-            f"{variant['VariantInstanceProvisionTimeoutInSeconds']} s)", tag)
+        log(
+            f"instance pools: {' > '.join([instance_type, *fallbacks])} (fallback on insufficient capacity, "
+            f"{variant['VariantInstanceProvisionTimeoutInSeconds']} s)",
+            tag,
+        )
     if has_model_data:
         variant["ModelDataDownloadTimeoutInSeconds"] = download_timeout
     if volume_size_gb and fallbacks and any(t.startswith(NVME_ONLY_PREFIXES) for t in [instance_type, *fallbacks]):
-        log("instance pools include NVMe-only types: not setting VolumeSizeInGB (EBS-backed types get the default volume)", tag)
+        log(
+            "instance pools include NVMe-only types: not setting VolumeSizeInGB (EBS-backed types get the default volume)",
+            tag,
+        )
         volume_size_gb = None
     if volume_size_gb:
         variant["VolumeSizeInGB"] = volume_size_gb  # only valid for instance types with EBS (not NVMe-only)
-    config = dict(EndpointConfigName=name, ProductionVariants=[variant],
-                  AsyncInferenceConfig={"OutputConfig": async_output_config(bucket, prefix, notification),
-                                        "ClientConfig": {"MaxConcurrentInvocationsPerInstance": 1}},
-                  Tags=tags)
+    config = dict(
+        EndpointConfigName=name,
+        ProductionVariants=[variant],
+        AsyncInferenceConfig={
+            "OutputConfig": async_output_config(bucket, prefix, notification),
+            "ClientConfig": {"MaxConcurrentInvocationsPerInstance": 1},
+        },
+        Tags=tags,
+    )
     try:
         sm.create_endpoint_config(**config)
     except Exception as e:  # noqa: BLE001
         # Instance types with local NVMe only (g5/g6e/g7/g7e/p4/p5, ...) reject an EBS volume size: drop it and retry once
         if "VolumeSizeInGB" in variant and "VolumeSize parameter is not allowed" in str(e):
-            log(f"{variant.get('InstanceType') or 'an instance pool type'} does not accept VolumeSizeInGB (instance-store only); retrying without it", tag)
+            log(
+                f"{variant.get('InstanceType') or 'an instance pool type'} does not accept VolumeSizeInGB (instance-store only); retrying without it",
+                tag,
+            )
             variant.pop("VolumeSizeInGB")
             sm.create_endpoint_config(**config)
         else:
@@ -538,7 +729,9 @@ def _create_config_and_endpoint(session, sm, *, name, tags, instance_type, insta
                 setup_autoscale_to_zero(session, name, max_capacity, tag)
                 apply_keep_warm(session, name, keep_warm, max_capacity, tag)
             except Exception as e:  # noqa: BLE001
-                raise _ReadyButNotAutoscaled(f"endpoint {name} is InService but autoscale-to-zero setup failed: {e}") from e
+                raise _ReadyButNotAutoscaled(
+                    f"endpoint {name} is InService but autoscale-to-zero setup failed: {e}"
+                ) from e
             autoscaled = True
     elif autoscale:
         log("--autoscale-to-zero skipped because of --no-wait; re-run setup once InService", tag)
@@ -547,8 +740,16 @@ def _create_config_and_endpoint(session, sm, *, name, tags, instance_type, insta
 
 def _is_network_error(e):
     """botocore connection/timeout errors (network loss, DNS failure, connection reset after sleep, ...)."""
-    names = {"EndpointConnectionError", "ConnectTimeoutError", "ReadTimeoutError", "ConnectionClosedError",
-             "ConnectionError", "ProxyConnectionError", "SSLError", "HTTPClientError"}
+    names = {
+        "EndpointConnectionError",
+        "ConnectTimeoutError",
+        "ReadTimeoutError",
+        "ConnectionClosedError",
+        "ConnectionError",
+        "ProxyConnectionError",
+        "SSLError",
+        "HTTPClientError",
+    }
     return type(e).__name__ in names or any(type(c).__name__ in names for c in (e.__cause__, e.__context__) if c)
 
 
@@ -588,7 +789,10 @@ def wait_in_service(sm, name, *, tag="deploy", delay=30, timeout_min=120):
                 raise
             if offline_since is None:
                 offline_since = time.monotonic()
-                log(f"network unavailable ({type(e).__name__}); endpoint creation continues in the cloud, will resume polling", tag)
+                log(
+                    f"network unavailable ({type(e).__name__}); endpoint creation continues in the cloud, will resume polling",
+                    tag,
+                )
             if (time.monotonic() - started) / 60 > timeout_min:
                 raise TimeoutError(f"lost contact with AWS for too long while waiting for {name}") from e
             cli.SLEEP(min(delay, 15))
@@ -604,7 +808,9 @@ def wait_in_service(sm, name, *, tag="deploy", delay=30, timeout_min=120):
         if status == "InService":
             return status
         if status in ("Failed", "OutOfService", "Deleting"):
-            raise RuntimeError(f"endpoint {name} is {status}: {d.get('FailureReason', 'see CloudWatch logs /aws/sagemaker/Endpoints/' + name)}")
+            raise RuntimeError(
+                f"endpoint {name} is {status}: {d.get('FailureReason', 'see CloudWatch logs /aws/sagemaker/Endpoints/' + name)}"
+            )
         if minutes > timeout_min:
             raise TimeoutError(f"endpoint {name} not InService after {timeout_min} min (still {status})")
         cli.SLEEP(delay)
@@ -617,9 +823,17 @@ def print_summary(summary):
 
 def result(model, *, endpoint_name, bucket, region, s3_prefix, instance_type, autoscale_to_zero, **extra):
     """MUSE_RESULT payload shared by the deploy scripts."""
-    return {"model": model, "module": MODULE_OF[model], "endpoint_name": endpoint_name, "bucket": bucket,
-            "region": region, "s3_prefix": s3_prefix, "instance_type": instance_type,
-            "autoscale_to_zero": autoscale_to_zero, **extra}
+    return {
+        "model": model,
+        "module": MODULE_OF[model],
+        "endpoint_name": endpoint_name,
+        "bucket": bucket,
+        "region": region,
+        "s3_prefix": s3_prefix,
+        "instance_type": instance_type,
+        "autoscale_to_zero": autoscale_to_zero,
+        **extra,
+    }
 
 
 def timestamp():

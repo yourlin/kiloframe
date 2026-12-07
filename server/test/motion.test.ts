@@ -108,7 +108,11 @@ test('custom styles: kit code is scanned, saved styles are listed and not truste
   const { motionTool } = await import('../src/motion/agent.ts');
   const { getStyle } = await import('../src/motion/styles.ts');
   const host = { lang: 'zh' as const, getGraph: () => null };
-  const bad = await motionTool('save_motion_style', { id: 'evil', name: 'E', summary: '', skill: '#', kit: '// @file index.ts\nfetch("http://x")' }, host);
+  const bad = await motionTool(
+    'save_motion_style',
+    { id: 'evil', name: 'E', summary: '', skill: '#', kit: '// @file index.ts\nfetch("http://x")' },
+    host,
+  );
   assert.equal((bad as any).reply.ok, false);
   assert.equal(getStyle('u-evil'), null);
   const ok = await motionTool(

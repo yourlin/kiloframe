@@ -3,6 +3,7 @@ serve.py's runner selection. No GPU, network or AWS.
 
   cd /tmp && python3 -I /path/to/sagemaker/tests/test_sdcpp.py
 """
+
 import importlib
 import json
 import os
@@ -26,7 +27,7 @@ rt.CANCEL_INTERVAL = 0
 import sd_common as sdc  # noqa: E402
 import wan_runner  # noqa: E402
 
-FAKE_SD = r'''#!/usr/bin/env python3
+FAKE_SD = r"""#!/usr/bin/env python3
 import json, os, sys, time
 args = sys.argv[1:]
 if "--help" in args:
@@ -48,7 +49,7 @@ print("decoding video latents with vae", flush=True)
 if os.environ.get("FAKE_FAIL"):
     print("error: out of memory", flush=True); sys.exit(3)
 open(args[args.index("-o") + 1], "wb").write(b"\x1aE\xdf\xa3fake-webm")
-'''
+"""
 WEIGHTS = {k: f"/w/{k}.gguf" for k in ("t2v_high", "t2v_low", "i2v_high", "i2v_low", "t5", "vae")}
 
 
@@ -60,8 +61,13 @@ def make_fake(tmp):
 
 
 def payload(**req):
-    base = {"task": "wan-t2v", "prompt": "一只小熊猫在竹林里", "target": {"aspect_ratio": "16:9", "short_edge": 480, "duration_seconds": 5},
-            "seed": 11, "steps": 9}
+    base = {
+        "task": "wan-t2v",
+        "prompt": "一只小熊猫在竹林里",
+        "target": {"aspect_ratio": "16:9", "short_edge": 480, "duration_seconds": 5},
+        "seed": 11,
+        "steps": 9,
+    }
     base.update(req)
     return {"task_id": "t1.gen", "model": "video", "request": base}
 
@@ -102,8 +108,12 @@ class SdCommonTests(unittest.TestCase):
 
 class ExplainFailureTest(unittest.TestCase):
     def test_skips_backtrace_and_keeps_assert(self):
-        tail = ["[INFO ] loading model", "/src/ggml/src/ggml-cuda.cu:88: GGML_ASSERT(buf != NULL) failed",
-                "/usr/local/bin/sd-cli(+0x321676)[0x55ebb2079676]", "/lib/x86_64-linux-gnu/libc.so.6(+0x29d90)[0x7effcc5d7d90]"]
+        tail = [
+            "[INFO ] loading model",
+            "/src/ggml/src/ggml-cuda.cu:88: GGML_ASSERT(buf != NULL) failed",
+            "/usr/local/bin/sd-cli(+0x321676)[0x55ebb2079676]",
+            "/lib/x86_64-linux-gnu/libc.so.6(+0x29d90)[0x7effcc5d7d90]",
+        ]
         msg = sdc.explain_failure(-6, tail)
         self.assertIn("GGML_ASSERT(buf != NULL)", msg)
         self.assertNotIn("0x55ebb2079676", msg)
@@ -130,7 +140,9 @@ class WanJobTests(unittest.TestCase):
         os.environ["FAKE_ARGS_LOG"] = str(Path(self.tmp) / "args.json")
 
     def run_job(self, p):
-        return wan_runner.run_job(p, self.storage, weights=WEIGHTS, caps=sdc.detect_capabilities(self.bin), binary=self.bin)
+        return wan_runner.run_job(
+            p, self.storage, weights=WEIGHTS, caps=sdc.detect_capabilities(self.bin), binary=self.bin
+        )
 
     def test_success(self):
         r = self.run_job(payload())
@@ -210,7 +222,9 @@ class ServeSelectionTests(unittest.TestCase):
 
     def test_dockerfile_copies_runners_and_extension_dir(self):
         df = (ROOT / "video" / "sdcpp" / "Dockerfile").read_text()
-        self.assertRegex(df, r"COPY [^\n]*video/sdcpp/sd_common\.py[^\n]*video/sdcpp/wan_runner\.py[^\n]* /opt/program/")
+        self.assertRegex(
+            df, r"COPY [^\n]*video/sdcpp/sd_common\.py[^\n]*video/sdcpp/wan_runner\.py[^\n]* /opt/program/"
+        )
         self.assertIn("COPY video/sdcpp/ext/ /opt/program/", df)
         self.assertTrue((ROOT / "video" / "sdcpp" / "ext" / ".keep").is_file())
         self.assertIn("SDCPP_BIN=/usr/local/bin/sd-cli", df)
@@ -219,6 +233,7 @@ class ServeSelectionTests(unittest.TestCase):
 class WanMemoryGuardTests(unittest.TestCase):
     def test_720p_falls_back_to_480p_on_small_hosts(self):
         import wan_runner
+
         short, warn = wan_runner.short_edge_for({"short_edge": 720}, 61.0)
         self.assertEqual(short, 480)
         self.assertIn("480p", warn)
@@ -226,7 +241,6 @@ class WanMemoryGuardTests(unittest.TestCase):
         self.assertEqual(wan_runner.short_edge_for({"short_edge": 720}, None), (720, None))
         self.assertEqual(wan_runner.short_edge_for({"short_edge": 480}, 61.0), (480, None))
         self.assertEqual(wan_runner.plan_size({"aspect_ratio": "16:9"}, 480), (848, 480))
-
 
 
 if __name__ == "__main__":

@@ -82,7 +82,11 @@ export function StageSplit({ stages, table = true, thin }: { stages: Partial<Rec
   if (!total) return <div className="kf-muted">—</div>;
   return (
     <div className="kf-split">
-      <div className={`kf-split-bar${thin ? ' is-thin' : ''}`} role="img" aria-label={rows.map(([s, v]) => `${t(`perf.stage.${s}`)} ${ms(v)}`).join(', ')}>
+      <div
+        className={`kf-split-bar${thin ? ' is-thin' : ''}`}
+        role="img"
+        aria-label={rows.map(([s, v]) => `${t(`perf.stage.${s}`)} ${ms(v)}`).join(', ')}
+      >
         {rows.map(([s, v]) => (
           <Tooltip key={s} title={`${t(`perf.stage.${s}`)} · ${ms(v)} · ${Math.round((v / total) * 100)}%`}>
             <span style={{ flexGrow: v, background: STAGE_COLOR[s] }} />
@@ -144,7 +148,9 @@ export function DayBars({
       </div>
       <div className="kf-days-axis mono">
         {data.map((d, i) => (
-          <span key={d.day}>{i % step === 0 && i <= data.length - 1 - Math.ceil(step / 2) ? d.day : i === data.length - 1 ? d.day : ''}</span>
+          <span key={d.day}>
+            {i % step === 0 && i <= data.length - 1 - Math.ceil(step / 2) ? d.day : i === data.length - 1 ? d.day : ''}
+          </span>
         ))}
       </div>
     </div>
@@ -181,12 +187,13 @@ export function Timeline({ rows, start, end }: { rows: TimelineRow[]; start: num
                 <span className="kf-gantt-reused" />
               </Tooltip>
             ) : (
-              <Tooltip
-                title={`${r.label} · ${ms(r.to - r.from)}${r.waitMs ? ` · ${t('perf.stage.wait')} ${ms(r.waitMs)}` : ''}`}
-              >
+              <Tooltip title={`${r.label} · ${ms(r.to - r.from)}${r.waitMs ? ` · ${t('perf.stage.wait')} ${ms(r.waitMs)}` : ''}`}>
                 <span className="kf-gantt-bar" style={{ left: pct(r.from), width: `max(3px, calc(${pct(r.to)} - ${pct(r.from)}))` }}>
                   {!!r.waitMs && (
-                    <span className="kf-gantt-wait" style={{ width: `${(r.waitMs / Math.max(1, r.to - r.from)) * 100}%`, background: STAGE_COLOR.wait }} />
+                    <span
+                      className="kf-gantt-wait"
+                      style={{ width: `${(r.waitMs / Math.max(1, r.to - r.from)) * 100}%`, background: STAGE_COLOR.wait }}
+                    />
                   )}
                   <span className="kf-gantt-run" style={{ background: STAGE_COLOR[r.stage] }} />
                 </span>

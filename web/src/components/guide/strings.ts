@@ -74,7 +74,8 @@ registerStrings({
       engineModel: '允许生成模型',
       engineHint: '修改时用什么作曲：只用 muser 程序作曲（本机免费），或允许 Agent 改用生成模型（付费，能做人声和合唱）',
       engineAsk: {
-        procedural: '【作曲方式】继续只用程序作曲（muser：make_music / bgm_arrangement，本机免费），不要改用生成模型（compose_song）；要人声、合唱这类 muser 做不到的效果，用 muser 的音色尽量接近，并告诉我差在哪',
+        procedural:
+          '【作曲方式】继续只用程序作曲（muser：make_music / bgm_arrangement，本机免费），不要改用生成模型（compose_song）；要人声、合唱这类 muser 做不到的效果，用 muser 的音色尽量接近，并告诉我差在哪',
         model: '【作曲方式】这次允许改用生成模型（compose_song，付费）；能用 muser 做好的部分仍优先用 muser',
       },
       chatTitle: '和 Agent 的对话',
@@ -163,9 +164,11 @@ registerStrings({
       fullChat: 'Full conversation',
       engineProc: 'Programmatic only',
       engineModel: 'Allow the song model',
-      engineHint: 'What the change may use: muser programmatic music only (local, free), or let the agent switch to the song model (paid; vocals and choirs)',
+      engineHint:
+        'What the change may use: muser programmatic music only (local, free), or let the agent switch to the song model (paid; vocals and choirs)',
       engineAsk: {
-        procedural: '[Music engine] Keep to programmatic music (muser: make_music / bgm_arrangement, local and free); do not switch to the song model (compose_song). For what muser cannot do (vocals, choirs), get as close as its sounds allow and tell me what is missing',
+        procedural:
+          '[Music engine] Keep to programmatic music (muser: make_music / bgm_arrangement, local and free); do not switch to the song model (compose_song). For what muser cannot do (vocals, choirs), get as close as its sounds allow and tell me what is missing',
         model: '[Music engine] The song model (compose_song, paid) is allowed this time; still use muser for what it does well',
       },
       chatTitle: 'Conversation with the agent',

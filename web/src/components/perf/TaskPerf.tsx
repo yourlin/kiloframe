@@ -204,7 +204,14 @@ export function TaskPerf({ taskId, open, onClose }: { taskId: string; open: bool
       ]
     : [];
   return (
-    <Drawer open={open} onClose={onClose} width="min(860px, 96vw)" title={t('ui.perfpage.runTitle')} destroyOnHidden className="kf-perf-drawer">
+    <Drawer
+      open={open}
+      onClose={onClose}
+      width="min(860px, 96vw)"
+      title={t('ui.perfpage.runTitle')}
+      destroyOnHidden
+      className="kf-perf-drawer"
+    >
       {isLoading ? (
         <Spin />
       ) : !data ? (

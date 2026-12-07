@@ -1,6 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { App as AntApp, Button, Input, Modal, Popconfirm, Segmented, Tag, Tooltip, Typography } from 'antd';
-import { ArrowUpOutlined, DownOutlined, UpOutlined, CloseOutlined, EyeOutlined, LoadingOutlined, StopOutlined, MessageOutlined } from '@ant-design/icons';
+import {
+  ArrowUpOutlined,
+  DownOutlined,
+  UpOutlined,
+  CloseOutlined,
+  EyeOutlined,
+  LoadingOutlined,
+  StopOutlined,
+  MessageOutlined,
+} from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
@@ -133,7 +142,8 @@ registerStrings({
       phSong: 'What should change? e.g. bigger; heavier drums; hold the ending 2 s longer; a major key',
       engineProc: 'Programmatic only',
       engineModel: 'Allow the song model',
-      engineHint: 'What the change may use: muser programmatic music only (local, free), or let the agent switch to the song model (paid; vocals and choirs)',
+      engineHint:
+        'What the change may use: muser programmatic music only (local, free), or let the agent switch to the song model (paid; vocals and choirs)',
       more: 'More',
       less: 'Less',
     },
@@ -201,9 +211,7 @@ export function useFilmRevise(task: Task, assets: Asset[]) {
         busy: boolean;
         history: HistoryItem[];
         queued: { text: string; at: number }[];
-      }>(
-        `/api/tasks/${task.id}/revise`,
-      ),
+      }>(`/api/tasks/${task.id}/revise`),
     refetchInterval: 5000,
   });
   const cid = chatId ?? found?.chatId ?? null;
@@ -230,7 +238,11 @@ export function useFilmRevise(task: Task, assets: Asset[]) {
   // Answered here, in the same dialog the chat shows (opened by the "Confirm" button)
   const [asking, setAsking] = useState(false);
   const pendingReq = asking ? (chat?.status.pending?.[0] ?? null) : null;
-  useStudioEvent('chat.permission', (p: PermissionReq) => p?.chatId === cid && void qc.invalidateQueries({ queryKey: ['revise-msgs', cid] }), [cid]);
+  useStudioEvent(
+    'chat.permission',
+    (p: PermissionReq) => p?.chatId === cid && void qc.invalidateQueries({ queryKey: ['revise-msgs', cid] }),
+    [cid],
+  );
   const answer = async (optionId: string | null, extra: Omit<PlanAnswer, 'optionId'> = {}) => {
     const p = chat?.status.pending?.[0];
     setAsking(false);
@@ -272,7 +284,14 @@ export function useFilmRevise(task: Task, assets: Asset[]) {
     try {
       const materials = attachmentsAsk(t, mats.list, false);
       const r = await api<{ chatId: string; queued?: number }>(`/api/tasks/${task.id}/revise`, {
-        body: { text: polish ? '' : text.trim(), scope: polish ? null : scope, polish, materials, interrupt, engine: music ? engine : undefined },
+        body: {
+          text: polish ? '' : text.trim(),
+          scope: polish ? null : scope,
+          polish,
+          materials,
+          interrupt,
+          engine: music ? engine : undefined,
+        },
       });
       setChatId(r.chatId);
       if (!polish) setText('');
@@ -391,9 +410,7 @@ export function SceneBoard({ r }: { r: FilmReviseState }) {
             <span className="kf-board-t">
               <span className="mono">{s.n}</span> {s.title}
             </span>
-            {s.seconds > 0 && (
-              <span className="kf-board-at mono">{t('ui.revise.range', { a: clock(s.from), b: clock(s.to) })}</span>
-            )}
+            {s.seconds > 0 && <span className="kf-board-at mono">{t('ui.revise.range', { a: clock(s.from), b: clock(s.to) })}</span>}
           </div>
         ))}
       </div>
@@ -524,9 +541,7 @@ export function ReviseFeed({
   }, [items.length, r.busy]);
   return (
     <div className="kf-feed-scroll" ref={box}>
-      {(r.ask?.text || brief) && (
-        <Turn at={r.ask?.at ?? briefAt} text={r.ask?.text || brief} chips={chips} reply={r.ask?.reply ?? ''} />
-      )}
+      {(r.ask?.text || brief) && <Turn at={r.ask?.at ?? briefAt} text={r.ask?.text || brief} chips={chips} reply={r.ask?.reply ?? ''} />}
       {before.map(change)}
       <div className="kf-feed-run">
         {steps}

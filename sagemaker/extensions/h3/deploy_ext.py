@@ -17,6 +17,7 @@ uncompressed S3 copy, which SageMaker mounts at /opt/ml/model.
 License: MiniMax H3 Community License Agreement (not an OSI license) — review before use. The GGUF files are Model
 Derivatives under that license (see the unsloth repo NOTICE).
 """
+
 import sys
 from pathlib import Path
 
@@ -34,12 +35,18 @@ GGUF_QUANTS = ["Q2_K", "UD-Q2_K_XL", "Q3_K", "UD-Q3_K_XL", "Q4_K", "Q5_0", "Q6_K
 def add_args(p):
     p.add_argument("--variants", default="fl2va", help="sglang: fl2va (t2va+fl2va) | ref2va | fl2va,ref2va (8 GPUs)")
     p.add_argument("--gpus-per-variant", type=int, default=4)
-    p.add_argument("--condition-mode", default="path", choices=["path", "presigned", "dataurl"],
-                   help="how condition media are passed to SGLang (path is safest: same host)")
+    p.add_argument(
+        "--condition-mode",
+        default="path",
+        choices=["path", "presigned", "dataurl"],
+        help="how condition media are passed to SGLang (path is safest: same host)",
+    )
     p.add_argument("--expected-seconds", type=int, default=600, help="for progress estimation when SGLang has none")
     p.add_argument("--sglang-extra", default="", help="extra args for `sglang serve`")
     p.add_argument("--sdcpp-steps", type=int, default=8, help="--video-model h3 on sdcpp: denoising steps")
-    p.add_argument("--sdcpp-max-short-edge", type=int, default=544, help="--video-model h3 on sdcpp: short edge cap (px)")
+    p.add_argument(
+        "--sdcpp-max-short-edge", type=int, default=544, help="--video-model h3 on sdcpp: short edge cap (px)"
+    )
 
 
 def check_quant(quant):

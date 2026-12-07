@@ -7,6 +7,7 @@ Presets (any diffusers model id also works):
 Used by image/code/inference.py (SageMaker, S3Storage) and image/local_worker.py (LocalStorage).
 Heavy deps (torch, diffusers, PIL) are imported lazily so the module is unit-testable without a GPU.
 """
+
 from __future__ import annotations
 
 import io
@@ -38,10 +39,20 @@ STAGE_RANGES = {
 # pipeline hint in the request: {"pipeline": "<diffusers class>", "modular": bool}.
 PRESETS = {
     # revision = same Hugging Face commit as infra/stage_weights.py, used when the model is fetched from the Hub
-    "Tongyi-MAI/Z-Image-Turbo": {"pipeline": "ZImagePipeline", "steps": 9, "guidance_scale": 0.0, "max_side": 2048,
-                                 "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6"},
-    "black-forest-labs/FLUX.2-klein-4B": {"pipeline": "DiffusionPipeline", "steps": 4, "guidance_scale": None, "max_side": 2048,
-                                          "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294"},
+    "Tongyi-MAI/Z-Image-Turbo": {
+        "pipeline": "ZImagePipeline",
+        "steps": 9,
+        "guidance_scale": 0.0,
+        "max_side": 2048,
+        "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+    },
+    "black-forest-labs/FLUX.2-klein-4B": {
+        "pipeline": "DiffusionPipeline",
+        "steps": 4,
+        "guidance_scale": None,
+        "max_side": 2048,
+        "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+    },
 }
 DEFAULT_MODEL = os.environ.get("IMAGE_DEFAULT_MODEL", "Tongyi-MAI/Z-Image-Turbo")
 PIPELINE_RE = re.compile(r"^[A-Z][A-Za-z0-9]*Pipeline$")
@@ -99,7 +110,9 @@ def validate(payload):
     if not isinstance(req.get("prompt"), str) or not req["prompt"].strip():
         raise ValueError("request.prompt is required")
     model_id = req.get("model_id") or DEFAULT_MODEL
-    hint = req.get("pipeline") or ({"pipeline": DEFAULT_PIPELINE} if model_id == DEFAULT_MODEL and DEFAULT_PIPELINE else None)
+    hint = req.get("pipeline") or (
+        {"pipeline": DEFAULT_PIPELINE} if model_id == DEFAULT_MODEL and DEFAULT_PIPELINE else None
+    )
     preset = preset_for(model_id, hint)
     width = int(req.get("width") or 1024)
     height = int(req.get("height") or 1024)
@@ -118,9 +131,20 @@ def validate(payload):
     seed = req.get("seed")
     seed = int(seed) if seed is not None else int.from_bytes(os.urandom(4), "big")
     quant = normalize_quant(req.get("quant") or DEFAULT_QUANT)
-    return {"model_id": model_id, "preset": preset, "quant": quant, "prompt": req["prompt"], "negative_prompt": req.get("negative_prompt"),
-            "width": width, "height": height, "steps": steps, "guidance_scale": gs, "seed": seed, "num_images": n,
-            "image": req.get("image")}
+    return {
+        "model_id": model_id,
+        "preset": preset,
+        "quant": quant,
+        "prompt": req["prompt"],
+        "negative_prompt": req.get("negative_prompt"),
+        "width": width,
+        "height": height,
+        "steps": steps,
+        "guidance_scale": gs,
+        "seed": seed,
+        "num_images": n,
+        "image": req.get("image"),
+    }
 
 
 def normalize_quant(quant):
@@ -138,8 +162,10 @@ def check_fp8_capability(torch):
         raise RuntimeError("fp8 quantization requires a CUDA GPU with compute capability >= 8.9 (L4/L40S/H100)")
     major, minor = torch.cuda.get_device_capability()
     if (major, minor) < (8, 9):
-        raise RuntimeError(f"fp8 quantization requires compute capability >= 8.9 (L4/L40S/H100); this GPU is "
-                           f"{major}.{minor} (e.g. A10G/A100). Use quant=int8 or nf4, or a g6/g6e/p5 instance.")
+        raise RuntimeError(
+            f"fp8 quantization requires compute capability >= 8.9 (L4/L40S/H100); this GPU is "
+            f"{major}.{minor} (e.g. A10G/A100). Use quant=int8 or nf4, or a g6/g6e/p5 instance."
+        )
 
 
 # Which library each component comes from: transformer is a diffusers model, text_encoder a transformers model
@@ -162,6 +188,7 @@ def build_quant_config(quant, torch, diffusers, available_components, transforme
     if quant == "bf16":
         return None
     from diffusers.quantizers import PipelineQuantizationConfig
+
     components = [c for c in QUANT_COMPONENTS if c in set(available_components)]
     if not components:
         raise ValueError("pipeline has no quantizable components (transformer / text_encoder)")
@@ -178,8 +205,9 @@ def build_quant_config(quant, torch, diffusers, available_components, transforme
                 import torchao.quantization as ao  # noqa: PLC0415
             mapping[comp] = lib.TorchAoConfig(_ao_config(quant, torch, ao))
         else:  # nf4
-            mapping[comp] = lib.BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                                                   bnb_4bit_compute_dtype=torch.bfloat16)
+            mapping[comp] = lib.BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16
+            )
     return PipelineQuantizationConfig(quant_mapping=mapping)
 
 
@@ -211,11 +239,14 @@ def load_pipeline(model_id, preset, quant=None):
             return _PIPES[key]
         import diffusers
         import torch
+
         for k in list(_PIPES):
             del _PIPES[k]
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        hub = {k: v for k, v in {"cache_dir": os.environ.get("HF_HOME"), "token": os.environ.get("HF_TOKEN")}.items() if v}
+        hub = {
+            k: v for k, v in {"cache_dir": os.environ.get("HF_HOME"), "token": os.environ.get("HF_TOKEN")}.items() if v
+        }
         source = model_source(model_id)
         if source != model_id:
             logger.info("using staged weights for %s from %s", model_id, source)
@@ -229,7 +260,11 @@ def load_pipeline(model_id, preset, quant=None):
             return pipe
         cls = getattr(diffusers, preset["pipeline"], None) or diffusers.DiffusionPipeline
         kwargs = {"torch_dtype": torch.bfloat16, **hub}
-        qcfg = build_quant_config(quant, torch, diffusers, pipeline_components(diffusers, source, hub)) if quant != "bf16" else None
+        qcfg = (
+            build_quant_config(quant, torch, diffusers, pipeline_components(diffusers, source, hub))
+            if quant != "bf16"
+            else None
+        )
         if qcfg is not None:
             kwargs["quantization_config"] = qcfg
         logger.info("loading %s (quant=%s)", model_id, quant)
@@ -246,6 +281,7 @@ def release_gpu(min_free_gb: float | None = None) -> bool:
     """Drop the resident pipeline when less than min_free_gb (SEEDVR2_MIN_FREE_GB, default 20) of VRAM is free, so a
     GPU-heavy subprocess (SeedVR2) fits; the next generate job reloads it from the local cache. Returns True if dropped."""
     import torch
+
     if not torch.cuda.is_available() or not _PIPES:
         return False
     need = float(min_free_gb if min_free_gb is not None else os.environ.get("SEEDVR2_MIN_FREE_GB", "20")) * (1 << 30)
@@ -256,6 +292,7 @@ def release_gpu(min_free_gb: float | None = None) -> bool:
         logger.info("releasing resident pipeline(s) %s for SeedVR2 (%.1f GB free)", list(_PIPES), free / (1 << 30))
         _PIPES.clear()
         import gc
+
         gc.collect()
         torch.cuda.empty_cache()
     return True
@@ -264,11 +301,14 @@ def release_gpu(min_free_gb: float | None = None) -> bool:
 def _torchao_quantize(module, quant):
     """FP8 / INT8 weight-only quantization for ModularPipeline components (PipelineQuantizationConfig doesn't apply there)."""
     from torchao.quantization import quantize_
+
     try:  # torchao >= 0.10 config API
         from torchao.quantization import Float8WeightOnlyConfig, Int8WeightOnlyConfig
+
         cfg = Float8WeightOnlyConfig() if quant == "fp8" else Int8WeightOnlyConfig()
     except ImportError:  # older function API
         from torchao.quantization import float8_weight_only, int8_weight_only
+
         cfg = float8_weight_only() if quant == "fp8" else int8_weight_only()
     quantize_(module, cfg)
 
@@ -294,6 +334,7 @@ def _load_modular(diffusers, torch, model_id, hub, quant):
 def _run_modular(pipe, r, call, reporter):
     """ModularPipeline has no per-step callback: generate one image per call and estimate progress by elapsed time."""
     import threading
+
     images, done = [], threading.Event()
     est = max(4.0, r["steps"] * float(os.environ.get("IMAGE_SECONDS_PER_STEP", "0.8"))) * r["num_images"]
     t0 = time.perf_counter()
@@ -301,13 +342,18 @@ def _run_modular(pipe, r, call, reporter):
     def tick():
         while not done.wait(1.0):
             reporter.set_fraction(min(0.95, (time.perf_counter() - t0) / est))
+
     threading.Thread(target=tick, daemon=True).start()
     try:
         for i in range(r["num_images"]):
             if reporter.cancelled():
                 raise Cancelled()
-            kw = {"prompt": call["prompt"], "generator": _generator(r["seed"] + i), "output": "images",
-                  "num_inference_steps": r["steps"]}
+            kw = {
+                "prompt": call["prompt"],
+                "generator": _generator(r["seed"] + i),
+                "output": "images",
+                "num_inference_steps": r["steps"],
+            }
             if "image" in call:
                 kw["image"] = call["image"]
             else:
@@ -324,6 +370,7 @@ def _run_modular(pipe, r, call, reporter):
 
 def _generator(seed):
     import torch
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     return torch.Generator(device).manual_seed(seed)
 
@@ -333,16 +380,26 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
     task = (payload.get("request") or {}).get("task")
     if task == "upscale":  # upscaling uses the separate Real-ESRGAN / SeedVR2 path
         import upscale
+
         if upscale.is_seedvr2((payload.get("request") or {}).get("model")):
             release_gpu()  # SeedVR2 runs in a subprocess that needs most of the GPU
         return upscale.run_upscale(payload, storage, reporter)
     if task == "cutout":  # cutout: BiRefNet (MIT) -> transparent PNG
         import cutout
+
         return cutout.run_cutout(payload, storage, reporter)
     task_id = str(payload.get("task_id") or "unknown")
     reporter = reporter or rt.ProgressReporter(task_id, storage, stage_ranges=STAGE_RANGES, model="image")
-    result = {"task_id": task_id, "model": "image", "mode": "generate", "status": "failed", "images": [],
-              "artifacts_prefix": None, "timing": {}, "error": None}
+    result = {
+        "task_id": task_id,
+        "model": "image",
+        "mode": "generate",
+        "status": "failed",
+        "images": [],
+        "artifacts_prefix": None,
+        "timing": {},
+        "error": None,
+    }
     start = time.perf_counter()
     workdir = tempfile.mkdtemp(prefix="image-")
     try:
@@ -355,15 +412,21 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
             raise Cancelled()
         result["timing"]["load_seconds"] = round(time.perf_counter() - start, 3)
 
-        call = {"prompt": r["prompt"], "width": r["width"], "height": r["height"],
-                "num_inference_steps": r["steps"], "num_images_per_prompt": r["num_images"],
-                "generator": _generator(r["seed"])}
+        call = {
+            "prompt": r["prompt"],
+            "width": r["width"],
+            "height": r["height"],
+            "num_inference_steps": r["steps"],
+            "num_images_per_prompt": r["num_images"],
+            "generator": _generator(r["seed"]),
+        }
         if r["negative_prompt"]:
             call["negative_prompt"] = r["negative_prompt"]
         if r["guidance_scale"] is not None:
             call["guidance_scale"] = float(r["guidance_scale"])
         if r["image"]:
             from PIL import Image
+
             result["mode"] = "edit"
             src = rt.fetch_uri(r["image"], workdir, storage.s3_client(), "source")
             call["image"] = Image.open(src).convert("RGB")
@@ -393,8 +456,11 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
             img.save(buf, format="PNG")
             uri = storage.write_bytes(f"image_{i}.png", buf.getvalue(), "image/png")
             result["images"].append({**storage.ref(uri), "format": "png", "width": img.width, "height": img.height})
-        storage.write_bytes("request.json", json.dumps({k: v for k, v in r.items() if k != "preset"},
-                                                      ensure_ascii=False, indent=2).encode(), "application/json")
+        storage.write_bytes(
+            "request.json",
+            json.dumps({k: v for k, v in r.items() if k != "preset"}, ensure_ascii=False, indent=2).encode(),
+            "application/json",
+        )
         result["seed"] = r["seed"]
         result["status"] = "succeeded"
     except Cancelled:
@@ -409,7 +475,9 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
     result["artifacts_prefix"] = storage.artifacts_prefix()
     if result["status"] == "succeeded":
         try:
-            storage.write_bytes("result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(), "application/json")
+            storage.write_bytes(
+                "result.json", json.dumps(result, ensure_ascii=False, indent=2).encode(), "application/json"
+            )
         except Exception as exc:
             logger.warning("could not write result.json: %s", exc)
     reporter.finish(result["status"], result["error"] or "done")

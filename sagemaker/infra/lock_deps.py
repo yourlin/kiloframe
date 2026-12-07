@@ -9,6 +9,7 @@ and an explicit pin that drifts from the lock fails the build loudly instead of 
 
 Re-run after intentionally changing a pin in a Dockerfile, then rebuild.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -135,7 +136,9 @@ def main() -> None:
     build_id, lines = fetch_log(session, a.region, spec["project"], a.build_id)
     locked, warnings = parse_log(lines)
     if not locked:
-        raise SystemExit(f"{build_id}: no 'Successfully installed' lines found (cached build? rebuild with --force first)")
+        raise SystemExit(
+            f"{build_id}: no 'Successfully installed' lines found (cached build? rebuild with --force first)"
+        )
     dest = ROOT / Path(spec["buildspec"]).parent / "constraints"
     for p in write_constraints(dest, locked, build_id):
         print(f"[kiloframe] wrote {p.relative_to(ROOT)} ({len(p.read_text().splitlines()) - 1} packages)")
@@ -145,7 +148,9 @@ def main() -> None:
     churned = sorted({w.split(": ", 1)[1].split(" ", 1)[0] for w in warnings if "changes version" in w})
     loose = unpinned(churned, dockerfile)
     if loose:
-        raise SystemExit(f"[kiloframe] these packages change version between steps and are NOT pinned in the Dockerfile: {loose}")
+        raise SystemExit(
+            f"[kiloframe] these packages change version between steps and are NOT pinned in the Dockerfile: {loose}"
+        )
 
 
 if __name__ == "__main__":

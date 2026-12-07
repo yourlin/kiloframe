@@ -18,6 +18,7 @@ HF token resolution: env HF_TOKEN > ~/.cache/huggingface/token (never taken from
 Model env as HF_TOKEN only if found, and is never printed.
 NOTE: this creates billable resources (GPU instance). Clean up with cleanup.py.
 """
+
 import argparse
 import io
 import sys
@@ -71,8 +72,11 @@ def ensure_wheel():
 def code_files():
     """(path, arcname) pairs of the DLC code layout: code/inference.py, code/requirements.txt, wheel, runtime."""
     ensure_wheel()
-    files = [(path, f"code/{path.name}") for path in sorted(CODE_DIR.iterdir())
-             if not (path.name.startswith(".") or path.name == "__pycache__" or path.suffix == ".pyc")]
+    files = [
+        (path, f"code/{path.name}")
+        for path in sorted(CODE_DIR.iterdir())
+        if not (path.name.startswith(".") or path.name == "__pycache__" or path.suffix == ".pyc")
+    ]
     return files + [(COMMON_RUNTIME, "code/studio_runtime.py")]
 
 
@@ -105,16 +109,27 @@ def create_sns_topics(sns, endpoint_name):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    dc.add_common_args(p, default_instance="ml.g7.2xlarge", default_prefix=S3_PREFIX,
-                       instance_help="24GB GPU + >=24GB host RAM. ml.g7.2xlarge (32GB GPU, 32GB RAM) or ml.g7e.2xlarge (96GB GPU)")
+    dc.add_common_args(
+        p,
+        default_instance="ml.g7.2xlarge",
+        default_prefix=S3_PREFIX,
+        instance_help="24GB GPU + >=24GB host RAM. ml.g7.2xlarge (32GB GPU, 32GB RAM) or ml.g7e.2xlarge (96GB GPU)",
+    )
     p.set_defaults(max_capacity=2)
     p.add_argument("--image-uri", default=None, help="override container image (newer DLC tag or BYOC image)")
     p.add_argument("--vae", default="m-a-p/YuE2-Vae", help="m-a-p/YuE2-Vae or m-a-p/YuE2-Vae-legacy")
-    p.add_argument("--quantization", default="none", choices=["none", "fp8"],
-                   help="fp8 = FP8 autoregressive stage (lower VRAM; needs compute capability >= 8.9, e.g. ml.g7* / ml.g7e*)")
+    p.add_argument(
+        "--quantization",
+        default="none",
+        choices=["none", "fp8"],
+        help="fp8 = FP8 autoregressive stage (lower VRAM; needs compute capability >= 8.9, e.g. ml.g7* / ml.g7e*)",
+    )
     p.add_argument("--memory-budget-gib", type=float, default=24.0, help="YuE2 GPU memory budget (GiB)")
-    p.add_argument("--sns", action="store_true",
-                   help="create per-endpoint SNS topics like the original sample (prefer --success/--error-topic-arn)")
+    p.add_argument(
+        "--sns",
+        action="store_true",
+        help="create per-endpoint SNS topics like the original sample (prefer --success/--error-topic-arn)",
+    )
     args = p.parse_args(argv)
 
     session = dc.cli.session(args.profile, args.region)
@@ -130,23 +145,42 @@ def main(argv=None):
     log(f"image={image_uri} role={role}")
     variant = {"quant": args.quantization, "model_id": "m-a-p/YuE2-3B", "memory_budget_gib": args.memory_budget_gib}
     if args.quantization == "fp8" and not args.instance_type.startswith(("ml.g6", "ml.g7", "ml.p5")):
-        log(f"warning: fp8 needs compute capability >= 8.9; {args.instance_type} may not support it (use ml.g7*/ml.g7e*/ml.p5*)")
+        log(
+            f"warning: fp8 needs compute capability >= 8.9; {args.instance_type} may not support it (use ml.g7*/ml.g7e*/ml.p5*)"
+        )
     log(f"hf_token={'****** (from ' + token_source + ')' if hf_token else 'not set'}")
     autoscale = dc.resolve_autoscale(args, TAG)
     keep_warm = dc.keep_warm_opts(args)
     mds = dc.weights_model_data_source(args.weights_s3_uri)
     if args.dry_run:
-        plan = [f"upload code to {args.weights_s3_uri.rstrip('/')}/code/ (ModelDataSource)" if mds else
-                f"upload s3://{bucket}/{args.s3_prefix}/model/model.tar.gz (code + {WHEEL_NAME})",
-                f"create model / endpoint config / async endpoint {name} on {args.instance_type}"]
+        plan = [
+            f"upload code to {args.weights_s3_uri.rstrip('/')}/code/ (ModelDataSource)"
+            if mds
+            else f"upload s3://{bucket}/{args.s3_prefix}/model/model.tar.gz (code + {WHEEL_NAME})",
+            f"create model / endpoint config / async endpoint {name} on {args.instance_type}",
+        ]
         if autoscale:
             plan.append(f"configure autoscale-to-zero (keep-warm={keep_warm['mode']})")
         for line in plan:
             log(f"[dry-run] {line}")
-        return dc.result(MODEL, endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                         instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscale,
-                         dry_run=True, plan=plan, role_arn=role, image_uri=image_uri, variant=variant,
-                         keep_warm=keep_warm["mode"], weights_s3_uri=args.weights_s3_uri, env=weights_env(args.weights_s3_uri))
+        return dc.result(
+            MODEL,
+            endpoint_name=name,
+            bucket=bucket,
+            region=region,
+            s3_prefix=args.s3_prefix,
+            instance_type=args.instance_type,
+            instance_pools=[args.instance_type, *fallbacks],
+            autoscale_to_zero=autoscale,
+            dry_run=True,
+            plan=plan,
+            role_arn=role,
+            image_uri=image_uri,
+            variant=variant,
+            keep_warm=keep_warm["mode"],
+            weights_s3_uri=args.weights_s3_uri,
+            env=weights_env(args.weights_s3_uri),
+        )
 
     s3 = session.client("s3")
     dc.ensure_bucket(s3, bucket, region, TAG)
@@ -179,14 +213,45 @@ def main(argv=None):
     if not notification and args.sns:
         notification = create_sns_topics(session.client("sns"), name)
     status, autoscaled = dc.create_async_endpoint(
-        session, name=name, role=role, image_uri=image_uri, env=env, instance_type=args.instance_type, fallback_instance_types=fallbacks, provision_timeout=args.provision_timeout,
-        instance_count=args.instance_count, bucket=bucket, prefix=args.s3_prefix, notification=notification,
-        model_data=model_data, model_data_source=mds, wait=not args.no_wait, autoscale=autoscale,
-        max_capacity=args.max_capacity, tag=TAG, model=MODEL, keep_warm=keep_warm)
-    out = dc.result(MODEL, endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                    instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscaled, status=status, image_uri=image_uri,
-                    model_data=model_data, notification=notification, hf_token=dc.mask(hf_token if not mds else None),
-                    variant=variant, keep_warm=keep_warm["mode"] if autoscaled else "none", weights_s3_uri=args.weights_s3_uri)
+        session,
+        name=name,
+        role=role,
+        image_uri=image_uri,
+        env=env,
+        instance_type=args.instance_type,
+        fallback_instance_types=fallbacks,
+        provision_timeout=args.provision_timeout,
+        instance_count=args.instance_count,
+        bucket=bucket,
+        prefix=args.s3_prefix,
+        notification=notification,
+        model_data=model_data,
+        model_data_source=mds,
+        wait=not args.no_wait,
+        autoscale=autoscale,
+        max_capacity=args.max_capacity,
+        tag=TAG,
+        model=MODEL,
+        keep_warm=keep_warm,
+    )
+    out = dc.result(
+        MODEL,
+        endpoint_name=name,
+        bucket=bucket,
+        region=region,
+        s3_prefix=args.s3_prefix,
+        instance_type=args.instance_type,
+        instance_pools=[args.instance_type, *fallbacks],
+        autoscale_to_zero=autoscaled,
+        status=status,
+        image_uri=image_uri,
+        model_data=model_data,
+        notification=notification,
+        hf_token=dc.mask(hf_token if not mds else None),
+        variant=variant,
+        keep_warm=keep_warm["mode"] if autoscaled else "none",
+        weights_s3_uri=args.weights_s3_uri,
+    )
     dc.print_summary(out)
     return out
 

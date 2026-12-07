@@ -1,4 +1,5 @@
 """infra/adopt_endpoint.py with fake boto3 session (no AWS calls)."""
+
 import io
 import json
 import sys
@@ -18,11 +19,16 @@ class FakeSM:
         self.statuses, self.prefix = list(statuses), prefix
 
     def describe_endpoint(self, EndpointName):
-        return {"EndpointStatus": self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0], "EndpointConfigName": EndpointName}
+        return {
+            "EndpointStatus": self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0],
+            "EndpointConfigName": EndpointName,
+        }
 
     def describe_endpoint_config(self, EndpointConfigName):
-        return {"AsyncInferenceConfig": {"OutputConfig": {"S3OutputPath": f"s3://bkt/{self.prefix}/async/output"}},
-                "ProductionVariants": [{"InstanceType": "ml.g6.2xlarge"}]}
+        return {
+            "AsyncInferenceConfig": {"OutputConfig": {"S3OutputPath": f"s3://bkt/{self.prefix}/async/output"}},
+            "ProductionVariants": [{"InstanceType": "ml.g6.2xlarge"}],
+        }
 
 
 class FakeAAS:
@@ -68,40 +74,61 @@ def run(argv, session):
 class AdoptTests(unittest.TestCase):
     def test_waits_then_configures_autoscale(self):
         aas = FakeAAS()
-        code, last = run(["--region", "us-west-2", "--endpoint-name", "kiloframe-music-20261105-162536", "--autoscale-to-zero"],
-                         FakeSession(FakeSM(["Creating", "InService"]), aas))
+        code, last = run(
+            ["--region", "us-west-2", "--endpoint-name", "kiloframe-music-20261105-162536", "--autoscale-to-zero"],
+            FakeSession(FakeSM(["Creating", "InService"]), aas),
+        )
         self.assertEqual(code, 0)
-        r = json.loads(last[len("MUSE_RESULT "):])
-        self.assertEqual((r["module"], r["s3_prefix"], r["bucket"], r["status"], r["autoscale_to_zero"]), ("music", "music", "bkt", "InService", True))
+        r = json.loads(last[len("MUSE_RESULT ") :])
+        self.assertEqual(
+            (r["module"], r["s3_prefix"], r["bucket"], r["status"], r["autoscale_to_zero"]),
+            ("music", "music", "bkt", "InService", True),
+        )
         self.assertIn("register", aas.calls)
 
     def test_skips_autoscale_when_already_configured(self):
         aas = FakeAAS(min_cap=0)
-        code, _ = run(["--region", "us-west-2", "--endpoint-name", "kiloframe-music-x", "--autoscale-to-zero"], FakeSession(FakeSM(["InService"]), aas))
+        code, _ = run(
+            ["--region", "us-west-2", "--endpoint-name", "kiloframe-music-x", "--autoscale-to-zero"],
+            FakeSession(FakeSM(["InService"]), aas),
+        )
         self.assertEqual(code, 0)
         self.assertEqual(aas.calls, [])
 
     def test_failed_endpoint_reports_error(self):
-        code, last = run(["--region", "us-west-2", "--endpoint-name", "kiloframe-music-x"], FakeSession(FakeSM(["Failed"]), FakeAAS()))
+        code, last = run(
+            ["--region", "us-west-2", "--endpoint-name", "kiloframe-music-x"],
+            FakeSession(FakeSM(["Failed"]), FakeAAS()),
+        )
         self.assertEqual(code, 1)
         self.assertTrue(last.startswith("MUSE_ERROR"))
 
     def test_new_and_legacy_prefixes_map_to_modules(self):
-        cases = [("kiloframe-video-20261105-101010", "video", "video"), ("muse-h3-20261102-162536", "h3", "video"),  # legacy
-                 ("muse-yue2-20261102-162536", "yue2", "music"),  # legacy
-                 ("kiloframe-music-20261105-101010", "music", "music"), ("kiloframe-image-x", "image", "image"),
-                 ("kiloframe-h3-20261102-162536", "custom/h3", "video")]
+        cases = [
+            ("kiloframe-video-20261105-101010", "video", "video"),
+            ("muse-h3-20261102-162536", "h3", "video"),  # legacy
+            ("muse-yue2-20261102-162536", "yue2", "music"),  # legacy
+            ("kiloframe-music-20261105-101010", "music", "music"),
+            ("kiloframe-image-x", "image", "image"),
+            ("kiloframe-h3-20261102-162536", "custom/h3", "video"),
+        ]
         for name, prefix, module in cases:
-            code, last = run(["--region", "us-west-2", "--endpoint-name", name], FakeSession(FakeSM(["InService"], prefix), FakeAAS()))
+            code, last = run(
+                ["--region", "us-west-2", "--endpoint-name", name],
+                FakeSession(FakeSM(["InService"], prefix), FakeAAS()),
+            )
             self.assertEqual(code, 0, last)
-            r = json.loads(last[len("MUSE_RESULT "):])
+            r = json.loads(last[len("MUSE_RESULT ") :])
             self.assertEqual((r["module"], r["s3_prefix"]), (module, prefix), name)
 
     def test_module_falls_back_to_endpoint_name(self):
-        code, last = run(["--region", "us-west-2", "--endpoint-name", "muse-yue2-20261102-162536"],
-                         FakeSession(FakeSM(["InService"], "other"), FakeAAS()))
-        self.assertEqual(json.loads(last[len("MUSE_RESULT "):])["module"], "music")
+        code, last = run(
+            ["--region", "us-west-2", "--endpoint-name", "muse-yue2-20261102-162536"],
+            FakeSession(FakeSM(["InService"], "other"), FakeAAS()),
+        )
+        self.assertEqual(json.loads(last[len("MUSE_RESULT ") :])["module"], "music")
         import deploy_common as dc
+
         self.assertEqual(dc.module_of_endpoint("kiloframe-video-20261105-101010"), "video")
         self.assertEqual(dc.module_of_endpoint("muse-h3-20261102-162536"), "video")
         self.assertIsNone(dc.module_of_endpoint("other-video-20261105-101010"))

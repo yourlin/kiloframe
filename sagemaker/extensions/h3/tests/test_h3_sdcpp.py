@@ -3,6 +3,7 @@ plus the H3 options it adds to video/deploy_video.py and to the video image buil
 
   cd /tmp && python3 -I /path/to/sagemaker/extensions/h3/tests/test_h3_sdcpp.py
 """
+
 import json
 import os
 
@@ -16,8 +17,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXT = HERE.parent              # sagemaker/extensions/h3
-ROOT = HERE.parents[2]         # sagemaker/
+EXT = HERE.parent  # sagemaker/extensions/h3
+ROOT = HERE.parents[2]  # sagemaker/
 for p in (ROOT / "common", ROOT / "infra", ROOT / "video", ROOT / "video" / "sdcpp", EXT / "sdcpp"):
     sys.path.insert(0, str(p))
 os.environ.update({"STUDIO_PROGRESS_INTERVAL": "0", "STUDIO_CANCEL_INTERVAL": "0"})
@@ -28,7 +29,7 @@ rt.CANCEL_INTERVAL = 0
 import deploy_video  # noqa: E402
 import ext_h3_runner as sd  # noqa: E402
 
-FAKE_SD = r'''#!/usr/bin/env python3
+FAKE_SD = r"""#!/usr/bin/env python3
 import json, os, sys, time
 args = sys.argv[1:]
 if "--help" in args:
@@ -49,7 +50,7 @@ print("decoding video latents with vae", flush=True)
 if os.environ.get("FAKE_FAIL"):
     print("error: out of memory", flush=True); sys.exit(3)
 open(args[args.index("--output") + 1], "wb").write(b"\x1aE\xdf\xa3fake-webm")
-'''
+"""
 
 
 def make_fake(tmp):
@@ -63,7 +64,11 @@ WEIGHTS = {"diffusion": "/w/d.gguf", "llm": "/w/te.gguf", "vae": "/w/v.safetenso
 
 
 def payload(**req):
-    base = {"prompt": "integrated_multimodal_description: [Shot 1] a red panda", "target": {"aspect_ratio": "16:9", "duration_seconds": 8}, "seed": 11}
+    base = {
+        "prompt": "integrated_multimodal_description: [Shot 1] a red panda",
+        "target": {"aspect_ratio": "16:9", "duration_seconds": 8},
+        "seed": 11,
+    }
     base.update(req)
     return {"task_id": "t1.gen", "model": "h3", "request": base}
 
@@ -94,7 +99,14 @@ class SdcppTests(unittest.TestCase):
             self.assertIn(key, r)
         args = json.loads(Path(os.environ["FAKE_ARGS_LOG"]).read_text())
         joined = " ".join(args)
-        for frag in ("--mode vid_gen", "--cfg-scale 1.0", "--backend te=cpu", "--offload-to-cpu", "--diffusion-fa", "--seed 11"):
+        for frag in (
+            "--mode vid_gen",
+            "--cfg-scale 1.0",
+            "--backend te=cpu",
+            "--offload-to-cpu",
+            "--diffusion-fa",
+            "--seed 11",
+        ):
             self.assertIn(frag, joined)
         self.assertEqual(args[args.index("--video-frames") + 1], "192")
         self.assertEqual(args[args.index("--steps") + 1], "8")
@@ -126,13 +138,23 @@ class SdcppTests(unittest.TestCase):
     def test_weights_resolution_lists_repo(self):
         class FakeHF:
             calls = []
+
             def list_repo_files(self, repo, token=None):
-                return {"unsloth/MiniMax-H3-GGUF": ["minimax_h3_fl2va_pruned-Q4_K.gguf", "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"],
-                        "Comfy-Org/MiniMax-H3": ["split_files/vae/minimax_h3_video_vae_fp16.safetensors",
-                                                 "split_files/vae/minimax_h3_audio_vae_fp32.safetensors"]}[repo]
+                return {
+                    "unsloth/MiniMax-H3-GGUF": [
+                        "minimax_h3_fl2va_pruned-Q4_K.gguf",
+                        "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+                    ],
+                    "Comfy-Org/MiniMax-H3": [
+                        "split_files/vae/minimax_h3_video_vae_fp16.safetensors",
+                        "split_files/vae/minimax_h3_audio_vae_fp32.safetensors",
+                    ],
+                }[repo]
+
             def hf_hub_download(self, repo, path, token=None, cache_dir=None):
                 self.calls.append((repo, path))
                 return f"/cache/{path}"
+
         os.environ["H3_SDCPP_WEIGHTS_DIR"] = self.tmp
         hf = FakeHF()
         w = sd.ensure_weights("Q4_K", hf=hf)
@@ -154,7 +176,9 @@ class SdcppTests(unittest.TestCase):
         os.environ["FAKE_EXTRA_HELP"] = "  -i, --init-img PATH\n"
         img = Path(self.tmp) / "f.png"
         img.write_bytes(b"png")
-        r = self.run_job(payload(conditions=[{"type": "image", "uri": f"file://{img}", "role": "keyframe", "frame_index": 0}]))
+        r = self.run_job(
+            payload(conditions=[{"type": "image", "uri": f"file://{img}", "role": "keyframe", "frame_index": 0}])
+        )
         self.assertEqual(r["status"], "succeeded", r["error"])
         self.assertEqual(r["mode"], "fl2va")
         args = json.loads(Path(os.environ["FAKE_ARGS_LOG"]).read_text())
@@ -186,16 +210,23 @@ class SdcppTests(unittest.TestCase):
         import zipfile
 
         import build_image
+
         for flavor in ("video", "video-plus", "h3-sdcpp"):
             names = zipfile.ZipFile(io.BytesIO(build_image.build_zip(flavor))).namelist()
-            for required in ("common/studio_runtime.py", "video/sdcpp/Dockerfile", "video/sdcpp/serve.py",
-                             "video/sdcpp/sd_common.py", "video/sdcpp/ext/ext_h3_runner.py"):
+            for required in (
+                "common/studio_runtime.py",
+                "video/sdcpp/Dockerfile",
+                "video/sdcpp/serve.py",
+                "video/sdcpp/sd_common.py",
+                "video/sdcpp/ext/ext_h3_runner.py",
+            ):
                 self.assertIn(required, names, flavor)
             self.assertFalse(any(n.startswith("extensions/") for n in names), flavor)
         self.assertEqual(build_image.FLAVORS["video"]["repo"], "kiloframe-video")
 
     def test_serve_loads_the_extension_runner(self):
         import importlib
+
         sys.modules.pop("serve", None)
         os.environ["MUSE_VIDEO_MODEL"] = "h3"
         try:
@@ -207,7 +238,9 @@ class SdcppTests(unittest.TestCase):
             sys.modules.pop("serve", None)
 
     def test_deploy_env(self):
-        args, ext = deploy_video.parse_args(["--image-uri", "img", "--runtime", "sdcpp", "--video-model", "h3", "--gguf-quant", "Q2_K"])
+        args, ext = deploy_video.parse_args(
+            ["--image-uri", "img", "--runtime", "sdcpp", "--video-model", "h3", "--gguf-quant", "Q2_K"]
+        )
         self.assertEqual(ext.EXTENSION_NAME, "h3")
         env = deploy_video.build_env(args, "hf_x")
         self.assertEqual(env["H3_GGUF_QUANT"], "Q2_K")
@@ -218,8 +251,10 @@ class SdcppTests(unittest.TestCase):
 
     def test_deploy_defaults_keep_the_previous_cli(self):
         args, ext = deploy_video.parse_args(["--image-uri", "img"])
-        self.assertEqual((args.runtime, args.video_model, args.gguf_quant, args.instance_type),
-                         ("sglang", "h3", "Q4_K", "ml.p5.48xlarge"))
+        self.assertEqual(
+            (args.runtime, args.video_model, args.gguf_quant, args.instance_type),
+            ("sglang", "h3", "Q4_K", "ml.p5.48xlarge"),
+        )
         env = deploy_video.build_env(args, None)
         self.assertEqual(env["H3_VARIANTS"], "fl2va")
         with self.assertRaises(deploy_video.dc.cli.UsageError):
@@ -240,8 +275,12 @@ class SdcppTests(unittest.TestCase):
 
 class ExplainFailureTest(unittest.TestCase):
     def test_skips_backtrace_and_keeps_assert(self):
-        tail = ["[INFO ] loading model", "/src/ggml/src/ggml-cuda.cu:88: GGML_ASSERT(buf != NULL) failed",
-                "/usr/local/bin/sd-cli(+0x321676)[0x55ebb2079676]", "/lib/x86_64-linux-gnu/libc.so.6(+0x29d90)[0x7effcc5d7d90]"]
+        tail = [
+            "[INFO ] loading model",
+            "/src/ggml/src/ggml-cuda.cu:88: GGML_ASSERT(buf != NULL) failed",
+            "/usr/local/bin/sd-cli(+0x321676)[0x55ebb2079676]",
+            "/lib/x86_64-linux-gnu/libc.so.6(+0x29d90)[0x7effcc5d7d90]",
+        ]
         msg = sd.explain_failure(-6, tail)
         self.assertIn("GGML_ASSERT(buf != NULL)", msg)
         self.assertNotIn("0x55ebb2079676", msg)

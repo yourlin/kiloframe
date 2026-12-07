@@ -51,7 +51,8 @@ registerStrings({
       render: 'made in {{t}}',
       wall: '{{t}} from request to done',
       agentStep: 'Agent planning and writing',
-      agentStepSub: 'From your request to the start of the run: understanding it, research, writing the script and scene code, preparing media',
+      agentStepSub:
+        'From your request to the start of the run: understanding it, research, writing the script and scene code, preparing media',
       byAgent: 'Written by the agent',
       reused: 'Reused from "{{title}}", which took {{t}} to make',
       reusedShort: 'took {{t}}',

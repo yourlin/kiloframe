@@ -11,6 +11,7 @@ Conventions (per module prefix P = "image" | "video" | "music"):
 
 Dependency-free except boto3 (imported lazily).
 """
+
 from __future__ import annotations
 
 import base64
@@ -89,6 +90,7 @@ class S3Storage(Storage):
         self.cancel = payload.get("cancel") or None
         if client is None:
             import boto3
+
             client = boto3.client("s3")
         self.s3 = client
 
@@ -109,8 +111,12 @@ class S3Storage(Storage):
         if not self.progress:
             return
         try:
-            self.s3.put_object(Bucket=self.progress["bucket"], Key=self.progress["key"],
-                               Body=json.dumps(doc).encode("utf-8"), ContentType="application/json")
+            self.s3.put_object(
+                Bucket=self.progress["bucket"],
+                Key=self.progress["key"],
+                Body=json.dumps(doc).encode("utf-8"),
+                ContentType="application/json",
+            )
         except Exception as exc:  # progress must never break generation
             logger.warning("progress upload failed: %s", exc)
 
@@ -209,6 +215,7 @@ def fetch_uri(uri: str, dest_dir: str, s3_client=None, name: str = "input", time
     if scheme == "s3":
         if s3_client is None:
             import boto3
+
             s3_client = boto3.client("s3")
         bucket, key = split_s3(uri)
         path = dest_dir / f"{name}{guess_ext(uri)}"
@@ -238,6 +245,7 @@ def to_data_url(path: str) -> str:
 def presign_s3(uri: str, s3_client=None, expires=3600) -> str:
     if s3_client is None:
         import boto3
+
         s3_client = boto3.client("s3")
     bucket, key = split_s3(uri)
     return s3_client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=expires)
@@ -265,8 +273,16 @@ MUSIC_STAGE_RANGES = {
 class ProgressReporter:
     """Throttled progress publisher with ordered stages and monotonic overall progress."""
 
-    def __init__(self, task_id, storage: Storage, interval=None, cancel_interval=None, stage_ranges=None,
-                 token_cap=0.95, model=None):
+    def __init__(
+        self,
+        task_id,
+        storage: Storage,
+        interval=None,
+        cancel_interval=None,
+        stage_ranges=None,
+        token_cap=0.95,
+        model=None,
+    ):
         self.task_id = task_id
         self.model = model
         self.storage = storage
@@ -389,8 +405,14 @@ class ProgressReporter:
 
 
 def failed_result(task_id, model, mode, error, storage=None, **extra):
-    doc = {"task_id": task_id, "model": model, "mode": mode, "status": "failed", "error": error,
-           "artifacts_prefix": storage.artifacts_prefix() if storage else None}
+    doc = {
+        "task_id": task_id,
+        "model": model,
+        "mode": mode,
+        "status": "failed",
+        "error": error,
+        "artifacts_prefix": storage.artifacts_prefix() if storage else None,
+    }
     doc.update(extra)
     return doc
 
@@ -403,8 +425,11 @@ def ffprobe_meta(path):
         return meta
     try:
         # semgrep: argument list (no shell) to a fixed program; inputs are runtime-created temp paths / option values
-        proc = subprocess.run([ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path],  # nosemgrep
-                              capture_output=True, timeout=60)
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path],  # nosemgrep
+            capture_output=True,
+            timeout=60,
+        )
         info = json.loads(proc.stdout or b"{}")
         for st in info.get("streams", []):
             if st.get("codec_type") == "video" and "width" not in meta:

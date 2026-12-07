@@ -7,6 +7,7 @@ level. Prebuilt wheels for those don't cover sm_120 + torch 2.10, and single-GPU
   * xfuser sequence-parallel helpers   → world size 1 (sequence parallelism is never enabled here)
 install() must run before `import wan`.
 """
+
 from __future__ import annotations
 
 import importlib.machinery
@@ -17,8 +18,21 @@ import torch
 import torch.nn.functional as F
 
 
-def flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q=None, max_seqlen_k=None, dropout_p=0.0,
-                           softmax_scale=None, causal=False, window_size=(-1, -1), deterministic=False, **_):
+def flash_attn_varlen_func(
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q=None,
+    max_seqlen_k=None,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    deterministic=False,
+    **_,
+):
     """q: [total_q, H, D], k/v: [total_k, H, D] → [total_q, H, D]. window_size is ignored (Wan uses full attention)."""
     out = torch.empty_like(q)
     cq, ck = cu_seqlens_q.tolist(), cu_seqlens_k.tolist()
@@ -34,7 +48,9 @@ def memory_efficient_attention(q, k, v, attn_bias=None, op=None, p=0.0, scale=No
     """xformers layout [B, M, H, K]."""
     if attn_bias is not None:
         raise NotImplementedError("block-diagonal attention bias needs sequence parallelism, which is disabled")
-    o = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), dropout_p=p, scale=scale)
+    o = F.scaled_dot_product_attention(
+        q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), dropout_p=p, scale=scale
+    )
     return o.transpose(1, 2)
 
 

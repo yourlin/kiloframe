@@ -236,7 +236,10 @@ export function jyAssets(kind: JyKind): JyAsset[] {
   const head = rows.shift() ?? [];
   const col = (r: string[], k: string) => r[head.indexOf(k)] ?? '';
   // Subtitle templates only apply when jianying-pro has the template's preset (otherwise JianYing has to warm it up first)
-  const presets = kind === 'subtitle' ? new Set(fs.readdirSync(path.join(skillRoot(), 'data', 'template_presets')).map((f) => f.replace(/\.json$/, ''))) : null;
+  const presets =
+    kind === 'subtitle'
+      ? new Set(fs.readdirSync(path.join(skillRoot(), 'data', 'template_presets')).map((f) => f.replace(/\.json$/, '')))
+      : null;
   const list = rows
     .filter((r) => col(r, 'resource_id') && (!presets || presets.has(col(r, 'resource_id'))))
     .map((r) => ({

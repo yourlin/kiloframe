@@ -7,6 +7,7 @@ MUSIC_RUNTIMES          runtimes this extension serves (music/deploy_music.py --
 MUSIC_DEFAULT_RUNTIME   default --runtime of music/deploy_music.py while this extension is present, so model configs
                         written before the public music runtime existed (no --runtime in deployArgs) keep deploying YuE2
 """
+
 import importlib.util
 from pathlib import Path
 

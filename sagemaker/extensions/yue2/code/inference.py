@@ -4,6 +4,7 @@ Adapted from aws-samples/inference-audiocraft-musicgen-on-amazon-sagemaker (musi
 same model_fn / predict_fn structure, served by the AWS PyTorch inference DLC (TorchServe +
 sagemaker-inference toolkit). The payload/result/progress contract is documented in README.md.
 """
+
 import json
 import logging
 import os
@@ -37,9 +38,17 @@ def predict_fn(data, model, context=None):
         storage = yue2_runner.S3Storage(data)
     except Exception as exc:
         logger.exception("invalid payload: %s", exc)
-        return {"task_id": task_id, "mode": data.get("mode", "generate"), "status": "failed", "audio": None,
-                "abc": None, "artifacts_prefix": None, "timing": {}, "truncated": {},
-                "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "task_id": task_id,
+            "mode": data.get("mode", "generate"),
+            "status": "failed",
+            "audio": None,
+            "abc": None,
+            "artifacts_prefix": None,
+            "timing": {},
+            "truncated": {},
+            "error": f"{type(exc).__name__}: {exc}",
+        }
     result = yue2_runner.run_job(model, data, storage)
     logger.info("end predict_fn %s: %s", task_id, result["status"])
     return result

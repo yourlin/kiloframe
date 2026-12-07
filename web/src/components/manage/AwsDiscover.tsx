@@ -188,7 +188,9 @@ export function AwsDiscover({ form, autoRun, onProfiles }: { form: FormInstance;
                     children: d.bucket ? (
                       <>
                         {d.bucket}{' '}
-                        <Tag variant="filled">{d.bucketSource === 'endpoint' ? t('ui.disc.fromEndpoint') : t('ui.disc.sagemakerDefault')}</Tag>
+                        <Tag variant="filled">
+                          {d.bucketSource === 'endpoint' ? t('ui.disc.fromEndpoint') : t('ui.disc.sagemakerDefault')}
+                        </Tag>
                       </>
                     ) : (
                       t('ui.disc.none')

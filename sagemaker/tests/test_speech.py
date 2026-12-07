@@ -1,4 +1,5 @@
 """Speech (Qwen3-TTS / Qwen3-ASR) validation, subtitle grouping, worker wiring; cutout validation (no torch needed)."""
+
 import sys
 import unittest
 from pathlib import Path
@@ -14,14 +15,18 @@ import speech  # noqa: E402
 
 class SpeechTests(unittest.TestCase):
     def test_validate_tts(self):
-        self.assertEqual(speech.validate_tts({"text": " 你好 "}), {"text": "你好", "voice": "Vivian", "speed": 1.0, "instruct": ""})
+        self.assertEqual(
+            speech.validate_tts({"text": " 你好 "}), {"text": "你好", "voice": "Vivian", "speed": 1.0, "instruct": ""}
+        )
         self.assertEqual(speech.validate_tts({"text": "x", "voice": "Dylan", "instruct": "温柔"})["voice"], "Dylan")
         for bad in ({"text": ""}, {"text": "x", "voice": "zf_001"}, {"text": "x", "speed": 3}, {"text": "x" * 5000}):
             with self.assertRaises(ValueError, msg=bad):
                 speech.validate_tts(bad)
 
     def test_validate_asr(self):
-        self.assertEqual(speech.validate_asr({"input": {"uri": "s3://b/a.wav"}}), {"uri": "s3://b/a.wav", "language": None})
+        self.assertEqual(
+            speech.validate_asr({"input": {"uri": "s3://b/a.wav"}}), {"uri": "s3://b/a.wav", "language": None}
+        )
         self.assertEqual(speech.validate_asr({"input": {"uri": "x"}, "language": "zh"})["language"], "zh")
         for bad in ({"input": {}}, {"input": {"uri": "x"}, "language": "klingon"}):
             with self.assertRaises(ValueError):
@@ -40,11 +45,15 @@ class SpeechTests(unittest.TestCase):
         long_units = [{"text": "字", "start": i * 0.1, "end": i * 0.1 + 0.1} for i in range(40)]
         self.assertTrue(all(len(s["text"]) <= speech.LINE_CHARS for s in speech.group_segments("字" * 40, long_units)))
         # English words keep spaces
-        en = speech.group_segments("Hello world.", [{"text": "Hello", "start": 0, "end": 0.4}, {"text": "world", "start": 0.45, "end": 0.9}])
+        en = speech.group_segments(
+            "Hello world.", [{"text": "Hello", "start": 0, "end": 0.4}, {"text": "world", "start": 0.45, "end": 0.9}]
+        )
         self.assertEqual(en[0]["text"], "Hello world")
 
     def test_srt(self):
-        srt = speech.to_srt([{"start": 0, "end": 1.5, "text": "你好"}, {"start": 61.25, "end": 3725.001, "text": " 再见 "}])
+        srt = speech.to_srt(
+            [{"start": 0, "end": 1.5, "text": "你好"}, {"start": 61.25, "end": 3725.001, "text": " 再见 "}]
+        )
         self.assertIn("1\n00:00:00,000 --> 00:00:01,500\n你好\n", srt)
         self.assertIn("00:01:01,250 --> 01:02:05,001\n再见", srt)
 
@@ -57,7 +66,7 @@ class SpeechTests(unittest.TestCase):
         serve = (ROOT / "video" / "sdcpp" / "serve.py").read_text()
         self.assertIn('(["tts", "asr"] if "speech" in _EXTRAS else [])', serve)
         self.assertIn("result = run_speech(payload)", serve)
-        self.assertIn("def __init__(self, venv=\"/opt/venv-speech\"", serve)
+        self.assertIn('def __init__(self, venv="/opt/venv-speech"', serve)
         df = (ROOT / "video" / "sdcpp" / "Dockerfile").read_text()
         self.assertIn(",speech,", df)
         self.assertIn('--no-deps "qwen-tts==0.1.1" "qwen-asr==0.0.6"', df)
@@ -74,7 +83,9 @@ class SpeechTests(unittest.TestCase):
 
 class CloneTests(unittest.TestCase):
     def test_qwen_clone_validation(self):
-        r = speech.validate_tts({"engine": "qwen-clone", "text": "你好", "ref": {"uri": "s3://b/v.wav", "text": "样本"}})
+        r = speech.validate_tts(
+            {"engine": "qwen-clone", "text": "你好", "ref": {"uri": "s3://b/v.wav", "text": "样本"}}
+        )
         self.assertTrue(r["clone"])
         self.assertEqual((r["ref_uri"], r["ref_text"]), ("s3://b/v.wav", "样本"))
         with self.assertRaises(ValueError):
@@ -120,7 +131,9 @@ class CloneTests(unittest.TestCase):
 
 class CutoutTests(unittest.TestCase):
     def test_validate_and_sizes(self):
-        self.assertEqual(cutout.validate({"input": {"uri": "s3://b/x.png"}}), {"uri": "s3://b/x.png", "mode": "general"})
+        self.assertEqual(
+            cutout.validate({"input": {"uri": "s3://b/x.png"}}), {"uri": "s3://b/x.png", "mode": "general"}
+        )
         with self.assertRaises(ValueError):
             cutout.validate({"input": {"uri": "x"}, "mode": "hair"})
         self.assertEqual(cutout.infer_size(1920, 1080, "general"), (1920, 1088))
@@ -136,6 +149,7 @@ class CutoutTests(unittest.TestCase):
         df = (ROOT / "image" / "byoc" / "Dockerfile").read_text()
         self.assertIn("COPY image/cutout.py /opt/program/code/cutout.py", df)
         import build_image
+
         self.assertIn("image/cutout.py", build_image.FLAVORS["image"]["files"])
 
 

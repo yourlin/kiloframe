@@ -3,6 +3,7 @@
 GET /ping is 200 once the staged weights are present; POST /invocations runs one job at a time.
 Binds 0.0.0.0:8080 because SageMaker requires it inside the container's isolated network; no port is published.
 """
+
 import json
 import logging
 import os
@@ -54,8 +55,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             storage = rt.S3Storage(payload, default_prefix="video")
         except Exception as exc:
-            return self._send(200, rt.failed_result(payload.get("task_id") if isinstance(payload, dict) else None, "video", "avatar",
-                                                    f"{type(exc).__name__}: {exc}", video=None))
+            return self._send(
+                200,
+                rt.failed_result(
+                    payload.get("task_id") if isinstance(payload, dict) else None,
+                    "video",
+                    "avatar",
+                    f"{type(exc).__name__}: {exc}",
+                    video=None,
+                ),
+            )
         with LOCK:
             result = runner.run_job(payload, storage)
         log.info("task %s -> %s", result.get("task_id"), result.get("status"))

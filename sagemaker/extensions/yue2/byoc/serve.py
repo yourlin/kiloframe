@@ -6,6 +6,7 @@ and 200 once the pipeline is ready. A load failure keeps /ping at 500 with the e
 
 SageMaker requires 0.0.0.0:8080 inside the container's isolated network; no port is published.
 """
+
 import json
 import logging
 import os
@@ -48,7 +49,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         if STATE["error"]:
             return self._send(500, {"ready": False, "error": STATE["error"], "capabilities": CAPABILITIES})
-        self._send(200 if STATE["pipe"] is not None else 503, {"ready": STATE["pipe"] is not None, "capabilities": CAPABILITIES})
+        self._send(
+            200 if STATE["pipe"] is not None else 503,
+            {"ready": STATE["pipe"] is not None, "capabilities": CAPABILITIES},
+        )
 
     def do_POST(self):
         if self.path != "/invocations":

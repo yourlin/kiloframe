@@ -10,7 +10,16 @@ import { SongPlayer } from '../SongPlayer';
 
 registerStrings({
   zh: { outputs: { version: '第 {{n}} 版', title: '产出', lyrics: '歌词', hideLyrics: '收起歌词', style: '风格', none: '还没有产出' } },
-  en: { outputs: { version: 'Version {{n}}', title: 'Results', lyrics: 'Lyrics', hideLyrics: 'Hide lyrics', style: 'Style', none: 'Nothing yet' } },
+  en: {
+    outputs: {
+      version: 'Version {{n}}',
+      title: 'Results',
+      lyrics: 'Lyrics',
+      hideLyrics: 'Hide lyrics',
+      style: 'Style',
+      none: 'Nothing yet',
+    },
+  },
 });
 
 function Song({ a }: { a: Asset }) {

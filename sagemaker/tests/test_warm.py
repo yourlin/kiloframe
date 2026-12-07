@@ -1,4 +1,5 @@
 """Keep-warm policies, faster scale-out alarm, ModelDataSource weights for the deploy scripts (fake boto3)."""
+
 import io
 import json
 import sys
@@ -25,6 +26,7 @@ class Rec:
             if callable(r):
                 return r(**kw)
             return r if r is not None else {"PolicyARN": "arn:policy"} if name == "put_scaling_policy" else {}
+
         return f
 
 
@@ -51,15 +53,23 @@ class KeepWarmTests(unittest.TestCase):
     def test_always_sets_min_capacity_1(self):
         s = Session()
         dc.apply_keep_warm(s, "ep", {"mode": "always"}, 2)
-        (name, kw), = s.calls
+        ((name, kw),) = s.calls
         self.assertEqual(name, "register_scalable_target")
         self.assertEqual((kw["MinCapacity"], kw["MaxCapacity"]), (1, 2))
 
     def test_workhours_scheduled_actions(self):
         s = Session()
-        dc.apply_keep_warm(s, "kiloframe-image-1", {"mode": "workhours", "timezone": "Asia/Shanghai", "work_hours": "9-19", "work_days": "MON-FRI"}, 1)
+        dc.apply_keep_warm(
+            s,
+            "kiloframe-image-1",
+            {"mode": "workhours", "timezone": "Asia/Shanghai", "work_hours": "9-19", "work_days": "MON-FRI"},
+            1,
+        )
         acts = [kw for n, kw in s.calls if n == "put_scheduled_action"]
-        self.assertEqual([a["ScheduledActionName"] for a in acts], ["kiloframe-kiloframe-image-1-warm-start", "kiloframe-kiloframe-image-1-warm-stop"])
+        self.assertEqual(
+            [a["ScheduledActionName"] for a in acts],
+            ["kiloframe-kiloframe-image-1-warm-start", "kiloframe-kiloframe-image-1-warm-stop"],
+        )
         self.assertEqual(acts[0]["Schedule"], "cron(0 9 ? * MON-FRI *)")
         self.assertEqual(acts[1]["Schedule"], "cron(0 19 ? * MON-FRI *)")
         self.assertEqual([a["ScalableTargetAction"]["MinCapacity"] for a in acts], [1, 0])
@@ -81,12 +91,28 @@ class KeepWarmTests(unittest.TestCase):
         s = Session({"describe_endpoint": {"EndpointStatus": "InService"}})
         cli.SLEEP = lambda x: None
         mds = dc.weights_model_data_source("s3://b/image/weights/flux2-klein")
-        dc.create_async_endpoint(s, name="ep", role="r", image_uri="img", env={}, instance_type="ml.g6.2xlarge", instance_count=1,
-                                 bucket="b", prefix="image", notification=None, model_data_source=mds, autoscale=True, max_capacity=1,
-                                 keep_warm={"mode": "workhours", "work_hours": "8-20", "work_days": "MON-SAT", "timezone": "UTC"}, model="image")
+        dc.create_async_endpoint(
+            s,
+            name="ep",
+            role="r",
+            image_uri="img",
+            env={},
+            instance_type="ml.g6.2xlarge",
+            instance_count=1,
+            bucket="b",
+            prefix="image",
+            notification=None,
+            model_data_source=mds,
+            autoscale=True,
+            max_capacity=1,
+            keep_warm={"mode": "workhours", "work_hours": "8-20", "work_days": "MON-SAT", "timezone": "UTC"},
+            model="image",
+        )
         model = [kw for n, kw in s.calls if n == "create_model"][0]
-        self.assertEqual(model["PrimaryContainer"]["ModelDataSource"]["S3DataSource"],
-                         {"S3Uri": "s3://b/image/weights/flux2-klein/", "S3DataType": "S3Prefix", "CompressionType": "None"})
+        self.assertEqual(
+            model["PrimaryContainer"]["ModelDataSource"]["S3DataSource"],
+            {"S3Uri": "s3://b/image/weights/flux2-klein/", "S3DataType": "S3Prefix", "CompressionType": "None"},
+        )
         self.assertNotIn("ModelDataUrl", model["PrimaryContainer"])
         cfg = [kw for n, kw in s.calls if n == "create_endpoint_config"][0]
         self.assertIn("ModelDataDownloadTimeoutInSeconds", cfg["ProductionVariants"][0])
@@ -95,6 +121,7 @@ class KeepWarmTests(unittest.TestCase):
     def test_resolve_autoscale_implied_by_keep_warm(self):
         class A:
             keep_warm, autoscale_to_zero = "workhours", False
+
         self.assertTrue(dc.resolve_autoscale(A()))
 
 
@@ -109,8 +136,12 @@ def run_script(module, argv, session):
 
 
 def deploy_session():
-    return Session({"get_caller_identity": {"Account": "123456789012"},
-                    "get_role": {"Role": {"Arn": "arn:aws:iam::123456789012:role/KiloframeSageMakerRole"}}})
+    return Session(
+        {
+            "get_caller_identity": {"Account": "123456789012"},
+            "get_role": {"Role": {"Arn": "arn:aws:iam::123456789012:role/KiloframeSageMakerRole"}},
+        }
+    )
 
 
 class DeployWeightsEnvTests(unittest.TestCase):
@@ -118,71 +149,153 @@ class DeployWeightsEnvTests(unittest.TestCase):
 
     def test_image_env(self):
         import deploy_image
-        code, r = run_script(deploy_image, ["--region", "us-west-2", "--dry-run", "--default-model", "black-forest-labs/FLUX.2-klein-4B",
-                                            "--weights-s3-uri", "s3://b/image/weights/flux2-klein/"], deploy_session())
+
+        code, r = run_script(
+            deploy_image,
+            [
+                "--region",
+                "us-west-2",
+                "--dry-run",
+                "--default-model",
+                "black-forest-labs/FLUX.2-klein-4B",
+                "--weights-s3-uri",
+                "s3://b/image/weights/flux2-klein/",
+            ],
+            deploy_session(),
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(r["env"], {"IMAGE_LOCAL_MODEL_DIR": "/opt/ml/model", "IMAGE_LOCAL_MODEL_ID": "black-forest-labs/FLUX.2-klein-4B"})
+        self.assertEqual(
+            r["env"],
+            {"IMAGE_LOCAL_MODEL_DIR": "/opt/ml/model", "IMAGE_LOCAL_MODEL_ID": "black-forest-labs/FLUX.2-klein-4B"},
+        )
 
     def test_video_wan_env(self):
         import deploy_video
-        code, r = run_script(deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", "--runtime", "sdcpp",
-                                            "--video-model", "wan22", "--gguf-quant", "Q8_0",
-                                            "--weights-s3-uri", "s3://b/video/weights/wan22-a14b-q8/"], deploy_session())
+
+        code, r = run_script(
+            deploy_video,
+            [
+                "--region",
+                "us-west-2",
+                "--dry-run",
+                "--image-uri",
+                "img",
+                "--runtime",
+                "sdcpp",
+                "--video-model",
+                "wan22",
+                "--gguf-quant",
+                "Q8_0",
+                "--weights-s3-uri",
+                "s3://b/video/weights/wan22-a14b-q8/",
+            ],
+            deploy_session(),
+        )
         self.assertEqual(code, 0, r)
-        self.assertEqual(r["env"], {"MUSE_VIDEO_MODEL": "wan22", "WAN_GGUF_QUANT": "Q8_0", "WAN_STEPS": "20",
-                                    "VIDEO_TIMEOUT_SECONDS": "3500", "HF_HOME": "/tmp/hf", "VIDEO_WEIGHTS_DIR": "/opt/ml/model"})  # nosec B108 - expected deploy env value; nothing is written
-        self.assertEqual((r["model"], r["module"], r["s3_prefix"], r["instance_type"]), ("video", "video", "video", "ml.g7.4xlarge"))
+        self.assertEqual(
+            r["env"],
+            {
+                "MUSE_VIDEO_MODEL": "wan22",
+                "WAN_GGUF_QUANT": "Q8_0",
+                "WAN_STEPS": "20",
+                "VIDEO_TIMEOUT_SECONDS": "3500",
+                "HF_HOME": "/tmp/hf",
+                "VIDEO_WEIGHTS_DIR": "/opt/ml/model",
+            },
+        )  # nosec B108 - expected deploy env value; nothing is written
+        self.assertEqual(
+            (r["model"], r["module"], r["s3_prefix"], r["instance_type"]), ("video", "video", "video", "ml.g7.4xlarge")
+        )
         self.assertRegex(r["endpoint_name"], r"^kiloframe-video-\d{8}-\d{6}$")
         self.assertEqual(r["variant"], {"runtime": "sdcpp", "quant": "Q8_0"})
         self.assertEqual(r["weights_s3_uri"], "s3://b/video/weights/wan22-a14b-q8/")
 
     def test_video_weights_from_legacy_prefix(self):
         import deploy_video
-        code, r = run_script(deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", "--runtime", "sdcpp",
-                                            "--video-model", "wan22", "--weights-s3-uri", "s3://b/h3/weights/wan22-a14b-q8/"], deploy_session())
+
+        code, r = run_script(
+            deploy_video,
+            [
+                "--region",
+                "us-west-2",
+                "--dry-run",
+                "--image-uri",
+                "img",
+                "--runtime",
+                "sdcpp",
+                "--video-model",
+                "wan22",
+                "--weights-s3-uri",
+                "s3://b/h3/weights/wan22-a14b-q8/",
+            ],
+            deploy_session(),
+        )
         self.assertEqual(code, 0, r)
         self.assertEqual((r["weights_s3_uri"], r["s3_prefix"]), ("s3://b/h3/weights/wan22-a14b-q8/", "video"))
         self.assertEqual(r["env"]["WAN_GGUF_QUANT"], "Q8_0")  # not an extension's default quant
 
     def test_video_avatar(self):
         import deploy_video
+
         for argv in (["--runtime", "avatar"], ["--video-model", "infinitetalk"]):
-            code, r = run_script(deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", *argv], deploy_session())
+            code, r = run_script(
+                deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", *argv], deploy_session()
+            )
             self.assertEqual(code, 0, r)
             self.assertEqual((r["variant"]["runtime"], r["instance_type"]), ("avatar", "ml.g7e.4xlarge"))
             self.assertEqual(r["env"]["AVATAR_WEIGHTS_DIR"], "/opt/ml/model")
 
     def test_video_unknown_runtime_or_model_is_clear(self):
         import deploy_video
+
         for argv in (["--runtime", "nope"], ["--runtime", "sdcpp", "--video-model", "nope"]):
-            code, r = run_script(deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", *argv], deploy_session())
+            code, r = run_script(
+                deploy_video, ["--region", "us-west-2", "--dry-run", "--image-uri", "img", *argv], deploy_session()
+            )
             self.assertEqual(code, 1)
             self.assertIn("not available", r["error"])
             self.assertIn("sagemaker/extensions/", r["error"])
 
     def test_video_public_defaults_without_extensions(self):
         import deploy_video
+
         saved = deploy_video.EXTENSIONS
         deploy_video.EXTENSIONS = []
         try:
             args, ext = deploy_video.parse_args(["--image-uri", "img"])
             self.assertIsNone(ext)
-            self.assertEqual((args.runtime, args.video_model, args.gguf_quant, args.instance_type),
-                             ("sdcpp", "wan22", "Q8_0", "ml.g7.4xlarge"))
+            self.assertEqual(
+                (args.runtime, args.video_model, args.gguf_quant, args.instance_type),
+                ("sdcpp", "wan22", "Q8_0", "ml.g7.4xlarge"),
+            )
             self.assertEqual(deploy_video.runtimes(), ["sdcpp", "avatar"])
         finally:
             deploy_video.EXTENSIONS = saved
 
     def test_music_entry_without_extension_deploys_the_public_runtime(self):
         import deploy_music
+
         saved = deploy_music.EXTENSIONS
         deploy_music.EXTENSIONS = []
         try:
-            code, r = run_script(deploy_music, ["--region", "us-west-2", "--dry-run", "--image-uri", "img",
-                                                "--weights-s3-uri", "s3://b/music/weights/ace-step-15/"], deploy_session())
+            code, r = run_script(
+                deploy_music,
+                [
+                    "--region",
+                    "us-west-2",
+                    "--dry-run",
+                    "--image-uri",
+                    "img",
+                    "--weights-s3-uri",
+                    "s3://b/music/weights/ace-step-15/",
+                ],
+                deploy_session(),
+            )
             self.assertEqual(code, 0, r)
             self.assertEqual((r["variant"]["runtime"], r["env"]["MUSIC_WEIGHTS_DIR"]), ("ace-step", "/opt/ml/model"))
-            code, r = run_script(deploy_music, ["--region", "us-west-2", "--dry-run", "--runtime", "nope"], deploy_session())
+            code, r = run_script(
+                deploy_music, ["--region", "us-west-2", "--dry-run", "--runtime", "nope"], deploy_session()
+            )
             self.assertEqual(code, 1)
             self.assertIn("not available", r["error"])
         finally:
@@ -195,6 +308,7 @@ class ImageRunnerSourceTests(unittest.TestCase):
         import tempfile
 
         import image_runner
+
         d = tempfile.mkdtemp()
         Path(d, "model_index.json").write_text("{}")
         os.environ.update({"IMAGE_LOCAL_MODEL_DIR": d, "IMAGE_LOCAL_MODEL_ID": "black-forest-labs/FLUX.2-klein-4B"})
@@ -209,26 +323,49 @@ class ImageRunnerSourceTests(unittest.TestCase):
 class AdoptAndCleanupTests(unittest.TestCase):
     def test_adopt_keep_warm_workhours(self):
         import adopt_endpoint
-        s = Session({"describe_endpoint": {"EndpointStatus": "InService", "EndpointConfigName": "kiloframe-image-x"},
-                     "describe_endpoint_config": {"AsyncInferenceConfig": {"OutputConfig": {"S3OutputPath": "s3://b/image/async/output"}},
-                                                  "ProductionVariants": [{"InstanceType": "ml.g6.2xlarge"}]},
-                     "describe_scalable_targets": {"ScalableTargets": []}})
-        code, r = run_script(adopt_endpoint, ["--region", "us-west-2", "--endpoint-name", "kiloframe-image-x", "--keep-warm", "workhours"], s)
+
+        s = Session(
+            {
+                "describe_endpoint": {"EndpointStatus": "InService", "EndpointConfigName": "kiloframe-image-x"},
+                "describe_endpoint_config": {
+                    "AsyncInferenceConfig": {"OutputConfig": {"S3OutputPath": "s3://b/image/async/output"}},
+                    "ProductionVariants": [{"InstanceType": "ml.g6.2xlarge"}],
+                },
+                "describe_scalable_targets": {"ScalableTargets": []},
+            }
+        )
+        code, r = run_script(
+            adopt_endpoint,
+            ["--region", "us-west-2", "--endpoint-name", "kiloframe-image-x", "--keep-warm", "workhours"],
+            s,
+        )
         self.assertEqual(code, 0)
         self.assertEqual((r["keep_warm"], r["autoscale_to_zero"]), ("workhours", True))
         self.assertEqual(sum(1 for n in names(s.calls) if n == "put_scheduled_action"), 2)
 
     def test_cleanup_deletes_scheduled_actions(self):
         import cleanup
-        s = Session({"describe_endpoint": {"EndpointStatus": "InService", "EndpointConfigName": "muse-image-x"},
-                     "describe_endpoint_config": {"ProductionVariants": [{"ModelName": "muse-image-x"}]},
-                     "describe_alarms": {"MetricAlarms": []}})
+
+        s = Session(
+            {
+                "describe_endpoint": {"EndpointStatus": "InService", "EndpointConfigName": "muse-image-x"},
+                "describe_endpoint_config": {"ProductionVariants": [{"ModelName": "muse-image-x"}]},
+                "describe_alarms": {"MetricAlarms": []},
+            }
+        )
         code, r = run_script(cleanup, ["--region", "us-west-2", "--endpoint-name", "muse-image-x", "--yes"], s)
         self.assertEqual(code, 0)
         deleted = [kw["ScheduledActionName"] for n, kw in s.calls if n == "delete_scheduled_action"]
         # endpoint created before the rename: both naming variants of its warm schedules are removed
-        self.assertEqual(deleted, ["kiloframe-muse-image-x-warm-start", "kiloframe-muse-image-x-warm-stop",
-                                   "muse-muse-image-x-warm-start", "muse-muse-image-x-warm-stop"])
+        self.assertEqual(
+            deleted,
+            [
+                "kiloframe-muse-image-x-warm-start",
+                "kiloframe-muse-image-x-warm-stop",
+                "muse-muse-image-x-warm-start",
+                "muse-muse-image-x-warm-stop",
+            ],
+        )
 
 
 if __name__ == "__main__":

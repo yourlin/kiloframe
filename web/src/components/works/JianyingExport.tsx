@@ -249,7 +249,11 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
       if (controlled)
         notification.success({
           message: t('ui.jy.title'),
-          description: [doneText(r), r.vip?.length ? t('ui.jy.vip', { n: r.vip.length }) : '', !r.subtitles && burned ? t('ui.jy.burned') : '']
+          description: [
+            doneText(r),
+            r.vip?.length ? t('ui.jy.vip', { n: r.vip.length }) : '',
+            !r.subtitles && burned ? t('ui.jy.burned') : '',
+          ]
             .filter(Boolean)
             .join('\n'),
           duration: 0,

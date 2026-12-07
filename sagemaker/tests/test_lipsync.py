@@ -1,4 +1,5 @@
 """Lip-sync request validation, audio fitting and the MediaPipe → LatentSync landmark mapping (no torch needed)."""
+
 import sys
 import unittest
 from pathlib import Path
@@ -18,13 +19,31 @@ except ImportError:  # pragma: no cover
 class ValidateTests(unittest.TestCase):
     def test_defaults(self):
         r = lipsync.validate({"input": {"uri": "s3://b/v.mp4"}, "audio": {"uri": "s3://b/a.mp3"}})
-        self.assertEqual(r, {"video": "s3://b/v.mp4", "audio": "s3://b/a.mp3", "fit": "video", "audio_offset": 0.0,
-                             "steps": 20, "guidance": 1.5, "seed": 1247})
+        self.assertEqual(
+            r,
+            {
+                "video": "s3://b/v.mp4",
+                "audio": "s3://b/a.mp3",
+                "fit": "video",
+                "audio_offset": 0.0,
+                "steps": 20,
+                "guidance": 1.5,
+                "seed": 1247,
+            },
+        )
 
     def test_bad(self):
         ok = {"input": {"uri": "v"}, "audio": {"uri": "a"}}
-        for patch in ({"input": {}}, {"audio": {}}, {"fit": "loop"}, {"audio_offset": -1}, {"steps": 2},
-                      {"steps": 80}, {"guidance": 0.5}, {"guidance": 4}):
+        for patch in (
+            {"input": {}},
+            {"audio": {}},
+            {"fit": "loop"},
+            {"audio_offset": -1},
+            {"steps": 2},
+            {"steps": 80},
+            {"guidance": 0.5},
+            {"guidance": 4},
+        ):
             with self.assertRaises(ValueError, msg=patch):
                 lipsync.validate({**ok, **patch})
 
@@ -56,6 +75,7 @@ class FitTests(unittest.TestCase):
 class LandmarkMappingTests(unittest.TestCase):
     def setUp(self):
         import lipsync_face_detector as fd
+
         self.fd = fd
         pts = np.zeros((478, 2))
         pts[fd.BROW_A] = (300, 200)  # subject's right brow, image right in this synthetic frame

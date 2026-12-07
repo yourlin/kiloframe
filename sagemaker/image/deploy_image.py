@@ -12,6 +12,7 @@ is pre-loaded at startup.
 Sizing: a 24GB GPU is enough for Tongyi-MAI/Z-Image-Turbo or FLUX.2-klein-4B; larger models need 48GB or
 --cpu-offload. Licenses: Z-Image-Turbo and FLUX.2-klein-4B are Apache-2.0; check the licence of any other model.
 """
+
 import argparse
 import io
 import sys
@@ -31,14 +32,18 @@ def default_image_uri(region):
     return dc.default_image_uri(region)
 
 
-
 def code_files():
-    files = [(path, f"code/{path.name}") for path in sorted((HERE / "code").iterdir())
-             if not (path.name.startswith(".") or path.name == "__pycache__" or path.suffix == ".pyc")]
-    return files + [(HERE / "image_runner.py", "code/image_runner.py"),
-                    (HERE / "upscale.py", "code/upscale.py"),
-                    (HERE / "seedvr2.py", "code/seedvr2.py"),  # SeedVR2 itself needs the BYOC image; the DLC path reports that
-                    (HERE.parent / "common" / "studio_runtime.py", "code/studio_runtime.py")]
+    files = [
+        (path, f"code/{path.name}")
+        for path in sorted((HERE / "code").iterdir())
+        if not (path.name.startswith(".") or path.name == "__pycache__" or path.suffix == ".pyc")
+    ]
+    return files + [
+        (HERE / "image_runner.py", "code/image_runner.py"),
+        (HERE / "upscale.py", "code/upscale.py"),
+        (HERE / "seedvr2.py", "code/seedvr2.py"),  # SeedVR2 itself needs the BYOC image; the DLC path reports that
+        (HERE.parent / "common" / "studio_runtime.py", "code/studio_runtime.py"),
+    ]
 
 
 def build_model_tar():
@@ -58,16 +63,30 @@ def weights_env(weights_uri, model_id):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    dc.add_common_args(p, default_instance="ml.g7.2xlarge", default_prefix="image",
-                       instance_help="ml.g7.2xlarge (RTX PRO 4500 32GB, default) or ml.g7e.2xlarge (RTX PRO 6000 96GB, larger models)")
+    dc.add_common_args(
+        p,
+        default_instance="ml.g7.2xlarge",
+        default_prefix="image",
+        instance_help="ml.g7.2xlarge (RTX PRO 4500 32GB, default) or ml.g7e.2xlarge (RTX PRO 6000 96GB, larger models)",
+    )
     p.add_argument("--image-uri", default=None, help="override container (default: AWS PyTorch inference DLC)")
-    p.add_argument("--default-model", default="Tongyi-MAI/Z-Image-Turbo",
-                   help=f"model preloaded at start; built-in presets: {', '.join(PRESET_MODELS)} (any diffusers model works)")
-    p.add_argument("--pipeline", default=None,
-                   help="diffusers pipeline class of --default-model when it has no built-in preset, e.g. ModularPipeline")
+    p.add_argument(
+        "--default-model",
+        default="Tongyi-MAI/Z-Image-Turbo",
+        help=f"model preloaded at start; built-in presets: {', '.join(PRESET_MODELS)} (any diffusers model works)",
+    )
+    p.add_argument(
+        "--pipeline",
+        default=None,
+        help="diffusers pipeline class of --default-model when it has no built-in preset, e.g. ModularPipeline",
+    )
     p.add_argument("--cpu-offload", action="store_true", help="enable_model_cpu_offload() (slower, less VRAM)")
-    p.add_argument("--quant", default="bf16", choices=["bf16", "fp8", "int8", "nf4"],
-                   help="weight quantization of transformer + text_encoder (fp8 needs L4/L40S/H100: ml.g6*/ml.g6e*/ml.p5*)")
+    p.add_argument(
+        "--quant",
+        default="bf16",
+        choices=["bf16", "fp8", "int8", "nf4"],
+        help="weight quantization of transformer + text_encoder (fp8 needs L4/L40S/H100: ml.g6*/ml.g6e*/ml.p5*)",
+    )
     args = p.parse_args(argv)
 
     session = dc.cli.session(args.profile, args.region)
@@ -79,7 +98,9 @@ def main(argv=None):
     image_uri = args.image_uri or default_image_uri(region)
     hf_token, source = dc.resolve_hf_token()
     fallbacks = dc.fallback_types(args)
-    dc.log(f"region={region} bucket={bucket} endpoint={name} instance={args.instance_type} model={args.default_model}", TAG)
+    dc.log(
+        f"region={region} bucket={bucket} endpoint={name} instance={args.instance_type} model={args.default_model}", TAG
+    )
     dc.log(f"role={role} quant={args.quant}", TAG)
     variant = {"quant": args.quant, "model_id": args.default_model}
     if args.quant == "fp8" and not args.instance_type.startswith(("ml.g6", "ml.g7", "ml.p5")):
@@ -89,18 +110,34 @@ def main(argv=None):
     keep_warm = dc.keep_warm_opts(args)
     mds = dc.weights_model_data_source(args.weights_s3_uri)
     if args.dry_run:
-        plan = [f"upload code to {args.weights_s3_uri.rstrip('/')}/code/ (ModelDataSource)" if mds else
-                f"upload s3://{bucket}/{args.s3_prefix}/model/model.tar.gz",
-                f"create model / endpoint config / async endpoint {name} on {args.instance_type}"]
+        plan = [
+            f"upload code to {args.weights_s3_uri.rstrip('/')}/code/ (ModelDataSource)"
+            if mds
+            else f"upload s3://{bucket}/{args.s3_prefix}/model/model.tar.gz",
+            f"create model / endpoint config / async endpoint {name} on {args.instance_type}",
+        ]
         if autoscale:
             plan.append(f"configure autoscale-to-zero (keep-warm={keep_warm['mode']})")
         for line in plan:
             dc.log(f"[dry-run] {line}", TAG)
-        return dc.result("image", endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                         instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscale,
-                         dry_run=True, plan=plan, role_arn=role, image_uri=image_uri, variant=variant,
-                         keep_warm=keep_warm["mode"], weights_s3_uri=args.weights_s3_uri,
-                         env=weights_env(args.weights_s3_uri, args.default_model))
+        return dc.result(
+            "image",
+            endpoint_name=name,
+            bucket=bucket,
+            region=region,
+            s3_prefix=args.s3_prefix,
+            instance_type=args.instance_type,
+            instance_pools=[args.instance_type, *fallbacks],
+            autoscale_to_zero=autoscale,
+            dry_run=True,
+            plan=plan,
+            role_arn=role,
+            image_uri=image_uri,
+            variant=variant,
+            keep_warm=keep_warm["mode"],
+            weights_s3_uri=args.weights_s3_uri,
+            env=weights_env(args.weights_s3_uri, args.default_model),
+        )
 
     s3 = session.client("s3")
     dc.ensure_bucket(s3, bucket, region, TAG)
@@ -112,9 +149,16 @@ def main(argv=None):
         s3.put_object(Bucket=bucket, Key=model_key, Body=build_model_tar())
         model_data = f"s3://{bucket}/{model_key}"
     env = {
-        "TS_MAX_REQUEST_SIZE": "100000000", "TS_MAX_RESPONSE_SIZE": "100000000", "TS_DEFAULT_RESPONSE_TIMEOUT": "3600",
-        "SAGEMAKER_PROGRAM": "inference.py", "SAGEMAKER_MODEL_SERVER_WORKERS": "1",
-        "IMAGE_DEFAULT_MODEL": args.default_model, **({"IMAGE_DEFAULT_PIPELINE": args.pipeline} if args.pipeline else {}), "IMAGE_QUANT": args.quant, "IMAGE_PRELOAD": "1", "HF_HOME": "/tmp/hf",  # nosec B108 - same HF_HOME as the image's Dockerfile ENV; the container's own cache dir, not a shared temp file
+        "TS_MAX_REQUEST_SIZE": "100000000",
+        "TS_MAX_RESPONSE_SIZE": "100000000",
+        "TS_DEFAULT_RESPONSE_TIMEOUT": "3600",
+        "SAGEMAKER_PROGRAM": "inference.py",
+        "SAGEMAKER_MODEL_SERVER_WORKERS": "1",
+        "IMAGE_DEFAULT_MODEL": args.default_model,
+        **({"IMAGE_DEFAULT_PIPELINE": args.pipeline} if args.pipeline else {}),
+        "IMAGE_QUANT": args.quant,
+        "IMAGE_PRELOAD": "1",
+        "HF_HOME": "/tmp/hf",  # nosec B108 - same HF_HOME as the image's Dockerfile ENV; the container's own cache dir, not a shared temp file
         **weights_env(args.weights_s3_uri, args.default_model),
     }
     if args.cpu_offload:
@@ -123,15 +167,46 @@ def main(argv=None):
     if endpoint_token:
         env["HF_TOKEN"] = endpoint_token
     status, autoscaled = dc.create_async_endpoint(
-        session, name=name, role=role, image_uri=image_uri, env=env, instance_type=args.instance_type, fallback_instance_types=fallbacks, provision_timeout=args.provision_timeout,
-        instance_count=args.instance_count, bucket=bucket, prefix=args.s3_prefix, notification=dc.notification_config(args),
-        model_data=model_data, model_data_source=mds, wait=not args.no_wait, autoscale=autoscale,
-        max_capacity=args.max_capacity, tag=TAG, model="image", keep_warm=keep_warm)
-    out = dc.result("image", endpoint_name=name, bucket=bucket, region=region, s3_prefix=args.s3_prefix,
-                    instance_type=args.instance_type, instance_pools=[args.instance_type, *fallbacks], autoscale_to_zero=autoscaled, status=status, image_uri=image_uri,
-                    default_model=args.default_model, model_data=model_data, notification=dc.notification_config(args),
-                    hf_token=dc.mask(hf_token), variant=variant,
-                    keep_warm=keep_warm["mode"] if autoscaled else "none", weights_s3_uri=args.weights_s3_uri)
+        session,
+        name=name,
+        role=role,
+        image_uri=image_uri,
+        env=env,
+        instance_type=args.instance_type,
+        fallback_instance_types=fallbacks,
+        provision_timeout=args.provision_timeout,
+        instance_count=args.instance_count,
+        bucket=bucket,
+        prefix=args.s3_prefix,
+        notification=dc.notification_config(args),
+        model_data=model_data,
+        model_data_source=mds,
+        wait=not args.no_wait,
+        autoscale=autoscale,
+        max_capacity=args.max_capacity,
+        tag=TAG,
+        model="image",
+        keep_warm=keep_warm,
+    )
+    out = dc.result(
+        "image",
+        endpoint_name=name,
+        bucket=bucket,
+        region=region,
+        s3_prefix=args.s3_prefix,
+        instance_type=args.instance_type,
+        instance_pools=[args.instance_type, *fallbacks],
+        autoscale_to_zero=autoscaled,
+        status=status,
+        image_uri=image_uri,
+        default_model=args.default_model,
+        model_data=model_data,
+        notification=dc.notification_config(args),
+        hf_token=dc.mask(hf_token),
+        variant=variant,
+        keep_warm=keep_warm["mode"] if autoscaled else "none",
+        weights_s3_uri=args.weights_s3_uri,
+    )
     dc.print_summary(out)
     return out
 

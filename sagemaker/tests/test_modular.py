@@ -1,4 +1,5 @@
 """a ModularPipeline model (diffusers ModularPipeline) loading path, with fake torch/diffusers/torchao."""
+
 import sys
 import types
 import unittest
@@ -63,7 +64,9 @@ fake_tq = types.ModuleType("torchao.quantization")
 fake_tq.quantize_ = lambda mod, cfg: quantized.append((mod, type(cfg).__name__))
 fake_tq.Float8WeightOnlyConfig = type("Float8WeightOnlyConfig", (), {})
 fake_tq.Int8WeightOnlyConfig = type("Int8WeightOnlyConfig", (), {})
-sys.modules.update({"torch": fake_torch, "diffusers": fake_diffusers, "torchao": fake_torchao, "torchao.quantization": fake_tq})
+sys.modules.update(
+    {"torch": fake_torch, "diffusers": fake_diffusers, "torchao": fake_torchao, "torchao.quantization": fake_tq}
+)
 
 import image_runner  # noqa: E402
 

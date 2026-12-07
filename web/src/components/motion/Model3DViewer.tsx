@@ -198,7 +198,12 @@ export function Model3DModal({ a, open, onClose }: { a: Asset; open: boolean; on
                   ))
                 : t('ui.model3d.none'),
             },
-            { key: 'opt', label: t('ui.model3d.optional'), span: 2, children: m.optional.length ? m.optional.join(', ') : t('ui.model3d.none') },
+            {
+              key: 'opt',
+              label: t('ui.model3d.optional'),
+              span: 2,
+              children: m.optional.length ? m.optional.join(', ') : t('ui.model3d.none'),
+            },
           ]}
         />
         <Flex gap={8} style={{ marginTop: 12 }}>

@@ -30,6 +30,7 @@ Steps (idempotent; everything is reused on re-run):
 
 Last STDOUT line: MUSE_RESULT {"image_uri","flavor","repo","tag","skipped","build_id"}  (or MUSE_ERROR, exit 1)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -62,21 +63,57 @@ DEFAULT_ACESTEP_REF = "ca1e85fe9430179831e6bc6be790c332190a3866"  # ACE-Step-1.5
 #   ext_dir  optional: (subdir of each extension, archive dir) — extension files merged into this flavor
 _VIDEO_FILES = ["common/studio_runtime.py", "image/upscale.py", "image/seedvr2.py"]
 BUILTIN_FLAVORS = {
-    "image": {"prefix": "image", "buildspec": "image/byoc/buildspec.yml", "compute": "BUILD_GENERAL1_LARGE", "dirs": ["image/byoc"],
-              "files": ["common/studio_runtime.py", "image/image_runner.py", "image/upscale.py", "image/seedvr2.py", "image/cutout.py"],
-              "args": {"DIFFUSERS_REF": DEFAULT_DIFFUSERS_REF}},
-    "video": {"prefix": "video", "buildspec": "video/sdcpp/buildspec.yml", "compute": "BUILD_GENERAL1_2XLARGE", "dirs": ["video/sdcpp"],
-              "files": _VIDEO_FILES, "ext_dir": ("sdcpp", "video/sdcpp/ext"), "args": {"SDCPP_REF": DEFAULT_SDCPP_REF}},
+    "image": {
+        "prefix": "image",
+        "buildspec": "image/byoc/buildspec.yml",
+        "compute": "BUILD_GENERAL1_LARGE",
+        "dirs": ["image/byoc"],
+        "files": [
+            "common/studio_runtime.py",
+            "image/image_runner.py",
+            "image/upscale.py",
+            "image/seedvr2.py",
+            "image/cutout.py",
+        ],
+        "args": {"DIFFUSERS_REF": DEFAULT_DIFFUSERS_REF},
+    },
+    "video": {
+        "prefix": "video",
+        "buildspec": "video/sdcpp/buildspec.yml",
+        "compute": "BUILD_GENERAL1_2XLARGE",
+        "dirs": ["video/sdcpp"],
+        "files": _VIDEO_FILES,
+        "ext_dir": ("sdcpp", "video/sdcpp/ext"),
+        "args": {"SDCPP_REF": DEFAULT_SDCPP_REF},
+    },
     # Capability profile "video: generation + upscale": same Dockerfile, plus PyTorch + spandrel + video upscale / lip-sync / speech / stems
-    "video-plus": {"prefix": "video", "buildspec": "video/sdcpp/buildspec.yml", "compute": "BUILD_GENERAL1_2XLARGE", "dirs": ["video/sdcpp"],
-                   "files": _VIDEO_FILES, "ext_dir": ("sdcpp", "video/sdcpp/ext"),
-                   "args": {"SDCPP_REF": DEFAULT_SDCPP_REF, "MUSE_EXTRAS": VIDEO_EXTRAS}},
+    "video-plus": {
+        "prefix": "video",
+        "buildspec": "video/sdcpp/buildspec.yml",
+        "compute": "BUILD_GENERAL1_2XLARGE",
+        "dirs": ["video/sdcpp"],
+        "files": _VIDEO_FILES,
+        "ext_dir": ("sdcpp", "video/sdcpp/ext"),
+        "args": {"SDCPP_REF": DEFAULT_SDCPP_REF, "MUSE_EXTRAS": VIDEO_EXTRAS},
+    },
     # Digital human (InfiniteTalk, Apache-2.0): separate image, runs on ml.g7e (96 GB)
-    "avatar": {"prefix": "video", "buildspec": "avatar/buildspec.yml", "compute": "BUILD_GENERAL1_LARGE", "dirs": ["avatar"],
-               "files": ["common/studio_runtime.py"], "args": {"INFINITETALK_REF": "50aa0a94184315407a991ae804d9b58d6d311ba8"}},
+    "avatar": {
+        "prefix": "video",
+        "buildspec": "avatar/buildspec.yml",
+        "compute": "BUILD_GENERAL1_LARGE",
+        "dirs": ["avatar"],
+        "files": ["common/studio_runtime.py"],
+        "args": {"INFINITETALK_REF": "50aa0a94184315407a991ae804d9b58d6d311ba8"},
+    },
     # Music (ACE-Step 1.5, MIT): separate image, upstream code fetched at a pinned commit; weights mounted from S3 (stage key ace-step-15)
-    "music": {"prefix": "music", "buildspec": "music/buildspec.yml", "compute": "BUILD_GENERAL1_LARGE", "dirs": ["music"],
-              "files": ["common/studio_runtime.py"], "args": {"ACESTEP_REF": DEFAULT_ACESTEP_REF}},
+    "music": {
+        "prefix": "music",
+        "buildspec": "music/buildspec.yml",
+        "compute": "BUILD_GENERAL1_LARGE",
+        "dirs": ["music"],
+        "files": ["common/studio_runtime.py"],
+        "args": {"ACESTEP_REF": DEFAULT_ACESTEP_REF},
+    },
 }
 # old flavor names (before the neutral rename) -> current flavor
 ALIASES = {"h3-sdcpp": "video", "h3-sdcpp-plus": "video-plus"}
@@ -179,23 +216,47 @@ def codebuild_policy(*, part, region, account, bucket, repo=None, project=None):
     repo_arn = lambda r: f"arn:{part}:ecr:{region}:{account}:repository/{r}"  # noqa: E731
     logs = []
     for p in ALL_PROJECTS:
-        logs += [f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{p}",
-                 f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{p}:*"]
-    push = ["ecr:DescribeRepositories", "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
-            "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        logs += [
+            f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{p}",
+            f"arn:{part}:logs:{region}:{account}:log-group:/aws/codebuild/{p}:*",
+        ]
+    push = [
+        "ecr:DescribeRepositories",
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer",
+    ]
     stmts = [
-        {"Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
-         "Resource": logs},
+        {
+            "Sid": "Logs",
+            "Effect": "Allow",
+            "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": logs,
+        },
         {"Sid": "EcrAuth", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
     ]
-    if repo and repo not in ALL_REPOS:  # only custom repos are listed; built-in repos are covered by the statement below so the policy is identical across flavors
+    if (
+        repo and repo not in ALL_REPOS
+    ):  # only custom repos are listed; built-in repos are covered by the statement below so the policy is identical across flavors
         stmts.append({"Sid": "EcrPush", "Effect": "Allow", "Resource": repo_arn(repo), "Action": push})
     stmts += [
         {"Sid": "EcrPushStudioRepos", "Effect": "Allow", "Resource": [repo_arn(r) for r in ALL_REPOS], "Action": push},
-        {"Sid": "Source", "Effect": "Allow", "Action": ["s3:GetObject", "s3:GetObjectVersion"],
-         "Resource": [f"arn:{part}:s3:::{bucket}/{p}/build/*" for p in ALL_PREFIXES]},
-        {"Sid": "SourceBucket", "Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:GetBucketAcl"],
-         "Resource": f"arn:{part}:s3:::{bucket}"},
+        {
+            "Sid": "Source",
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+            "Resource": [f"arn:{part}:s3:::{bucket}/{p}/build/*" for p in ALL_PREFIXES],
+        },
+        {
+            "Sid": "SourceBucket",
+            "Effect": "Allow",
+            "Action": ["s3:GetBucketLocation", "s3:GetBucketAcl"],
+            "Resource": f"arn:{part}:s3:::{bucket}",
+        },
     ]
     return {"Version": "2012-10-17", "Statement": stmts}
 
@@ -235,15 +296,21 @@ def ensure_build_role(iam, policy, propagation_seconds=30, account=None):
     except Exception as e:
         if cli.error_code(e) != "NoSuchEntity":
             raise
-        role = iam.create_role(**dc.role_boundary_kwargs(), RoleName=BUILD_ROLE, AssumeRolePolicyDocument=json.dumps(codebuild_trust(account)),
-                               Description="Kiloframe: build SageMaker runtime images",
-                               Tags=[{"Key": dc.TAG, "Value": "codebuild-role"}])["Role"]
+        role = iam.create_role(
+            **dc.role_boundary_kwargs(),
+            RoleName=BUILD_ROLE,
+            AssumeRolePolicyDocument=json.dumps(codebuild_trust(account)),
+            Description="Kiloframe: build SageMaker runtime images",
+            Tags=[{"Key": dc.TAG, "Value": "codebuild-role"}],
+        )["Role"]
         fresh = True
         cli.log(f"created IAM role {BUILD_ROLE}")
     changed = fresh or _current_build_policy(iam) != policy
     if changed:
         iam.put_role_policy(RoleName=BUILD_ROLE, PolicyName=BUILD_POLICY, PolicyDocument=json.dumps(policy))
-        cli.log(f"CodeBuild role policy {'created' if fresh else 'updated'}; waiting {propagation_seconds}s for IAM propagation")
+        cli.log(
+            f"CodeBuild role policy {'created' if fresh else 'updated'}; waiting {propagation_seconds}s for IAM propagation"
+        )
         cli.SLEEP(propagation_seconds)
     else:
         cli.log(f"reused IAM role {BUILD_ROLE} (policy unchanged)")
@@ -254,11 +321,18 @@ def ensure_project(cb, *, flavor, role_arn, compute_type, timeout_min, bucket, k
     spec_f = FLAVORS[flavor]
     project = spec_f["project"]
     spec = dict(
-        name=project, description=f"Kiloframe: {flavor} SageMaker runtime image",
+        name=project,
+        description=f"Kiloframe: {flavor} SageMaker runtime image",
         source={"type": "S3", "location": f"{bucket}/{key}", "buildspec": spec_f["buildspec"]},
         artifacts={"type": "NO_ARTIFACTS"},
-        environment={"type": "LINUX_CONTAINER", "image": CODEBUILD_IMAGE, "computeType": compute_type, "privilegedMode": True},
-        serviceRole=role_arn, timeoutInMinutes=timeout_min,
+        environment={
+            "type": "LINUX_CONTAINER",
+            "image": CODEBUILD_IMAGE,
+            "computeType": compute_type,
+            "privilegedMode": True,
+        },
+        serviceRole=role_arn,
+        timeoutInMinutes=timeout_min,
     )
     existing = cb.batch_get_projects(names=[project]).get("projects", [])
     for attempt in range(6):  # a fresh service role may not be assumable for a few seconds
@@ -283,8 +357,15 @@ def is_iam_propagation_failure(msg):
     return "does not allow AWS CodeBuild" in msg or ("not authorized to perform: logs:" in msg)
 
 
-TRANSIENT_MARKERS = ("429 Too Many Requests", "toomanyrequests", "TLS handshake timeout", "i/o timeout",
-                     "connection reset by peer", "502 Bad Gateway", "503 Service Unavailable")
+TRANSIENT_MARKERS = (
+    "429 Too Many Requests",
+    "toomanyrequests",
+    "TLS handshake timeout",
+    "i/o timeout",
+    "connection reset by peer",
+    "502 Bad Gateway",
+    "503 Service Unavailable",
+)
 
 
 def is_transient_failure(msg):
@@ -299,7 +380,9 @@ def build_root_cause(logs, build, limit=200):
     if not (logs and group and stream):
         return ""
     try:
-        events = logs.get_log_events(logGroupName=group, logStreamName=stream, startFromHead=False, limit=limit)["events"]
+        events = logs.get_log_events(logGroupName=group, logStreamName=stream, startFromHead=False, limit=limit)[
+            "events"
+        ]
     except Exception:  # noqa: BLE001 - best effort
         return ""
     lines = [ln.strip() for e in events for ln in e.get("message", "").splitlines()]
@@ -312,7 +395,7 @@ def build_root_cause(logs, build, limit=200):
     # on pip conflicts, include the lines after "The conflict is caused by"
     for i, ln in enumerate(lines):
         if "The conflict is caused by" in ln:
-            picked += [x.split(" ", 1)[-1] for x in lines[i + 1:i + 5] if x]
+            picked += [x.split(" ", 1)[-1] for x in lines[i + 1 : i + 5] if x]
             break
     return " | ".join(picked[-4:])[:900]
 
@@ -322,8 +405,12 @@ def wait_build(cb, build_id, timeout_min, poll=15, logs=None):
     last = None
     while True:
         # local network loss does not affect the cloud build: resume polling when back online instead of failing
-        b = dc.call_retrying_offline(lambda: cb.batch_get_builds(ids=[build_id])["builds"][0],
-                                     what=f"build {build_id}", sleep=cli.SLEEP, log=cli.log)
+        b = dc.call_retrying_offline(
+            lambda: cb.batch_get_builds(ids=[build_id])["builds"][0],
+            what=f"build {build_id}",
+            sleep=cli.SLEEP,
+            log=cli.log,
+        )
         status, phase = b.get("buildStatus"), b.get("currentPhase")
         if (status, phase) != last:
             cli.log(f"build {build_id}: {status} / {phase} ({(time.monotonic() - started) / 60:.0f} min)")
@@ -331,8 +418,13 @@ def wait_build(cb, build_id, timeout_min, poll=15, logs=None):
         if status == "SUCCEEDED":
             return b
         if status in ("FAILED", "FAULT", "STOPPED", "TIMED_OUT"):
-            reasons = [c.get("message") for ph in b.get("phases", []) if ph.get("phaseStatus") == "FAILED"
-                       for c in ph.get("contexts", []) if c.get("message")]
+            reasons = [
+                c.get("message")
+                for ph in b.get("phases", [])
+                if ph.get("phaseStatus") == "FAILED"
+                for c in ph.get("contexts", [])
+                if c.get("message")
+            ]
             link = (b.get("logs") or {}).get("deepLink", "")
             root = build_root_cause(logs, b)
             if root:
@@ -347,26 +439,41 @@ def wait_build(cb, build_id, timeout_min, poll=15, logs=None):
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--flavor", default="video", help=f"{' | '.join(FLAVORS)} (aliases: {', '.join(f'{a}={c}' for a, c in ALIASES.items())})")
+    p.add_argument(
+        "--flavor",
+        default="video",
+        help=f"{' | '.join(FLAVORS)} (aliases: {', '.join(f'{a}={c}' for a, c in ALIASES.items())})",
+    )
     p.add_argument("--region", default=None)
     p.add_argument("--profile", default=None)
     p.add_argument("--bucket", default=None, help="default: sagemaker-<region>-<account> (infra/prepare.py)")
     p.add_argument("--repo", default=None, help="default: kiloframe-<flavor> (e.g. kiloframe-video-plus)")
     p.add_argument("--tag", default=None, help="default: src-<content hash>")
-    p.add_argument("--sglang-image", default=None, help="SGLANG_IMAGE build arg for flavors that use it (pin a supported tag)")
-    p.add_argument("--sdcpp-ref", default=None, help=f"video / video-plus: stable-diffusion.cpp git ref (default {DEFAULT_SDCPP_REF})")
+    p.add_argument(
+        "--sglang-image", default=None, help="SGLANG_IMAGE build arg for flavors that use it (pin a supported tag)"
+    )
+    p.add_argument(
+        "--sdcpp-ref",
+        default=None,
+        help=f"video / video-plus: stable-diffusion.cpp git ref (default {DEFAULT_SDCPP_REF})",
+    )
     p.add_argument("--diffusers-ref", default=None, help="image: diffusers git commit/ref (default: pinned commit)")
-    p.add_argument("--compute-type", default=None,
-                   choices=["BUILD_GENERAL1_LARGE", "BUILD_GENERAL1_XLARGE", "BUILD_GENERAL1_2XLARGE"],
-                   help="default: per flavor (LARGE for image / avatar / music, 2XLARGE for video)")
+    p.add_argument(
+        "--compute-type",
+        default=None,
+        choices=["BUILD_GENERAL1_LARGE", "BUILD_GENERAL1_XLARGE", "BUILD_GENERAL1_2XLARGE"],
+        help="default: per flavor (LARGE for image / avatar / music, 2XLARGE for video)",
+    )
     p.add_argument("--timeout-min", type=int, default=90)
     p.add_argument("--force", action="store_true", help="rebuild even if the tag exists")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
     flavor = canonical(args.flavor)
     if flavor not in FLAVORS:
-        raise cli.UsageError(f"unknown flavor {args.flavor!r}: available {', '.join(FLAVORS)}; extension flavors are registered "
-                             f"only when their directory exists under sagemaker/extensions/")
+        raise cli.UsageError(
+            f"unknown flavor {args.flavor!r}: available {', '.join(FLAVORS)}; extension flavors are registered "
+            f"only when their directory exists under sagemaker/extensions/"
+        )
     args.flavor = flavor
     return args
 
@@ -404,34 +511,58 @@ def main(argv=None):
     key = f"{spec['prefix']}/build/source-{hashlib.sha256(zip_bytes).hexdigest()[:12]}.zip"
     if args.dry_run:
         plan = ([] if repo else [f"create ECR repository {repo_name}"]) + [
-            f"upload build source to s3://{bucket}/{key}", f"create/update IAM role {BUILD_ROLE}",
-            f"create/update CodeBuild project {spec['project']} ({compute})", f"build and push {image_uri}"]
+            f"upload build source to s3://{bucket}/{key}",
+            f"create/update IAM role {BUILD_ROLE}",
+            f"create/update CodeBuild project {spec['project']} ({compute})",
+            f"build and push {image_uri}",
+        ]
         for line in plan:
             cli.log(f"[dry-run] {line}")
         return {**base, "skipped": False, "build_id": None, "dry_run": True, "plan": plan}
 
     if not repo:
-        ecr.create_repository(repositoryName=repo_name, imageScanningConfiguration={"scanOnPush": True},
-                              imageTagMutability="MUTABLE", tags=[{"Key": dc.TAG, "Value": f"{args.flavor}-image"}])
+        ecr.create_repository(
+            repositoryName=repo_name,
+            imageScanningConfiguration={"scanOnPush": True},
+            imageTagMutability="MUTABLE",
+            tags=[{"Key": dc.TAG, "Value": f"{args.flavor}-image"}],
+        )
         cli.log(f"created ECR repository {repo_name}")
     session.client("s3").put_object(Bucket=bucket, Key=key, Body=zip_bytes)
     cli.log(f"uploaded build source s3://{bucket}/{key}")
-    role_arn, _ = ensure_build_role(session.client("iam"), codebuild_policy(part=part, region=region, account=account,
-                                                                            bucket=bucket, repo=repo_name,
-                                                                            project=spec["project"]), account=account)
+    role_arn, _ = ensure_build_role(
+        session.client("iam"),
+        codebuild_policy(
+            part=part, region=region, account=account, bucket=bucket, repo=repo_name, project=spec["project"]
+        ),
+        account=account,
+    )
     cb = session.client("codebuild")
     try:
         logs = session.client("logs")
     except Exception:  # noqa: BLE001
         logs = None
-    project = ensure_project(cb, flavor=args.flavor, role_arn=role_arn, compute_type=compute, timeout_min=args.timeout_min,
-                             bucket=bucket, key=key)
-    env = [{"name": "IMAGE_REPO", "value": repo_name, "type": "PLAINTEXT"},
-           {"name": "IMAGE_TAG", "value": tag, "type": "PLAINTEXT"},
-           *[{"name": k, "value": v, "type": "PLAINTEXT"} for k, v in bargs.items()]]
+    project = ensure_project(
+        cb,
+        flavor=args.flavor,
+        role_arn=role_arn,
+        compute_type=compute,
+        timeout_min=args.timeout_min,
+        bucket=bucket,
+        key=key,
+    )
+    env = [
+        {"name": "IMAGE_REPO", "value": repo_name, "type": "PLAINTEXT"},
+        {"name": "IMAGE_TAG", "value": tag, "type": "PLAINTEXT"},
+        *[{"name": k, "value": v, "type": "PLAINTEXT"} for k, v in bargs.items()],
+    ]
     for attempt in range(3):
-        build = cb.start_build(projectName=project, sourceTypeOverride="S3", sourceLocationOverride=f"{bucket}/{key}",
-                               environmentVariablesOverride=env)["build"]
+        build = cb.start_build(
+            projectName=project,
+            sourceTypeOverride="S3",
+            sourceLocationOverride=f"{bucket}/{key}",
+            environmentVariablesOverride=env,
+        )["build"]
         cli.log(f"started CodeBuild build {build['id']} (typically 15-40 min; first build of a flavor is the slowest)")
         try:
             wait_build(cb, build["id"], args.timeout_min, logs=logs)

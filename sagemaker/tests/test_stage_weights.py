@@ -1,4 +1,5 @@
 """infra/stage_weights.py with fake boto3 session + fake Hugging Face API (no network, no AWS)."""
+
 import io
 import json
 import os
@@ -16,14 +17,36 @@ import stage_weights as sw  # noqa: E402
 FAKE_TOKEN = "hf_FAKE_TOKEN_FOR_TESTS_ONLY"
 
 REPOS = {
-    "Tongyi-MAI/Z-Image-Turbo": ["model_index.json", "transformer/a.safetensors", "text_encoder/b.safetensors", "assets/x.png", "README.md"],
-    "QuantStack/Wan2.2-T2V-A14B-GGUF": ["Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf",
-                                        "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"],
+    "Tongyi-MAI/Z-Image-Turbo": [
+        "model_index.json",
+        "transformer/a.safetensors",
+        "text_encoder/b.safetensors",
+        "assets/x.png",
+        "README.md",
+    ],
+    "QuantStack/Wan2.2-T2V-A14B-GGUF": [
+        "Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf",
+        "Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf",
+        "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+    ],
     "QuantStack/Wan2.2-I2V-A14B-GGUF": ["Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf", "Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf"],
     "city96/umt5-xxl-encoder-gguf": ["umt5-xxl-encoder-Q8_0.gguf", "umt5-xxl-encoder-Q4_K_M.gguf"],
-    "Comfy-Org/Wan_2.1_ComfyUI_repackaged": ["split_files/vae/wan_2.1_vae.safetensors", "split_files/vae/other.safetensors"],
-    "Wan-AI/Wan2.1-I2V-14B-480P": ["config.json", "diffusion_pytorch_model.safetensors", "assets/a.png", "examples/i2v.jpg", "README.md"],
-    "TencentGameMate/chinese-wav2vec2-base": ["config.json", "pytorch_model.bin", "chinese-wav2vec2-base-fairseq-ckpt.pt"],
+    "Comfy-Org/Wan_2.1_ComfyUI_repackaged": [
+        "split_files/vae/wan_2.1_vae.safetensors",
+        "split_files/vae/other.safetensors",
+    ],
+    "Wan-AI/Wan2.1-I2V-14B-480P": [
+        "config.json",
+        "diffusion_pytorch_model.safetensors",
+        "assets/a.png",
+        "examples/i2v.jpg",
+        "README.md",
+    ],
+    "TencentGameMate/chinese-wav2vec2-base": [
+        "config.json",
+        "pytorch_model.bin",
+        "chinese-wav2vec2-base-fairseq-ckpt.pt",
+    ],
     "MeiGen-AI/InfiniteTalk": ["single/infinitetalk.safetensors", "multi/infinitetalk.safetensors"],
     "example/gated-model": ["model_index.json", "variants/fp8/x.safetensors", "transformer/t.safetensors"],
 }
@@ -54,7 +77,11 @@ class Fake:
                 return {}
             if name == "list_objects_v2":
                 keys = sorted(k for k in self.store if k.startswith(kw["Prefix"]))[: kw.get("MaxKeys", 1000)]
-                return {"Contents": [{"Key": k, "Size": len(self.store[k])} for k in keys], "KeyCount": len(keys), "IsTruncated": False}
+                return {
+                    "Contents": [{"Key": k, "Size": len(self.store[k])} for k in keys],
+                    "KeyCount": len(keys),
+                    "IsTruncated": False,
+                }
             if name == "delete_objects":
                 for o in kw["Delete"]["Objects"]:
                     self.store.pop(o["Key"], None)
@@ -77,6 +104,7 @@ class Fake:
                         self.store[plan["dest_prefix"] + sw.MARKER] = json.dumps({"repos": plan["repos"]}).encode()
                 return {"builds": [{"buildStatus": "SUCCEEDED", "currentPhase": "COMPLETED"}]}
             return {}
+
         return f
 
 
@@ -115,7 +143,9 @@ class PlanTests(unittest.TestCase):
         self.assertIn("Wan2.1-I2V-14B-480P/diffusion_pytorch_model.safetensors", dests)
         self.assertIn("chinese-wav2vec2-base/pytorch_model.bin", dests)
         self.assertIn("InfiniteTalk/single/infinitetalk.safetensors", dests)
-        self.assertFalse(any("/assets/" in d or "/examples/" in d or d.endswith((".md", "fairseq-ckpt.pt")) for d in dests))
+        self.assertFalse(
+            any("/assets/" in d or "/examples/" in d or d.endswith((".md", "fairseq-ckpt.pt")) for d in dests)
+        )
         self.assertNotIn("InfiniteTalk/multi/infinitetalk.safetensors", dests)
 
     def test_exact_files_are_flattened_by_basename(self):
@@ -136,7 +166,7 @@ class StageTests(unittest.TestCase):
         s = FakeSession()
         code, last, err = run(["--region", "us-west-2", "--key", "zimage"], s)
         self.assertEqual(code, 0, last)
-        r = json.loads(last[len("MUSE_RESULT "):])
+        r = json.loads(last[len("MUSE_RESULT ") :])
         self.assertEqual(r["weights_s3_uri"], "s3://sagemaker-us-west-2-123456789012/image/weights/zimage/")
         self.assertFalse(r["skipped"])
         ssm = [kw for n, kw in s.calls if n == "put_parameter"][0]
@@ -146,7 +176,9 @@ class StageTests(unittest.TestCase):
         self.assertEqual((tok["type"], tok["value"]), ("PARAMETER_STORE", "/kiloframe/hf-token"))
         # the token value never appears in logs, stdout, build env or uploaded objects
         self.assertNotIn(FAKE_TOKEN, err + last + json.dumps(env))
-        self.assertFalse(any(FAKE_TOKEN.encode() in (v if isinstance(v, bytes) else str(v).encode()) for v in s.store.values()))
+        self.assertFalse(
+            any(FAKE_TOKEN.encode() in (v if isinstance(v, bytes) else str(v).encode()) for v in s.store.values())
+        )
         project = [kw for n, kw in s.calls if n == "create_project"][0]
         self.assertEqual(project["environment"]["computeType"], "BUILD_GENERAL1_LARGE")
         self.assertNotIn("environmentVariables", project["environment"])
@@ -156,7 +188,9 @@ class StageTests(unittest.TestCase):
         run(["--region", "us-west-2", "--key", "zimage"], s)
         doc = json.loads([kw for n, kw in s.calls if n == "put_role_policy"][0]["PolicyDocument"])
         st = {x["Sid"]: x for x in doc["Statement"]}
-        self.assertEqual(st["WeightsWrite"]["Resource"], "arn:aws:s3:::sagemaker-us-west-2-123456789012/image/weights/*")
+        self.assertEqual(
+            st["WeightsWrite"]["Resource"], "arn:aws:s3:::sagemaker-us-west-2-123456789012/image/weights/*"
+        )
         self.assertTrue(st["HfToken"]["Resource"].endswith("parameter/kiloframe/hf-token"))
 
     def test_marker_with_same_revisions_skips(self):
@@ -165,7 +199,7 @@ class StageTests(unittest.TestCase):
         s.store["image/weights/zimage/" + sw.MARKER] = json.dumps({"repos": plan["repos"]}).encode()
         code, last, _ = run(["--region", "us-west-2", "--key", "zimage"], s)
         self.assertEqual(code, 0)
-        self.assertTrue(json.loads(last[len("MUSE_RESULT "):])["skipped"])
+        self.assertTrue(json.loads(last[len("MUSE_RESULT ") :])["skipped"])
         self.assertFalse(any(n == "start_build" for n, _ in s.calls))
 
     def test_force_restages(self):
@@ -184,7 +218,8 @@ class StageTests(unittest.TestCase):
 
         s = FakeSession()
         s.store["video/weights/wan22-a14b-q8/" + sw.MARKER] = json.dumps(
-            {"repos": [{"repo": "QuantStack/Wan2.2-T2V-A14B-GGUF", "revision": "abc"}], "bytes": 5, "files": 4}).encode()
+            {"repos": [{"repo": "QuantStack/Wan2.2-T2V-A14B-GGUF", "revision": "abc"}], "bytes": 5, "files": 4}
+        ).encode()
         orig = fake_hf_get
         try:
             globals()["fake_hf_get"] = offline
@@ -193,7 +228,7 @@ class StageTests(unittest.TestCase):
             globals()["fake_hf_get"] = orig
             sw.HF_GET = orig
         self.assertEqual(code, 0, err)
-        res = json.loads(last[len("MUSE_RESULT "):])
+        res = json.loads(last[len("MUSE_RESULT ") :])
         self.assertTrue(res["skipped"] and res["offline"])
         self.assertTrue(res["weights_s3_uri"].endswith("/video/weights/wan22-a14b-q8/"))
         self.assertNotIn("legacy_prefix", res)
@@ -217,15 +252,22 @@ class StageTests(unittest.TestCase):
 
     def test_gated_repo_error_carries_hint_from_spec_file(self):
         import tempfile
+
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            json.dump({"prefix": "image", "gatedHint": "Accept the licence on the model page",
-                       "sources": [{"repo": "example/gated-model", "ignore": ["variants/*"]}]}, f)
+            json.dump(
+                {
+                    "prefix": "image",
+                    "gatedHint": "Accept the licence on the model page",
+                    "sources": [{"repo": "example/gated-model", "ignore": ["variants/*"]}],
+                },
+                f,
+            )
         try:
             code, last, _ = run(["--region", "us-west-2", "--key", "gated-model", "--spec-file", f.name], FakeSession())
         finally:
             os.unlink(f.name)
         self.assertEqual(code, 1)
-        err = json.loads(last[len("MUSE_ERROR "):])
+        err = json.loads(last[len("MUSE_ERROR ") :])
         self.assertIn("Accept the licence", err["hint"])
 
     def test_spec_file_patterns_apply(self):
@@ -252,38 +294,72 @@ REPOS["someone/my-sdxl"] = ["model_index.json", "unet/u.safetensors", "unet/u.bi
 class CustomListDeleteTests(unittest.TestCase):
     def test_custom_key_destination_and_patterns(self):
         s = FakeSession()
-        code, last, _ = run(["--region", "us-west-2", "--key", "custom-my-sdxl", "--repo", "someone/my-sdxl", "--module", "image",
-                             "--allow-patterns", "*.json,*.safetensors", "--dry-run"], s)
+        code, last, _ = run(
+            [
+                "--region",
+                "us-west-2",
+                "--key",
+                "custom-my-sdxl",
+                "--repo",
+                "someone/my-sdxl",
+                "--module",
+                "image",
+                "--allow-patterns",
+                "*.json,*.safetensors",
+                "--dry-run",
+            ],
+            s,
+        )
         self.assertEqual(code, 0, last)
-        r = json.loads(last[len("MUSE_RESULT "):])
+        r = json.loads(last[len("MUSE_RESULT ") :])
         self.assertEqual(r["weights_s3_uri"], "s3://sagemaker-us-west-2-123456789012/image/weights/custom-my-sdxl/")
         self.assertEqual((r["files"], r["module"]), (2, "image"))
 
     def test_custom_key_music_prefix_and_validation(self):
-        code, last, _ = run(["--region", "us-west-2", "--key", "custom-x", "--repo", "someone/my-sdxl", "--module", "music", "--dry-run"], FakeSession())
+        code, last, _ = run(
+            [
+                "--region",
+                "us-west-2",
+                "--key",
+                "custom-x",
+                "--repo",
+                "someone/my-sdxl",
+                "--module",
+                "music",
+                "--dry-run",
+            ],
+            FakeSession(),
+        )
         self.assertIn("/music/weights/custom-x/", last)
         code, last, _ = run(["--region", "us-west-2", "--key", "custom-x"], FakeSession())
         self.assertEqual(code, 1)
-        code, last, _ = run(["--region", "us-west-2", "--key", "Bad_Key", "--repo", "a/b", "--module", "image"], FakeSession())
+        code, last, _ = run(
+            ["--region", "us-west-2", "--key", "Bad_Key", "--repo", "a/b", "--module", "image"], FakeSession()
+        )
         self.assertEqual(code, 1)
 
     def test_list_complete_and_partial(self):
         s = FakeSession()
         s.store["image/weights/zimage/a.safetensors"] = b"x" * 10
-        s.store["image/weights/zimage/" + sw.MARKER] = json.dumps({"repos": [{"repo": "Tongyi-MAI/Z-Image-Turbo"}], "created": "2026-11-02T00:00:00Z"}).encode()
-        s.store["h3/weights/wan22-a14b-q8/part.gguf"] = b"y" * 5   # pre-rename prefix: still listed
+        s.store["image/weights/zimage/" + sw.MARKER] = json.dumps(
+            {"repos": [{"repo": "Tongyi-MAI/Z-Image-Turbo"}], "created": "2026-11-02T00:00:00Z"}
+        ).encode()
+        s.store["h3/weights/wan22-a14b-q8/part.gguf"] = b"y" * 5  # pre-rename prefix: still listed
         s.store["h3/weights/_staging/wan22-a14b-q8/plan.json"] = b"{}"
         s.store["video/weights/infinitetalk/" + sw.MARKER] = b"{}"
         s.store["yue2/weights/custom-song/" + sw.MARKER] = json.dumps({"repos": []}).encode()
         code, last, _ = run(["--region", "us-west-2", "--list"], s)
-        items = {i["key"]: i for i in json.loads(last[len("MUSE_RESULT "):])["items"]}
+        items = {i["key"]: i for i in json.loads(last[len("MUSE_RESULT ") :])["items"]}
         self.assertEqual(set(items), {"zimage", "wan22-a14b-q8", "infinitetalk", "custom-song"})
         self.assertEqual(items["custom-song"]["module"], "music")
         self.assertTrue(items["custom-song"]["s3_uri"].endswith("/yue2/weights/custom-song/"))
         self.assertEqual(items["infinitetalk"]["module"], "video")
         self.assertTrue(items["zimage"]["complete"])
         self.assertEqual(items["zimage"]["created"], "2026-11-02T00:00:00Z")
-        self.assertEqual((items["wan22-a14b-q8"]["complete"], items["wan22-a14b-q8"]["module"], items["wan22-a14b-q8"]["bytes"]), (False, "video", 5))
+        self.assertEqual(
+            (items["wan22-a14b-q8"]["complete"], items["wan22-a14b-q8"]["module"], items["wan22-a14b-q8"]["bytes"]),
+            (False, "video", 5),
+        )
         self.assertFalse(any(n in ("put_object", "delete_objects") for n, _ in s.calls))
 
     def test_delete_plan_then_yes(self):
@@ -293,11 +369,11 @@ class CustomListDeleteTests(unittest.TestCase):
         s.store["image/weights/_staging/custom-my-sdxl/plan.json"] = b"{}"
         s.store["image/weights/zimage/keep"] = b"k"
         code, last, _ = run(["--region", "us-west-2", "--delete", "--key", "custom-my-sdxl"], s)
-        plan = json.loads(last[len("MUSE_RESULT "):])["plan"]
+        plan = json.loads(last[len("MUSE_RESULT ") :])["plan"]
         self.assertEqual(plan["objects"], 3)
         self.assertIn("image/weights/custom-my-sdxl/a", s.store)
         code, last, _ = run(["--region", "us-west-2", "--delete", "--key", "custom-my-sdxl", "--yes"], s)
-        r = json.loads(last[len("MUSE_RESULT "):])
+        r = json.loads(last[len("MUSE_RESULT ") :])
         self.assertEqual((r["deleted_objects"], r["bytes"]), (3, 7 + 2 + 2))
         self.assertEqual(sorted(s.store), ["image/weights/zimage/keep"])
 
@@ -308,20 +384,31 @@ class SpecFileTests(unittest.TestCase):
     def _write(self, data):
         import json
         import tempfile
+
         f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(data, f)
         f.close()
         return f.name
 
     def test_spec_file_is_normalized(self):
-        path = self._write({"prefix": "video", "sources": [
-            {"repo": "QuantStack/Wan2.2-T2V-A14B-GGUF", "revision": "a" * 40, "files": ["x-Q4_K_M.gguf"]},
-            {"repo": "city96/umt5-xxl-encoder-gguf", "subdir": "t5", "allow": ["*.gguf"]}]})
+        path = self._write(
+            {
+                "prefix": "video",
+                "sources": [
+                    {"repo": "QuantStack/Wan2.2-T2V-A14B-GGUF", "revision": "a" * 40, "files": ["x-Q4_K_M.gguf"]},
+                    {"repo": "city96/umt5-xxl-encoder-gguf", "subdir": "t5", "allow": ["*.gguf"]},
+                ],
+            }
+        )
         spec = sw.load_spec_file(path, "wan22-a14b-q4km")
         self.assertEqual(spec["prefix"], "video")
         # pre-rename prefixes (legacy model configs) map to the module's new prefix
-        self.assertEqual(sw.load_spec_file(self._write({"prefix": "h3", "sources": [{"repo": "a/b"}]}), "clip")["prefix"], "video")
-        self.assertEqual(sw.load_spec_file(self._write({"prefix": "yue2", "sources": [{"repo": "a/b"}]}), "song")["prefix"], "music")
+        self.assertEqual(
+            sw.load_spec_file(self._write({"prefix": "h3", "sources": [{"repo": "a/b"}]}), "clip")["prefix"], "video"
+        )
+        self.assertEqual(
+            sw.load_spec_file(self._write({"prefix": "yue2", "sources": [{"repo": "a/b"}]}), "song")["prefix"], "music"
+        )
         self.assertEqual(spec["sources"][0]["revision"], "a" * 40)
         self.assertEqual(spec["sources"][1]["subdir"], "t5/")
         self.assertEqual(spec["sources"][1]["allow"], ["*.gguf"])
@@ -331,8 +418,12 @@ class SpecFileTests(unittest.TestCase):
         for key in ("wan22-a14b-q8", "Bad_Key", ""):  # built-in key / bad characters
             with self.assertRaises(sw.cli.UsageError, msg=key):
                 sw.load_spec_file(self._write(good), key)
-        for bad in ({"prefix": "nope", "sources": [{"repo": "a/b"}]}, {"prefix": "video", "sources": []},
-                    {"prefix": "video", "sources": [{"subdir": "x"}]}, {"prefix": "video", "sources": [{"repo": "a/b", "subdir": "../x"}]}):
+        for bad in (
+            {"prefix": "nope", "sources": [{"repo": "a/b"}]},
+            {"prefix": "video", "sources": []},
+            {"prefix": "video", "sources": [{"subdir": "x"}]},
+            {"prefix": "video", "sources": [{"repo": "a/b", "subdir": "../x"}]},
+        ):
             with self.assertRaises(sw.cli.UsageError, msg=str(bad)):
                 sw.load_spec_file(self._write(bad), "custom-model")
 
@@ -350,7 +441,7 @@ class LegacyPrefixReuseTests(unittest.TestCase):
         sw.HF_GET = fake_hf_get
 
     def result(self, last):
-        return json.loads(last[len("MUSE_RESULT "):])
+        return json.loads(last[len("MUSE_RESULT ") :])
 
     def test_same_revisions_under_legacy_prefix_are_reused(self):
         s = FakeSession()
@@ -397,6 +488,7 @@ class LegacyPrefixReuseTests(unittest.TestCase):
 
     def test_music_spec_file_reuses_legacy_copy(self):
         import tempfile
+
         spec = {"prefix": "yue2", "sources": [{"repo": "someone/my-sdxl"}]}
         plan = sw.build_plan("custom-song", "main", None, sw.load_spec_file(self._spec(spec), "custom-song"))
         s = FakeSession()
@@ -409,11 +501,14 @@ class LegacyPrefixReuseTests(unittest.TestCase):
             os.unlink(f.name)
         self.assertEqual(code, 0, err)
         r = self.result(last)
-        self.assertEqual((r["weights_s3_uri"], r["legacy_prefix"], r["module"]),
-                         ("s3://sagemaker-us-west-2-123456789012/yue2/weights/custom-song/", "yue2", "music"))
+        self.assertEqual(
+            (r["weights_s3_uri"], r["legacy_prefix"], r["module"]),
+            ("s3://sagemaker-us-west-2-123456789012/yue2/weights/custom-song/", "yue2", "music"),
+        )
 
     def _spec(self, data):
         import tempfile
+
         f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(data, f)
         f.close()
@@ -465,6 +560,7 @@ class LegacyPrefixReuseTests(unittest.TestCase):
 class PinnedRevisionTests(unittest.TestCase):
     def test_every_builtin_source_is_pinned_to_a_commit(self):
         import re as _re
+
         for key, spec in sw.KEYS.items():
             for src in spec["sources"]:
                 self.assertRegex(src.get("revision", ""), _re.compile(r"^[0-9a-f]{40}$"), f"{key}: {src['repo']}")

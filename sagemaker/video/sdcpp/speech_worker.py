@@ -1,5 +1,6 @@
 """Speech worker (runs under /opt/venv-speech/bin/python): one JSON request per stdin line → one JSON result per
 stdout line. Logs go to stderr. Started lazily by serve.py and kept alive between jobs (models are not)."""
+
 import json
 import logging
 import os
