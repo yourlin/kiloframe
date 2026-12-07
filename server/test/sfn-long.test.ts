@@ -12,6 +12,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 
 const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-sfn-long-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
@@ -26,12 +28,14 @@ const { handleStep, MEDIA_NODES, TASK_SLOTS } = await import('../src/sfn/step.ts
 const { workflowDefinition } = await import('../src/sfn/definition.ts');
 const { setReviewSfnClient } = await import('../src/sfn/review.ts');
 const { sweepInferenceCallbacks } = await import('../src/sfn/sweep.ts');
-const { submitReview } = await import('../src/human.ts');
+const { submitReview, RetryUpstreamError } = await import('../src/human.ts');
 const { DetachedError, ParkedError } = await import('../src/providers/types.ts');
 const { inferenceIdOf } = await import('../src/providers/sagemaker.ts');
 const { MemorySemaphore, semaphore: vendorSlots } = await import('../src/semaphore.ts');
 const { updateSettings } = await import('../src/settings.ts');
 const { FakeSfn } = await import('./fake-sfn.ts');
+const { createSession } = await import('../src/auth.ts');
+const { registerRoutes } = await import('../src/routes.ts');
 type WorkflowGraph = import('@kiloframe/shared').WorkflowGraph;
 type NodeRunState = import('@kiloframe/shared').NodeRunState;
 
@@ -153,13 +157,13 @@ async function rawTask(graph: WorkflowGraph, title = 'Raw') {
   return id;
 }
 
-/** submitReview as a route on another instance calls it: cloud mode and the state machine set (the repo stays SQLite) */
-async function submitAsCloud(taskId: string, nodeId: string, d: Parameters<typeof submitReview>[2]) {
+/** As on another cloud instance: cloud mode and the state machine set (the repo stays SQLite) */
+async function asCloud<T>(fn: () => Promise<T>) {
   const saved = { mode: process.env.KILOFRAME_MODE, sm: process.env.KILOFRAME_STATE_MACHINE };
   process.env.KILOFRAME_MODE = 'cloud';
   process.env.KILOFRAME_STATE_MACHINE = SM;
   try {
-    return await submitReview(taskId, nodeId, d);
+    return await fn();
   } finally {
     if (saved.mode === undefined) delete process.env.KILOFRAME_MODE;
     else process.env.KILOFRAME_MODE = saved.mode;
@@ -167,6 +171,16 @@ async function submitAsCloud(taskId: string, nodeId: string, d: Parameters<typeo
     else process.env.KILOFRAME_STATE_MACHINE = saved.sm;
   }
 }
+/** submitReview as a route on another instance calls it */
+const submitAsCloud = (taskId: string, nodeId: string, d: Parameters<typeof submitReview>[2]) =>
+  asCloud(() => submitReview(taskId, nodeId, d));
+
+/** The review route (registered as on this machine; the calls run as in the cloud) */
+const routes = Fastify();
+await routes.register(cookie);
+await registerRoutes(routes);
+test.after(() => routes.close());
+const routeHeaders = { cookie: `kf_sid=${await createSession(userId)}` };
 
 const reviewGraph = (timeoutHours: number): WorkflowGraph => ({
   nodes: [
@@ -189,8 +203,8 @@ test('human review: the node parks, its token waits in the repository, a decisio
   // Not waiting: refused
   assert.equal(await submitAsCloud(id, 'txt', { decision: 'approve' }), false);
   assert.equal(await submitAsCloud(id, 'rv', { decision: 'approve', value: 'edited draft', reviewer: 'ann' }), true);
-  // Decided already: a second decision is refused
-  assert.equal(await submitAsCloud(id, 'rv', { decision: 'reject' }), false);
+  // Decided already: a second decision is refused as a conflict
+  assert.equal(await submitAsCloud(id, 'rv', { decision: 'reject' }), 'decided');
   const ex = await execution(id);
   await ex.done;
   assert.equal(ex.status, 'SUCCEEDED', JSON.stringify(ex.error));
@@ -204,6 +218,37 @@ test('human review: the node parks, its token waits in the repository, a decisio
     ['node:review', 'park:notified', 'node:succeeded'],
   );
   assert.equal(sfn.waiting, 0);
+});
+
+test('human review: two decisions at the same moment -> the first lands, the second gets a 409 conflict', async () => {
+  const { execution } = cloud();
+  const id = await tasks.createTask({ projectId, graph: reviewGraph(24), title: 'Race', source: 'test', userId });
+  await until(async () => (await states(id)).rv?.review?.status === 'waiting');
+  // Both pass the "waiting, undecided" read before either writes: only the conditional write tells them apart
+  const results = await Promise.all([
+    submitAsCloud(id, 'rv', { decision: 'approve', value: 'from ann', reviewer: 'ann' }),
+    submitAsCloud(id, 'rv', { decision: 'reject', comment: 'no', reviewer: 'bob' }),
+  ]);
+  assert.deepEqual([...results].sort(), ['decided', true].sort());
+  const winner = results[0] === true ? 'ann' : 'bob';
+  const ex = await execution(id);
+  await ex.done;
+  const st = await states(id);
+  assert.equal(st.rv.review?.reviewer, winner, 'the decision that landed is the one applied');
+  assert.equal(st.rv.review?.status, winner === 'ann' ? 'approved' : 'rejected');
+  // Through the route: a decision after another one is a 409 with its own message, in the user's language
+  for (const [lang, re] of [
+    ['en', /^Someone else already submitted a decision for this review/],
+    ['zh', /^该节点已有其他人提交了审核决定/],
+  ] as const) {
+    await repo.users.update(userId, { prefs_json: JSON.stringify({ language: lang }) });
+    const res = await asCloud(() =>
+      routes.inject({ method: 'POST', url: `/api/tasks/${id}/review/rv`, headers: routeHeaders, payload: { decision: 'approve' } }),
+    );
+    assert.equal(res.statusCode, 409);
+    assert.match(res.json().error, re);
+  }
+  await repo.users.update(userId, { prefs_json: '{}' });
 });
 
 test('human review: no decision in time -> Review times out, the node records it and the task fails', async () => {
@@ -258,6 +303,68 @@ test('quality check: re-roll through the Reroll loop N times, then handed to a p
   assert.equal(ex.status, 'SUCCEEDED', JSON.stringify(ex.error));
   assert.equal((await repo.tasks.get(id))!.status, 'succeeded');
   assert.match(String(((await states(id)).qc.outputs as any).report), /Human decision: let through/);
+});
+
+// A check that passes or asks for a re-roll by a script, one entry per run of the node in the task
+const qcScript = new Map<string, boolean[]>();
+const qcRuns = new Map<string, number>();
+tasks.EXECUTORS['test.qc'] = async (ctx) => {
+  const key = `${ctx.taskId}:${ctx.nodeId}`;
+  const run = qcRuns.get(key) ?? 0;
+  qcRuns.set(key, run + 1);
+  if (qcScript.get(ctx.nodeId)![run] === false) throw new RetryUpstreamError(`${ctx.nodeId} failed`, (ctx.state.attempts ?? 0) + 1);
+  return { value: ctx.inputs.value };
+};
+test.after(() => delete tasks.EXECUTORS['test.qc']);
+
+test('quality check inside a re-roll re-rolls too (iteratively, as on this machine) instead of failing the task', async () => {
+  // gen -> inner -> outer -> save: the outer check fails once; in its re-roll the inner check fails once
+  qcScript.set('inner', [true, false, true]).set('outer', [false, true]);
+  const graph = (): WorkflowGraph => ({
+    nodes: [
+      node('gen', 'image.generate', { prompt: 'cat', model_id: 'Tongyi-MAI/Z-Image-Turbo', num_images: 1, seed: 1 }),
+      node('inner', 'test.qc'),
+      node('outer', 'test.qc'),
+      node('save', 'output.save', { name: 'x' }),
+    ],
+    edges: [edge('gen', 'image', 'inner', 'value'), edge('inner', 'value', 'outer', 'value'), edge('outer', 'value', 'save', 'media')],
+  });
+  const runs = (id: string) => ['inner', 'outer'].map((n) => qcRuns.get(`${id}:${n}`));
+
+  const { sfn, execution } = cloud();
+  const id = await rawTask(graph(), 'Nested QC');
+  const ex = await execution(id);
+  await ex.done;
+  assert.equal(ex.status, 'SUCCEEDED', JSON.stringify(ex.error));
+  assert.equal((await repo.tasks.get(id))!.status, 'succeeded');
+  assert.equal(await repo.assets.countByTask(id, ['image']), 3, '1 original + the outer re-roll + the inner re-roll');
+  assert.deepEqual(runs(id), [3, 2]);
+  assert.deepEqual(
+    sfn.steps.filter((s) => s.action === 'node').map((s) => `${s.nodeId}:${s.answer}`),
+    [
+      'gen:succeeded',
+      'inner:succeeded',
+      'outer:reroll', // the check fails: gen and inner run again in the Reroll loop
+      'gen:succeeded',
+      'inner:deferred', // inside the loop the inner check fails: gen reset, left pending
+      'outer:reroll', // back from the loop, gen and inner are pending: through the loop again
+      'gen:succeeded',
+      'inner:succeeded',
+      'outer:succeeded',
+      'save:succeeded',
+    ],
+  );
+  const st = await states(id);
+  assert.equal(st.inner.attempts, 1);
+  assert.equal(st.outer.attempts, 1);
+
+  // The same graph on this machine: the same runs and re-rolls
+  tasks.setTaskRunner(undefined);
+  const local = await rawTask(graph(), 'Nested QC local');
+  await until(async () => ['succeeded', 'failed'].includes((await repo.tasks.get(local))!.status));
+  assert.equal((await repo.tasks.get(local))!.status, 'succeeded', (await repo.tasks.get(local))!.error ?? '');
+  assert.equal(await repo.assets.countByTask(local, ['image']), 3);
+  assert.deepEqual(runs(local), [3, 2]);
 });
 
 test('input with fromTaskId: polled through Wait states until the other task succeeds, then its asset', async () => {

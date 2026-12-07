@@ -7,12 +7,16 @@
 //   external services (params.source)   submit, then one poll per step with a Wait in between (ParkedError poll)
 //   input.* with fromTaskId             one look per step with a Wait in between until the other task is done
 //   human.review, quality.check -> human  park until a decision (Review state, token in the repository: ./review.ts)
-//   quality.check re-roll               the reset nodes run again in the Reroll loop, then the check again
+//   quality.check re-roll               the reset nodes run again in the Reroll loop, then the check again. A check
+//                                       inside that loop re-rolls by resetting its own upstream and deferring
+//                                       (the loop does not nest): the outer check then sends the nodes left pending
+//                                       through the loop again, until all of them succeeded (as the local scheduler
+//                                       re-runs whatever is pending)
 //   motion.scene                        a render that is not cached runs in the Render state (render Lambda / Fargate)
 //   agent.*                             one agent turn, capped below the step's limit (tasks.ts AGENT_STEP_MAX_MS)
 // Nodes that need ffmpeg (MEDIA_NODES) are forwarded to the media step Lambda: the same handler in the media image.
 import { SendTaskFailureCommand, SendTaskSuccessCommand } from '@aws-sdk/client-sfn';
-import type { NodeRunState, WorkflowGraph } from '@kiloframe/shared';
+import { dependencyEdges, type NodeRunState, type WorkflowGraph } from '@kiloframe/shared';
 import { json, now, repo } from '../repo/index.ts';
 import { getSettings } from '../settings.ts';
 import { loadTaskLang, tl } from '../lang.ts';
@@ -92,7 +96,13 @@ export class TaskGoneError extends Error {}
 export type NodeStepResult =
   | { status: 'succeeded' | 'waiting'; state: NodeRunState }
   | { status: 'parked'; state: NodeRunState; park: Park }
-  | { status: 'reroll'; state: NodeRunState; layers: string[][] };
+  | { status: 'reroll'; state: NodeRunState; layers: string[][] }
+  /** Inside a re-roll: the node did not run (a dependency is pending again) or reset its upstream; it stays pending */
+  | { status: 'deferred'; state: NodeRunState };
+
+/** The given nodes in topological layers (their dependency order in the task's graph) */
+const layersOf = (graph: WorkflowGraph, ids: string[]) =>
+  topoLayers({ nodes: graph.nodes.filter((n) => ids.includes(n.id)), edges: graph.edges }) ?? [ids];
 
 export async function runNodeStep(
   taskId: string,
@@ -108,6 +118,29 @@ export async function runNodeStep(
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
   // Answered already (a retry of the step, or the notification raced the step that collected the result)
   if (states[nodeId]?.status === 'succeeded') return { status: 'succeeded', state: states[nodeId] };
+
+  // Re-rolls inside a re-roll, iteratively: a check in the Reroll loop that re-rolls resets its upstream to pending.
+  // The nodes after it in the loop then wait (deferred), and the outer check, back from the loop, sends whatever of its
+  // upstream is pending through the loop again before it checks
+  const deps = dependencyEdges(graph);
+  const notDone = (id: string) => states[id]?.status !== 'succeeded';
+  if (opts.nested) {
+    if (deps.some((e) => e.target === nodeId && notDone(e.source)))
+      return { status: 'deferred', state: states[nodeId] ?? { status: 'pending' } };
+  } else if (opts.previous?.status === 'reroll') {
+    const upstream = new Set<string>();
+    const stack = [nodeId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      for (const e of deps)
+        if (e.target === id && !upstream.has(e.source)) {
+          upstream.add(e.source);
+          stack.push(e.source);
+        }
+    }
+    const pending = [...upstream].filter(notDone);
+    if (pending.length) return { status: 'reroll', state: states[nodeId], layers: layersOf(graph, pending) };
+  }
 
   // Writes of this node's state, in call order; progress updates are throttled with a trailing write
   let writes: Promise<unknown> = Promise.resolve();
@@ -150,29 +183,28 @@ export async function runNodeStep(
     started: (id) => void repo.tasks.update(taskId, { current_node: id }).catch(() => {}),
     changed: (_id, force) => changed(force),
     previous: opts.previous,
-    // A check inside a re-roll does not re-roll again (the state machine's Reroll loop does not nest): it fails
-    retryUpstream: opts.nested
-      ? undefined
-      : (qcId, err) => {
-          const plan = planReroll(graph, qcId);
-          if (!plan) return false;
-          resetForReroll(taskId, states, qcId, plan.reset, err.attempt);
-          const graph_json = JSON.stringify(graph);
-          const others = [...plan.reset].filter((id) => id !== qcId);
-          writes = writes
-            .then(async () => {
-              await repo.tasks.update(taskId, { graph_json });
-              for (const id of others) await repo.tasks.setNodeState(taskId, id, states[id], { whileRunning: true });
-            })
-            .catch((e) => console.error(`[sfn] ${taskId}/${qcId}: re-roll not written: ${(e as Error).message}`));
-          void log(taskId, rerollMessage(taskId, err.attempt, plan.gens), 'warn', qcId);
-          rerolled = topoLayers({ nodes: graph.nodes.filter((n) => others.includes(n.id)), edges: graph.edges }) ?? [others];
-          return true;
-        },
+    // Inside a re-roll the reset nodes are left pending (deferred) for the outer check to run again (see above)
+    retryUpstream: (qcId, err) => {
+      const plan = planReroll(graph, qcId);
+      if (!plan) return false;
+      resetForReroll(taskId, states, qcId, plan.reset, err.attempt);
+      const graph_json = JSON.stringify(graph);
+      const others = [...plan.reset].filter((id) => id !== qcId);
+      writes = writes
+        .then(async () => {
+          await repo.tasks.update(taskId, { graph_json });
+          for (const id of others) await repo.tasks.setNodeState(taskId, id, states[id], { whileRunning: true });
+        })
+        .catch((e) => console.error(`[sfn] ${taskId}/${qcId}: re-roll not written: ${(e as Error).message}`));
+      void log(taskId, rerollMessage(taskId, err.attempt, plan.gens), 'warn', qcId);
+      rerolled = layersOf(graph, others);
+      return true;
+    },
   };
   let rerolled: string[][] | null = null;
   try {
     await executeNode(run, nodeId);
+    if (rerolled && opts.nested) return { status: 'deferred', state: states[nodeId] };
     if (rerolled) return { status: 'reroll', state: states[nodeId], layers: rerolled };
     return { status: 'succeeded', state: states[nodeId] };
   } catch (e) {
@@ -251,6 +283,7 @@ export async function handleStep(event: StepEvent, deps: StepDeps): Promise<{ st
             : { status: p.kind === 'review' ? 'review' : 'wait', seconds: Math.max(1, Math.ceil(p.seconds)) },
       };
     } else if (r.status === 'reroll') answer = { output: { status: 'reroll', layers: r.layers } };
+    else if (r.status === 'deferred') answer = { output: { status: 'deferred' } };
     else answer = { output: { status: 'succeeded' } };
   } catch (e) {
     answer = { error: e instanceof CancelledError ? NODE_CANCELLED : NODE_FAILED, cause: (e as Error).message || String(e) };

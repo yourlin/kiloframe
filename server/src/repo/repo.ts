@@ -208,13 +208,15 @@ export interface Repo {
     /**
      * Replace one node's entry in node_states_json, keeping what concurrent writers changed in the other entries (cloud
      * task steps run the nodes of a layer in parallel, each in its own Lambda). The merged states; undefined when the
-     * task is gone, or `whileRunning` and the task is not running (a step finishing after its task was cancelled).
+     * task is gone, or `whileRunning` and the task is not running (a step finishing after its task was cancelled), or
+     * `onlyIf` refused the node's current entry. `onlyIf` is checked against the entry the write replaces, atomically
+     * with it: of two writers whose check passes on the same entry, only one writes (a conditional write).
      */
     setNodeState(
       id: string,
       nodeId: string,
       state: NodeRunState,
-      opts?: { whileRunning?: boolean },
+      opts?: { whileRunning?: boolean; onlyIf?: (current: NodeRunState | undefined) => boolean },
     ): Promise<Record<string, NodeRunState> | undefined>;
     /** Atomically take the oldest queued task: it comes back already 'running' (started_at kept when set) */
     claimNextQueued(now: number): Promise<TaskRow | undefined>;

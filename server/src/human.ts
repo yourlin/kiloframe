@@ -82,9 +82,10 @@ const isMedia = (v: unknown): v is MediaRef => !!v && typeof v === 'object' && '
 
 /**
  * Submit a human decision (API call). Returns false if the node isn't currently waiting. In the cloud (a state machine
- * runs the tasks) the decision goes to the node's state and the waiting execution is resumed, from any instance.
+ * runs the tasks) the decision goes to the node's state and the waiting execution is resumed, from any instance; there
+ * a decision submitted after another one returns 'decided'.
  */
-export async function submitReview(taskId: string, nodeId: string, d: ReviewDecision): Promise<boolean> {
+export async function submitReview(taskId: string, nodeId: string, d: ReviewDecision): Promise<boolean | 'decided'> {
   if (optionalCloudSetting('STATE_MACHINE')) {
     const { submitCloudReview } = await import('./sfn/review.ts');
     return submitCloudReview(taskId, nodeId, d);

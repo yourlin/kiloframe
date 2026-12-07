@@ -52,6 +52,12 @@ export interface BlobStore {
    * only: a SageMaker async result into media/). False when the store cannot (another bucket): download it instead
    */
   importObject?(bucket: string, srcKey: string, key: string): Promise<boolean>;
+  /**
+   * The other way: copy a stored object to a key of the same bucket outside the store (S3 store only: a SageMaker
+   * input under its conditions/ prefix), server-side. False when it cannot (another bucket, no such object, a local
+   * file at that key this store did not write or download): upload the file instead
+   */
+  exportObject?(key: string, bucket: string, destKey: string): Promise<boolean>;
 }
 
 export type KeyScope = 'p' | 'u' | 'admin';

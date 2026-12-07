@@ -181,6 +181,25 @@ export class S3BlobStore implements BlobStore {
     return true;
   }
 
+  /**
+   * Server-side copy of a stored object to another key of this bucket outside media/ (a SageMaker input). A local file
+   * at the key that is not this store's copy of the object (a file a node just wrote) may differ from it: false, so the
+   * caller uploads that file. shortcut: one CopyObject call copies at most 5 GB, as importObject
+   */
+  async exportObject(key: string, bucket: string, destKey: string) {
+    if (bucket !== this.bucket) return false;
+    if (fs.existsSync(this.cache.pathOf(key)) && !this.cached.has(key)) return false;
+    try {
+      await this.client.send(
+        new CopyObjectCommand({ Bucket: this.bucket, Key: destKey, CopySource: `${this.bucket}/${encodeKey(this.objectKey(key))}` }),
+      );
+    } catch (e) {
+      if (notFound(e)) return false;
+      throw e;
+    }
+    return true;
+  }
+
   async list(prefix: string): Promise<BlobEntry[]> {
     const base = MEDIA_PREFIX + folderPrefix(prefix);
     const out: BlobEntry[] = [];

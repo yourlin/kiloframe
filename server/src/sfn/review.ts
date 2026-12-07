@@ -21,21 +21,33 @@ export function setReviewSfnClient(c: SfnClientLike | null) {
   client = c;
 }
 
-const waitingState = async (taskId: string, nodeId: string) => {
+const nodeState = async (taskId: string, nodeId: string) => {
   const t = await repo.tasks.get(taskId);
-  if (t?.status !== 'running') return null;
-  const st = json<Record<string, NodeRunState>>(t.node_states_json, {})[nodeId];
-  return st?.status === 'running' && st.review?.status === 'waiting' ? st : null;
+  return t ? { running: t.status === 'running', st: json<Record<string, NodeRunState>>(t.node_states_json, {})[nodeId] } : null;
 };
+const isWaiting = (st: NodeRunState | undefined): st is NodeRunState => st?.status === 'running' && st.review?.status === 'waiting';
+const waitingState = async (taskId: string, nodeId: string) => {
+  const n = await nodeState(taskId, nodeId);
+  return n?.running && isWaiting(n.st) ? n.st : null;
+};
+/** Someone decided already: a decision is waiting to be applied, or the review was approved / rejected with it */
+const isDecided = (st: NodeRunState | undefined) =>
+  !!st && ((isWaiting(st) && !!st.reviewDecision) || st.review?.status === 'approved' || st.review?.status === 'rejected');
 
-/** A decision on a waiting review: false when the node is not waiting (or decided already) */
-export async function submitCloudReview(taskId: string, nodeId: string, d: ReviewDecision): Promise<boolean> {
-  const st = await waitingState(taskId, nodeId);
-  if (!st || st.reviewDecision) return false;
-  // shortcut: two decisions at the same moment both pass the check above and the later write wins; a conditional
-  // write on the node state would make the first one win
-  st.reviewDecision = { ...d, value: st.review!.allowEdit ? d.value : undefined };
-  if (!(await repo.tasks.setNodeState(taskId, nodeId, st, { whileRunning: true }))) return false;
+/**
+ * A decision on a waiting review: false when the node is not waiting, 'decided' when another decision was submitted
+ * first (the write is conditional on the node still having none, so of two at the same moment only the first lands)
+ */
+export async function submitCloudReview(taskId: string, nodeId: string, d: ReviewDecision): Promise<boolean | 'decided'> {
+  const n = await nodeState(taskId, nodeId);
+  if (isDecided(n?.st)) return 'decided';
+  const st = n?.running && isWaiting(n.st) ? n.st : null;
+  if (!st) return false;
+  const next = { ...st, reviewDecision: { ...d, value: st.review!.allowEdit ? d.value : undefined } };
+  const undecided = (cur: NodeRunState | undefined) =>
+    isWaiting(cur) && cur.review!.requestedAt === st.review!.requestedAt && !cur.reviewDecision;
+  if (!(await repo.tasks.setNodeState(taskId, nodeId, next, { whileRunning: true, onlyIf: undecided })))
+    return isDecided((await nodeState(taskId, nodeId))?.st) ? 'decided' : false;
   const cb = await repo.taskCallbacks.take(reviewKey(taskId, nodeId), now());
   if (cb) await answerToken((client ??= new SFNClient({})), cb.token, { output: { status: 'notified' } });
   return true;

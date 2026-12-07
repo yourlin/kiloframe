@@ -150,6 +150,8 @@ export class AgentProcess implements AgentRunner {
   }
 
   private handshake(exited: Promise<never>) {
+    let timer: NodeJS.Timeout | undefined;
+    // The timeout is cleared once the handshake settles: a pending 120 s timer kept the process alive after the agent answered
     return Promise.race([
       this.conn.agent.request('initialize', {
         protocolVersion: acp.PROTOCOL_VERSION,
@@ -157,10 +159,10 @@ export class AgentProcess implements AgentRunner {
         clientInfo: { name: 'kiloframe', title: 'Kiloframe', version: '0.3.0' },
       }),
       exited,
-      new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error('agent initialize timed out (120s). Is the command installed / logged in?')), 120_000),
-      ),
-    ]);
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => rej(new Error('agent initialize timed out (120s). Is the command installed / logged in?')), 120_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
   }
 
   async newSession(scope?: ToolScope): Promise<{ session: ActiveSession; token?: string }> {
