@@ -301,13 +301,15 @@ test('external service: submit step, then one poll per step with Wait states in 
   spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=64x36', '-frames:v', '1', png]);
   let submits = 0;
   let polls = 0;
+  let looked = false;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const j = (o: unknown) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
     if (url.startsWith('https://queue.fal.run/bytedance/seedream/v5/lite/text-to-image')) {
       submits++;
       return j({ request_id: 'r1', status_url: 'https://queue.fal.run/s/r1/status', response_url: 'https://queue.fal.run/s/r1' });
     }
-    if (url.endsWith('/status')) return j({ status: ++polls < 3 ? 'IN_PROGRESS' : 'COMPLETED' });
+    // Running until the test has looked at the held place, then done on the next poll
+    if (url.endsWith('/status')) return j({ status: ++polls < 3 || !looked ? 'IN_PROGRESS' : 'COMPLETED' });
     if (url === 'https://queue.fal.run/s/r1') return j({ images: [{ url: 'https://cdn.example/out.png', width: 64, height: 36 }] });
     if (url === 'https://cdn.example/out.png') return new Response(fs.readFileSync(png), { headers: { 'content-type': 'image/png' } });
     throw new Error(`unexpected ${url}`);
@@ -323,18 +325,22 @@ test('external service: submit step, then one poll per step with Wait states in 
     source: 'test',
     userId,
   });
-  await until(async () => polls === 1);
+  await until(async () => polls >= 1 || (await repo.tasks.get(id))!.status !== 'running').catch(() => {});
+  const t1 = (await repo.tasks.get(id))!;
+  assert.ok(polls >= 1, `task ${t1.status}: ${t1.error ?? ''} ${JSON.stringify((await states(id)).gen)}`);
   // Between polls the vendor place is held by the node's name, not by a running step
   assert.equal(await vendorSlots.hold('saas:fal:image', 1, 'someone-else', 60_000), false);
+  looked = true;
   const ex = await execution(id);
   await ex.done;
   assert.equal(ex.status, 'SUCCEEDED', JSON.stringify(ex.error));
   assert.equal(submits, 1, 'submitted once');
-  assert.equal(polls, 3);
-  assert.deepEqual(
-    sfn.steps.map((s) => s.answer),
-    ['wait', 'wait', 'wait', 'succeeded'],
-  );
+  assert.ok(polls >= 3);
+  // The submit step and one step per poll still running, each followed by a Wait; the last poll collects
+  const answers = sfn.steps.map((s) => s.answer);
+  assert.equal(answers.at(-1), 'succeeded');
+  assert.equal(answers.length, polls + 1);
+  assert.ok(answers.slice(0, -1).every((a) => a === 'wait'));
   assert.ok(sfn.waits.length >= 3 && sfn.waits.every((w) => w >= 1));
   assert.equal((await repo.assets.listByTask(id)).filter((a) => a.kind === 'image').length, 1);
   assert.equal((await states(id)).gen.resume, undefined);
