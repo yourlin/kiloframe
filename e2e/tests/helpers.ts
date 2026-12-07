@@ -87,8 +87,12 @@ export async function openCanvas(page: Page, workflowId: string) {
   await page.goto(`/workflows/${workflowId}`);
   // A workflow never opened before redirects to its guided view; switch from there (clicking earlier races the redirect)
   await expect(page).toHaveURL(new RegExp(`/workflows/${workflowId}/guide$`));
-  await page.locator('.kf-mode-switch').getByText('Workflow', { exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/workflows/${workflowId}$`));
+  // On the CI runner a click right after the guided view renders is sometimes ignored (seen on GitHub Actions, never
+  // locally): click again until the canvas opens
+  await expect(async () => {
+    if (/\/guide$/.test(page.url())) await page.locator('.kf-mode-switch').getByText('Workflow', { exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/workflows/${workflowId}$`), { timeout: 3_000 });
+  }).toPass({ timeout: 30_000 });
   await expect(page.getByRole('application')).toBeVisible();
 }
 
