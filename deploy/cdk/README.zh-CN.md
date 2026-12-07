@@ -23,15 +23,56 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 ## 部署步骤（由你执行）
 
-1. **镜像**：API 镜像按 arm64 构建，把 Lambda Web Adapter 装成扩展（`COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:<版本> /lambda-adapter /opt/extensions/lambda-adapter`），服务监听 8080 端口（stack 会设 `KILOFRAME_PORT`）。推到 ECR；有 Agent 镜像的话一起推。
-2. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`；`media.key` 放进 Secrets Manager 给 API 签 Cookie，不要提交到仓库。
-3. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。
-4. **证书**（只在用自定义域名时）：在 CloudFront 所需区域的 ACM 申请或导入并完成验证。
-5. **Bootstrap** 两个区域各一次：`pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`。
-6. **检查改动**：`pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... ...`（或设置 `KILOFRAME_CDK_*` 环境变量）。
-7. **部署**：`pnpm --filter @kiloframe/cdk exec cdk deploy --all <同样的参数>`。
-8. **前端**：`pnpm build`，再 `aws s3 sync web/dist s3://<FrontendBucketName> --delete`。前端桶没有 VPC 条件，可以从本机同步（主桶和表从 VPC 外只接受 `opsRoleArn`）。
-9. **DNS**：把 `domainName` 指向输出 `DistributionDomainName`。
+所有命令都在仓库根目录、用你自己的凭证执行。`<account>` 和 `<region>` 换成你的，这里不假定任何账号或区域。
+
+1. **ECR 仓库**（一次）：`aws ecr create-repository --repository-name kiloframe-api --image-scanning-configuration scanOnPush=true --region <region>`。
+2. **API 镜像**：[`server/lambda/Dockerfile`](../../server/lambda/Dockerfile) 构建 linux/arm64 的 API 镜像：只含 `server/`
+   和 `shared/` 及生产依赖，Lambda Web Adapter 装成扩展（固定版本），`KILOFRAME_MODE=cloud`；不含前端、ffmpeg 和 Python。
+   在 x86 机器上 buildx 会用 QEMU 模拟 arm64，慢但可用：
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile -t kiloframe-api:<tag> --load .
+   ```
+
+   `--provenance=false` 让推上去的是单个镜像清单，Lambda 能直接用。
+
+3. **推送**：
+
+   ```
+   aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
+   docker tag kiloframe-api:<tag> <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-api:<tag>
+   docker push <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-api:<tag>
+   ```
+
+   每次构建用新 tag（或推送后的 `@sha256:` 摘要）作 `apiImageUri`：Lambda 在函数更新时才解析镜像，沿用旧 tag 不会换上新镜像。
+   有 Agent 镜像的话同样推。
+
+4. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`；`media.key` 放进 Secrets Manager 给 API 签 Cookie，不要提交到仓库。
+5. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。
+6. **证书**（只在用自定义域名时）：在 CloudFront 所需区域的 ACM 申请或导入并完成验证。
+7. **Bootstrap** 两个区域各一次：`pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`。
+8. **检查改动**：`pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... -c apiImageUri=... ...`（或设置 `KILOFRAME_CDK_*` 环境变量）。
+9. **部署**：`pnpm --filter @kiloframe/cdk exec cdk deploy --all <同样的参数>`。
+10. **前端**：`pnpm build`，再 `scripts/upload-web.sh <FrontendBucketName>`（末尾加 `--dryrun` 只看不传，或加 `--profile <name>`）。
+    `web/dist/assets/*` 带 `Cache-Control: public, max-age=31536000, immutable` 上传，其余文件（`index.html` 最后传）带
+    `no-cache`，和本机服务发的响应头一致。旧的带哈希文件留在桶里，已打开的页面还能加载；不再构建出来的其他文件会删掉。
+    不用做缓存失效：`/*` 的缓存策略遵守 `no-cache`（`index.html` 最多缓存最小 TTL 一秒）。前端桶没有 VPC 条件，可以从本机上传
+    （主桶和表从 VPC 外只接受 `opsRoleArn`）。
+11. **DNS**：把 `domainName` 指向输出 `DistributionDomainName`。
+
+发布新的 API 版本：用新 tag 重做第 2、3、9 步；发布新的前端：第 10 步。
+
+### 请求怎样到达 API
+
+- CloudFront `/api/*` → VPC Origin → 内部 ALB（HTTP 80，空闲超时 120 秒）→ API Lambda（超时 120 秒）→ Lambda Web Adapter →
+  `127.0.0.1:8080` 上的 Fastify（`AWS_LWA_PORT`，云上模式服务端读同一个变量）。
+- **Host**：`/api/*` 用托管的 `AllViewer` 源请求策略，API 看到的是浏览器请求的 `Host`：有自定义域名时是该域名，没有时是分发的
+  `*.cloudfront.net` 域名。stack 把 `KILOFRAME_ALLOWED_HOSTS` 设成这个公网 Host 加 ALB 的 DNS 名（VPC 内的调用方，比如 Agent
+  的工具桥）。其他 `Host` 返回 421；改状态的请求 `Origin` 不在其中返回 403。所以用了自定义域名时，API 不接受 `*.cloudfront.net`。
+- **健康检查**：`GET /api/health` 不需要登录、不看 `Host`，只返回 `{"ok":true}`；ALB 目标组用它做健康检查，Adapter 也等它就绪后才转发第一个请求（`AWS_LWA_READINESS_CHECK_PATH`）。
+- **超时**：ALB 和 Lambda 的 120 秒是给 Agent 同步工具的，它们直接调 ALB。浏览器请求还要经过 CloudFront，`/api/*` 源读取超时是 60 秒。
+- **前端路由**：默认行为上的 CloudFront Function 把没有文件扩展名的路径改写成 `/index.html`。`/api/*` 和 `/media/*` 不受影响；没有用分发级的错误响应，否则它们的 404 也会变成前端页面。
+- 云上模式 API 不挂载前端和 `/media/*`，也不启动后台工作（任务恢复、部署续跑、空闲缩容、SQS 循环、默认管理员账号）；各自由谁接管见 `server/src/app.ts` 的 `startup`。
 
 删除 stack 时保留表、主桶、前端桶和用户池；表还开了删除保护。
 
@@ -44,6 +85,8 @@ pnpm --filter @kiloframe/cdk synth:ci   # 用假参数 synth，不需要凭证
 ```
 
 ## 还没做的
+
+- **API Lambda 的过渡状态**：DynamoDB 仓储接入之前，每个 Lambda 实例在 `/tmp/kiloframe` 用自己的 SQLite（实例之间不共享，回收即丢失），工作流任务仍在发起它的实例里执行（阶段 4 交给 Step Functions）。冷启动时 `registerMotionRoutes` 还会把动画字体和 muser 引擎下载到 `/tmp`（约 135 MB，经 NAT）。在请求里直接跑 ffmpeg 的接口（`GET /api/assets/:id/media-info`、`GET /api/assets/:id/thumb`、`POST /api/assets/:id/poster`、`POST /api/projects/:pid/frame`）在 API 镜像里会失败（镜像没有 ffmpeg）。
 
 - **NAT 出站域名白名单**：目前经 NAT 的出站不受限。计划在私有子网和 NAT 之间加 AWS Network Firewall，用 `egressAllowedDomains`（Hugging Face、SaaS 厂商、网页抓取）生成有状态域名列表规则组；需要防火墙子网和按可用区改路由，等能实测时再加。
 - **处理函数**：入库、通知、定时、渲染 Lambda 目前是占位代码（`index.ingest`、`index.notify`、`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。状态机目前是 `Pass → Succeed`。

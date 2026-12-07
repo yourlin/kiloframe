@@ -18,8 +18,15 @@ import type { KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 import type { Network } from './network.ts';
 
-/** Port the Fastify server listens on inside the API image; the Lambda Web Adapter forwards to it. */
+/** Port the Fastify server listens on inside the API image (AWS_LWA_PORT: the adapter and the server both read it). */
 export const API_PORT = 8080;
+/** Unauthenticated liveness route of the API (server/src/app.ts HEALTH_PATH): ALB health check and adapter readiness check */
+export const API_HEALTH_PATH = '/api/health';
+/**
+ * Longest API request: ALB idle timeout and API Lambda timeout. The agent's synchronous tools call the API through the
+ * internal ALB and can take up to two minutes.
+ */
+export const API_TIMEOUT = Duration.seconds(120);
 
 /** <account>.dkr.ecr.<region>.amazonaws.com[.cn]/<repo>(:<tag>|@<digest>) */
 export function parseEcrImageUri(uri: string): { account: string; region: string; repository: string; tagOrDigest: string } {
@@ -91,14 +98,15 @@ export class Compute extends Construct {
       handler: lambda.Handler.FROM_IMAGE,
       code: ecrCode(this, 'ApiRepo', cfg.apiImageUri),
       memorySize: 2048,
-      timeout: Duration.seconds(60),
+      timeout: API_TIMEOUT,
+      // KILOFRAME_ALLOWED_HOSTS is added by Edge, once the public host is known
       environment: {
         ...env,
         KILOFRAME_STATE_MACHINE: this.stateMachine.stateMachineArn,
         KILOFRAME_OUTBOUND_BUCKET: data.outboundBucket.bucketName,
-        KILOFRAME_PORT: String(API_PORT),
+        KILOFRAME_DATA_DIR: '/tmp/kiloframe', // the only writable path in Lambda
         AWS_LWA_PORT: String(API_PORT),
-        AWS_LWA_READINESS_CHECK_PROTOCOL: 'tcp',
+        AWS_LWA_READINESS_CHECK_PATH: API_HEALTH_PATH,
       },
     });
     data.table.grantReadWriteData(this.api);
@@ -183,12 +191,15 @@ export class Compute extends Construct {
       vpcSubnets: network.privateSubnets,
       securityGroup: albSg,
       dropInvalidHeaderFields: true,
+      idleTimeout: API_TIMEOUT,
     });
     // shortcut: HTTP between the VPC origin and the ALB (traffic stays inside AWS); add an HTTPS listener when a private certificate exists
     const apiTargets = new elbv2.ApplicationTargetGroup(this, 'ApiTargets', {
       targetType: elbv2.TargetType.LAMBDA,
       targets: [new elbv2Targets.LambdaTarget(this.api)],
       multiValueHeadersEnabled: true, // several Set-Cookie headers (session + CloudFront signed cookies)
+      // Off by default for Lambda targets. The route answers without a session and whatever the Host header
+      healthCheck: { enabled: true, path: API_HEALTH_PATH, healthyHttpCodes: '200' },
     });
     this.alb.addListener('Http', { port: 80, open: false, defaultTargetGroups: [apiTargets] });
   }
