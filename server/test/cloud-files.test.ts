@@ -16,7 +16,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-cloudfiles-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // the cloud semaphore's table name (no call is made)
-process.env.KILOFRAME_BUCKET = 'test-bucket'; // the S3 BlobStore's bucket (only URLs and keys here, no call is made)
+process.env.KILOFRAME_BUCKET = 'test-bucket'; // the S3 BlobStore's bucket (a fake S3 below)
 // Cloud sign-in settings the routes need at registration (nothing here signs in through Cognito; no call is made)
 Object.assign(process.env, {
   KILOFRAME_COGNITO_USER_POOL_ID: 'xx-test-1_Pool',
@@ -46,6 +46,12 @@ const { registerMotionRoutes } = await import('../src/motion/routes.ts');
 const { moodProject } = await import('../src/motion/music.ts');
 const muser = await import('../src/motion/muser.ts');
 const { jianyingDraftsDir } = await import('../src/jianying.ts');
+// The work's files are objects of a fake S3 (the routes read them through the store, as in the cloud)
+const { FakeS3 } = await import('./fake-s3.ts');
+const { S3BlobStore } = await import('../src/blob-s3.ts');
+const { localBlobs, setBlobStore } = await import('../src/blob.ts');
+const s3 = new FakeS3('test-bucket');
+setBlobStore(new S3BlobStore({ bucket: s3.bucket, client: s3, cache: localBlobs }));
 type CreateTask = typeof import('../src/tasks.ts').createTask;
 
 run(
@@ -63,6 +69,8 @@ fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'music.mp3'), 'mp3');
 const original = moodProject({ seconds: 30, mood: 'calm', seed: 1 }).project;
 fs.writeFileSync(path.join(outDir, 'music.muser.json'), JSON.stringify(original));
+s3.putRaw('media/p/p1/t1/music/r1/music.mp3', 'mp3');
+s3.putRaw('media/p/p1/t1/music/r1/music.muser.json', JSON.stringify(original));
 run(
   "INSERT INTO assets (id, project_id, task_id, node_id, kind, name, file_path, mime, size, meta_json, created_at) VALUES ('a1', 'p1', 't1', 'music', 'audio', 'Song', ?, 'audio/mpeg', 3, '{}', ?)",
   path.join(outDir, 'music.mp3'),

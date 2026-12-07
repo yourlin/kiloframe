@@ -29,6 +29,8 @@ test('@events canvas: run a mock text-to-image workflow to the result', async ({
   const saveNode = page.getByRole('group').filter({ hasText: 'Save to Library' });
   await expect(saveNode.getByText('Done')).toBeVisible();
   await expectImageLoaded(saveNode.getByRole('img', { name: 'Apple' }));
+  // The node knows its output only by asset id: the task JSON brings its /media URL along (mediaUrls)
+  await expect(saveNode.getByRole('img', { name: 'Apple' })).toHaveAttribute('src', /^\/media\/p\//);
 
   // The run's page shows the work, made from the prompt on the canvas
   await page.getByRole('button', { name: 'View task' }).click();

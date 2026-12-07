@@ -11,6 +11,7 @@ import { getSettings, moduleEndpoints } from '../settings.ts';
 import { tl } from '../lang.ts';
 import { s3Client, smRuntimeClient, parseS3Uri } from './aws.ts';
 import { waitForNotification, notificationStatus } from './notifications.ts';
+import { importResult } from '../task-outputs.ts';
 import {
   type GenerationProvider,
   type ProviderJob,
@@ -576,7 +577,9 @@ async function finish(
   result: any,
   cb: { log(m: string): void; onProgress?: (p: GenerationProgress) => void },
 ): Promise<ProviderResult> {
-  const dl = (uri: string, dest: string) =>
+  // Cloud: the result is already in the main bucket, so it is copied into media/ there instead of downloaded
+  const dl = async (uri: string, dest: string) =>
+    (await importResult(uri, dest)) ||
     download(uri, dest, (d, t) =>
       cb.onProgress?.({
         stage: 'downloading',

@@ -1,4 +1,5 @@
-// In-memory S3 for tests: Head / Get / Put / Delete / ListObjectsV2 on one bucket, with ETags, LastModified, Content-Type and tags.
+// In-memory S3 for tests: Head / Get / Put / Copy / Delete / ListObjectsV2 on one bucket, with ETags, LastModified,
+// Content-Type and tags.
 // Bodies may be Buffers, strings or streams (read in full). Missing keys fail like S3 does (NotFound / NoSuchKey, 404).
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -67,6 +68,16 @@ export class FakeS3 {
         if (cmd.input.ContentLength !== undefined && cmd.input.ContentLength !== put.body.length)
           throw new Error(`ContentLength ${cmd.input.ContentLength} != ${put.body.length}`);
         return { ETag: put.etag };
+      }
+      case 'CopyObject': {
+        // CopySource is "<bucket>/<url-encoded key>"
+        const [srcBucket, ...rest] = String(cmd.input.CopySource).split('/');
+        const from = this.objects.get(decodeURIComponent(rest.join('/')));
+        if (srcBucket !== this.bucket || !from) throw missing('NoSuchKey');
+        this.putRaw(Key, from.body, cmd.input.MetadataDirective === 'REPLACE' ? cmd.input.ContentType : from.contentType);
+        const copy = this.objects.get(Key)!;
+        copy.tagging = cmd.input.TaggingDirective === 'REPLACE' ? cmd.input.Tagging : from.tagging;
+        return { CopyObjectResult: { ETag: copy.etag } };
       }
       case 'ListObjectsV2': {
         const prefix = String(cmd.input.Prefix ?? '');

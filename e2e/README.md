@@ -17,7 +17,6 @@ Needs `ffmpeg` on the PATH and Playwright's Chromium (`pnpm --filter @kiloframe/
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `KILOFRAME_E2E_PORT`         | First port (default 18787; the polling studio uses the next one)                                                                                                                                   |
 | `KILOFRAME_E2E_KEEP=1`       | Keep the temporary data directories after the run                                                                                                                                                  |
-| `KILOFRAME_E2E_CACHE`        | Where the studio's code-animation fonts are cached between runs (default `~/.cache/kiloframe-e2e`)                                                                                                 |
 | `KILOFRAME_E2E_REAL_AGENT=1` | Also run `tests/agent-smoke.spec.ts` against the real default agent (two short turns, one free tool). Uses model tokens on the agent's account and keeps this machine's credentials; not run in CI |
 
 Tests tagged `@events` run on both studios; the rest run on the SSE one. `first-login.setup.ts` signs in each fresh

@@ -13,7 +13,9 @@ import { spawn } from 'node:child_process';
 import { repo, json, inProject } from './repo/index.ts';
 import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
 import { MODE } from './mode.ts';
-import { blobs, localBlobs } from './blob.ts';
+import { blobs, localBlobs, readablePath } from './blob.ts';
+import { statStored } from './media.ts';
+import { readableStored } from './task-outputs.ts';
 import { parseCues, type Cue } from './videotools.ts';
 import { assetText } from './asset-text.ts';
 import type { TaskRow } from './tasks.ts';
@@ -94,7 +96,7 @@ export interface JyLook {
 const fileOf = async (projectId: string, id: unknown) => {
   if (typeof id !== 'string') return undefined;
   const a = inProject(await repo.assets.get(id), projectId);
-  return a?.file_path && fs.existsSync(a.file_path) ? a.file_path : undefined;
+  return (await readableStored(a?.file_path)) ?? undefined;
 };
 
 /** The JianYing timeline for a work: the film's clips, music and subtitles; a single video when there is no film node */
@@ -103,7 +105,9 @@ export async function draftSpec(
   opts: { look?: JyLook; narration?: boolean; muteVoice?: boolean } = {},
 ): Promise<DraftSpec | null> {
   const assets: AssetRow[] = await repo.assets.listByTask(t.id);
-  const videos = assets.filter((a) => a.kind === 'video' && a.file_path && fs.existsSync(a.file_path));
+  // The videos still stored (cloud: objects in S3); the draft is written from local files, downloaded when needed
+  const videos: AssetRow[] = [];
+  for (const a of assets) if (a.kind === 'video' && a.file_path && (await statStored(a.file_path))) videos.push(a);
   if (!videos.length) return null;
   const meta = (a: AssetRow) => json<Record<string, any>>(a.meta_json, {});
   const film = videos.find((a) => meta(a).compose);
@@ -129,7 +133,7 @@ export async function draftSpec(
     name: `${title} v${Math.max(1, n)} ${stamp}`,
     width: num(m.width, 1920),
     height: num(m.height, 1080),
-    clips: [main.file_path!],
+    clips: [], // the film's clips, else (below) the main video
     transition: 'cut',
     transitionSeconds: 0.5,
     keepAudio: true,
@@ -170,6 +174,7 @@ export async function draftSpec(
         .filter((x): x is { clip: number; text: string } => !!x);
     }
   }
+  if (!spec.clips.length) spec.clips = [await readablePath(main.file_path!)];
   if (opts.look) spec.look = opts.look;
   if (opts.muteVoice) spec.muteVoice = true;
   return spec;

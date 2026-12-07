@@ -8,7 +8,7 @@
  *   it fails / hands over to a human / continues, as configured.
  */
 import { taskLang, tl, type Lang } from './lang.ts';
-import fs from 'node:fs';
+import { readableStored } from './task-outputs.ts';
 import { spawnSync } from 'node:child_process';
 import type { MediaRef, NodeRunState, ReviewState } from '@kiloframe/shared';
 import { repo } from './repo/index.ts';
@@ -305,7 +305,8 @@ export async function technicalChecks(input: unknown, params: Record<string, unk
     return checks;
   }
   const a: AssetInfo | undefined = await repo.assets.get(input.assetId);
-  const exists = !!a?.file_path && fs.existsSync(a.file_path);
+  const file = await readableStored(a?.file_path); // cloud: downloaded from the store
+  const exists = !!file;
   checks.push({ name: say('文件存在', 'File exists'), ok: exists });
   checks.push({
     name: say('文件非空', 'File not empty'),
@@ -339,7 +340,7 @@ export async function technicalChecks(input: unknown, params: Record<string, unk
     });
   }
   if (a.kind === 'video' && params.requireAudio !== false) {
-    const p = probe(a.file_path!);
+    const p = probe(file!);
     if (p) checks.push({ name: say('包含音轨', 'Has audio track'), ok: p.hasAudio });
   }
   return checks;
@@ -364,8 +365,9 @@ async function aiCheck(ctx: HumanCtx, input: unknown, criteria: string) {
   let imagePath: string | undefined;
   if (isMedia(input)) {
     const a: AssetInfo | undefined = await repo.assets.get(input.assetId);
-    if (a?.kind !== 'image' || !a.file_path) return null; // audio / video: no AI review yet, technical checks only
-    imagePath = a.file_path;
+    if (a?.kind !== 'image') return null; // audio / video: no AI review yet, technical checks only
+    imagePath = (await readableStored(a.file_path)) ?? undefined;
+    if (!imagePath) return null;
   }
   const raw = stripFences(
     await agentComplete(qcPrompt(input, criteria, imagePath, taskLang(ctx.taskId)), {

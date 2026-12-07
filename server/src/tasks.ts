@@ -38,8 +38,10 @@ import { storeAssetText } from './asset-text.ts';
 import { optionalCloudSetting } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
-import { mimeOf } from './blob.ts';
+import { mimeOf, readablePath } from './blob.ts';
 import { thumbOnSave } from './media.ts';
+import { readableStored, storeOutput, storeTree } from './task-outputs.ts';
+import { mediaUrlsIn } from './media-urls.ts';
 import { providerFor, acquireSlot } from './providers/index.ts';
 import { acquireEndpoint, routeFor } from './resources.ts';
 import { recordTaskCost } from './cost.ts';
@@ -134,6 +136,12 @@ export function taskView(t: TaskRow) {
   };
 }
 
+/** A task's JSON with the media URLs of the assets it names (its outputs, its input nodes' assets) */
+export async function taskJson(t: TaskRow) {
+  const v = taskView(t);
+  return { ...v, mediaUrls: await mediaUrlsIn(t.project_id, { graph: v.graph, nodeStates: v.nodeStates }) };
+}
+
 // A project's owner and a task's project never change: cached, since every progress push and log line names them
 const owners = new Map<string, string | undefined>();
 const ownerOf = async (projectId: string) => {
@@ -157,7 +165,7 @@ const projectOfTask = async (taskId: string) => {
 /** Push the task's current row to its project's viewers */
 export async function emitTask(id: string) {
   const t = await repo.tasks.get(id);
-  if (t) emit({ type: 'task', projectId: t.project_id, userId: await ownerOf(t.project_id), data: taskView(t) });
+  if (t) emit({ type: 'task', projectId: t.project_id, userId: await ownerOf(t.project_id), data: await taskJson(t) });
 }
 
 /** Write a task log line (in call order) and push it; never rejects, so callers may leave it running */
@@ -802,9 +810,13 @@ export async function createAsset(a: {
   mime?: string;
   text?: string;
   meta?: unknown;
+  /** The file is in the store already (upload ingest): not uploaded again */
+  stored?: boolean;
 }): Promise<string> {
   const id = uid();
-  const size = a.filePath ? fs.statSync(a.filePath).size : a.text ? Buffer.byteLength(a.text) : 0;
+  // In the store before the row points at it (cloud: uploaded to media/p/<projectId>/...)
+  let size = a.text ? Buffer.byteLength(a.text) : 0;
+  if (a.filePath) size = a.stored ? fs.statSync(a.filePath).size : await storeOutput(a.filePath);
   // Long text goes to a blob of the project; the row keeps a summary (asset-text.ts)
   const text = a.text != null ? await storeAssetText(a.projectId, id, a.text) : null;
   await repo.assets.create({
@@ -822,8 +834,10 @@ export async function createAsset(a: {
     favorite: 0,
     created_at: now(),
   });
+  // The thumbnail is made before the asset is announced, so its JSON already has the /media thumbnail URL (and a cloud
+  // step does not return, freezing its Lambda, with the thumbnail half made)
+  if (a.filePath) await thumbOnSave(id).catch(() => {});
   emit({ type: 'asset', projectId: a.projectId, userId: await ownerOf(a.projectId), data: { id } });
-  if (a.filePath) thumbOnSave(id).catch(() => {});
   return id;
 }
 
@@ -831,10 +845,12 @@ async function assetFile(projectId: string, ref: unknown, kind: 'image' | 'video
   const id = typeof ref === 'string' ? ref : (ref as MediaRef | undefined)?.assetId;
   if (!id) return null;
   const a = inProject(await repo.assets.get(id), projectId);
-  if (!a?.file_path || !fs.existsSync(a.file_path)) throw new Error(await pl(projectId, `找不到素材 ${id}`, `Asset ${id} not found`));
+  // A local file to read (cloud: the S3 store's downloaded copy)
+  const file = await readableStored(a?.file_path);
+  if (!a || !file) throw new Error(await pl(projectId, `找不到素材 ${id}`, `Asset ${id} not found`));
   if (a.kind !== kind)
     throw new Error(await pl(projectId, `素材 ${id} 类型为 ${a.kind}，需要 ${kind}`, `Asset ${id} is ${a.kind}, expected ${kind}`));
-  return { path: a.file_path, id };
+  return { path: file, id };
 }
 
 /** Pick by the language of the project owner (when only a project id is at hand). */
@@ -1382,8 +1398,11 @@ async function motionNode(ctx: ExecCtx, entry: 'motionSceneNode' | 'bgmNode' = '
     tl: (zh: string, en: string) => tl(ctx.taskId, zh, en),
     outDir: () => localOutDir(ctx),
     assetFile: (ref: unknown, kind: 'image' | 'video' | 'audio') => assetFile(ctx.projectId, ref, kind),
-    createAsset: (a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) =>
-      createAsset({ projectId: ctx.projectId, taskId: ctx.taskId, nodeId: ctx.nodeId, ...a }),
+    createAsset: async (a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) => {
+      // The files next to it go too (cloud): the muser project of a procedural song (motion/routes.ts reads it)
+      await storeTree(path.dirname(a.filePath), [a.filePath]);
+      return createAsset({ projectId: ctx.projectId, taskId: ctx.taskId, nodeId: ctx.nodeId, ...a });
+    },
     // Cloud task steps: through RenderRunner, a render that is not cached handed to the state machine's Render state
     render: ctx.detach ? (job: unknown, opts: Record<string, unknown>) => parkedRender(ctx, job, opts) : undefined,
   });
@@ -1410,10 +1429,11 @@ async function characterNode(ctx: ExecCtx) {
   const r = await characterRow(await taskOwner(ctx.taskId), id);
   const out: Record<string, unknown> = { text: characterText(r, taskLang(ctx.taskId)) };
   const img = mainImage(r);
-  if (img && fs.existsSync(img.file)) {
+  const imgFile = await readableStored(img?.file);
+  if (img && imgFile) {
     const dest = path.join(localOutDir(ctx), `character${path.extname(img.file)}`);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(img.file, dest);
+    fs.copyFileSync(imgFile, dest);
     const name = `${r.name} · ${tl(ctx.taskId, '参考图', 'Reference')}`;
     const assetId = await createAsset({
       projectId: ctx.projectId,
@@ -1724,7 +1744,7 @@ async function ttsNode(ctx: ExecCtx) {
   const ch = cid ? await characterRow(owner, cid) : null;
   // Voice source: connected reference audio > character's voice sample > character's preset voice > node's preset voice
   const refAsset = await assetFile(ctx.projectId, ctx.inputs.ref, 'audio');
-  const refPath = refAsset?.path ?? (ch?.voice_sample && fs.existsSync(ch.voice_sample) ? ch.voice_sample : undefined);
+  const refPath = refAsset?.path ?? ((await readableStored(ch?.voice_sample)) || undefined);
   const refText = str(ctx.params.ref_text).trim() || (!refAsset && ch?.voice_text) || '';
   const voice = ch?.voice || str(ctx.params.voice, TTS_VOICES[0].value);
   const engine = refPath ? (ctx.params.clone_engine === 'qwen-clone' ? 'qwen-clone' : 'cosyvoice') : 'qwen';
@@ -2178,7 +2198,8 @@ async function extendNode(ctx: ExecCtx) {
   if (p.join === false) return { video: segment, segment };
   ctx.update({ stage: 'encoding', message: tl(ctx.taskId, '拼接上一段与新的一段', 'Joining the previous and new clip'), progress: 0.99 });
   const out = path.join(dir, 'joined.mp4');
-  const j = await concatVideos([prev.path, f.path], out, { skipFirstFrame: true });
+  // (cloud: the new segment was copied into the store server-side; readablePath downloads it)
+  const j = await concatVideos([prev.path, await readablePath(f.path)], out, { skipFirstFrame: true });
   const name = `${ctx.title} · ${j.seconds.toFixed(1)}s`;
   const assetId = await createAsset({
     projectId: ctx.projectId,

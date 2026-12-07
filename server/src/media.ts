@@ -12,6 +12,7 @@ import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { repo, json, MEDIA_KINDS, ACTIVE_STATUSES } from './repo/index.ts';
 import { assetUrls, blobs, readablePath, removeStored } from './blob.ts';
 import { ASSETS_DIR } from './config.ts';
+import { MODE } from './mode.ts';
 import { ll, userIdLang } from './lang.ts';
 
 const projectLang = async (projectId: string) => userIdLang((await repo.projects.get(projectId))?.owner_id);
@@ -114,12 +115,12 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
   return inflight.get(key)!;
 }
 
-/** Make the thumbnail of a just-saved asset in the background (kinds without covers and failures are ignored: the
- * thumbnail route makes it on first access then) */
+/** Make the thumbnail of a just-saved asset; resolves when it is made (kinds without covers and failures are ignored:
+ * on this machine the thumbnail route makes it on first access then) */
 export async function thumbOnSave(id: string) {
   const a: AssetFileRow | undefined = await repo.assets.get(id);
   if (a?.file_path && blobs.keyOf(a.file_path) && (a.kind === 'image' || a.kind === 'video'))
-    (await import('./media-ops.ts')).mediaOps.thumb(id).catch(() => {});
+    await (await import('./media-ops.ts')).mediaOps.thumb(id).catch(() => {});
 }
 
 /**
@@ -131,7 +132,13 @@ export function thumbUrlOf(a: { id: string; kind: string; file_path: string | nu
   const meta = json<{ thumb?: boolean; posterV?: number }>(a.meta_json, {});
   const v = meta.posterV ? `?v=${meta.posterV}` : '';
   const key = meta.thumb ? blobs.keyOf(thumbPathOf(a.file_path)) : null;
-  return key ? blobs.url(key) + v : `/api/assets/${a.id}/thumb${v}`;
+  if (key) return blobs.url(key) + v;
+  if (MODE !== 'cloud') return `/api/assets/${a.id}/thumb${v}`;
+  // Cloud: no thumbnail route (the API sends no files). Every save makes the thumbnail; should that have failed, an
+  // image shows itself and a video the media URL its thumbnail would have
+  const file = blobs.keyOf(a.file_path);
+  if (!file) return null;
+  return a.kind === 'image' ? blobs.url(file) : blobs.url(`${file}.thumb.jpg`) + v;
 }
 
 /**

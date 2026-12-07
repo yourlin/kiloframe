@@ -24,6 +24,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     if (data.error === 'must_change_password') window.dispatchEvent(new Event('studio:must-change-password'));
     throw new ApiError(res.status, data.error ?? res.statusText, data.issues);
   }
+  rememberMediaUrls(data);
   return data as T;
 }
 
@@ -213,14 +214,33 @@ export type { NodeTypeSpec };
  */
 export const fileUrl = (a: { id: string; url?: string | null; downloadUrl?: string | null }, download = false) => {
   const sent = download ? a.downloadUrl : a.url;
-  return sent || `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
+  const known = mediaUrls.get(a.id);
+  return sent || (download ? known?.downloadUrl : known?.url) || `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
 };
 /**
  * Thumbnail / video poster (image = thumbnail, video = first frame or custom poster). Uses the URL the server sent with
- * the asset; callers that only know the id fall back to the thumbnail route. posterV busts the cache after a new poster.
+ * the asset, or with the JSON that named it by id (mediaUrls); the thumbnail route is the last resort (this machine only:
+ * the cloud API has no file routes). posterV busts the cache after a new poster.
  */
 export const thumbUrl = (a: { id: string; meta?: any; thumbUrl?: string | null }) =>
-  a.thumbUrl || `/api/assets/${a.id}/thumb${a.meta?.posterV ? `?v=${a.meta.posterV}` : ''}`;
+  a.thumbUrl || mediaUrls.get(a.id)?.thumbUrl || `/api/assets/${a.id}/thumb${a.meta?.posterV ? `?v=${a.meta.posterV}` : ''}`;
+
+type MediaUrlSet = { url?: string | null; downloadUrl?: string | null; thumbUrl?: string | null };
+/** Media URLs of assets seen in server JSON, by asset id: for callers that only know an id (MediaRef, cover, film) */
+const mediaUrls = new Map<string, MediaUrlSet>();
+/** Remember the `mediaUrls` maps anywhere in a server answer or event (the server sends them next to asset ids) */
+export function rememberMediaUrls(value: unknown, depth = 0) {
+  // They sit at the top, in a task / project object, or in a list of those: no need to look deeper
+  if (!value || typeof value !== 'object' || depth > 2) return;
+  if (Array.isArray(value)) {
+    for (const v of value) rememberMediaUrls(v, depth + 1);
+    return;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'mediaUrls' && v && typeof v === 'object') for (const [id, u] of Object.entries(v)) mediaUrls.set(id, u as MediaUrlSet);
+    else if (v && typeof v === 'object') rememberMediaUrls(v, depth + 1);
+  }
+}
 
 /** Actual task run time: sum of all run segments (time waiting to retry after failure / cancel is excluded) */
 export const taskRunMs = (t: { runMs?: number; startedAt: number | null; finishedAt: number | null }, now = Date.now()) =>

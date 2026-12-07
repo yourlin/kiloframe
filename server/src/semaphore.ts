@@ -279,4 +279,9 @@ export class DynamoSemaphore implements Semaphore {
   }
 }
 
-export const semaphore: Semaphore = MODE === 'cloud' ? new DynamoSemaphore({ table: cloudSetting('TABLE') }) : new MemorySemaphore();
+export let semaphore: Semaphore = MODE === 'cloud' ? new DynamoSemaphore({ table: cloudSetting('TABLE') }) : new MemorySemaphore();
+
+/** For cloud-mode tests: the semaphore on a fake DynamoDB client */
+export function setSemaphore(s: Semaphore) {
+  semaphore = s;
+}

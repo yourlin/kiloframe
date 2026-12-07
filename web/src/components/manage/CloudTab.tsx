@@ -36,6 +36,8 @@ export function CloudTab({ form, autoDiscover, hfDetected }: { form: FormInstanc
   const [profiles, setProfiles] = useState<string[]>([]);
   const { data: jobs = [] } = useCloudJobs();
   const bucket = Form.useWatch(['aws', 'bucket'], { form, preserve: true });
+  // Cloud: the deployment's main bucket, read-only (the server ignores a sent one)
+  const bucketManaged = !!Form.useWatch('bucketManaged', { form, preserve: true });
   const roleArn = Form.useWatch(['aws', 'roleArn'], { form, preserve: true });
   const queueUrl = Form.useWatch(['notifications', 'queueUrl'], { form, preserve: true });
   const prepared = !!bucket && !!roleArn && !!queueUrl;
@@ -155,8 +157,12 @@ export function CloudTab({ form, autoDiscover, hfDetected }: { form: FormInstanc
             children: (
               <Row gutter={16}>
                 <Col xs={24} md={12}>
-                  <Form.Item name={['aws', 'bucket']} label={t('ui.settings.bucket')}>
-                    <Input />
+                  <Form.Item
+                    name={['aws', 'bucket']}
+                    label={t('ui.settings.bucket')}
+                    extra={bucketManaged ? t('ui.settings.bucketManaged') : undefined}
+                  >
+                    <Input disabled={bucketManaged} />
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>

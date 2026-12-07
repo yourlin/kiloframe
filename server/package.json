@@ -9,7 +9,7 @@
     "build": "tsc --noEmit -p .",
     "typecheck": "tsc --noEmit -p .",
     "reset-password": "tsx src/cli/reset-password.ts",
-    "test": "tsx --test test/*.test.ts",
+    "test": "KILOFRAME_PREFETCH=0 tsx --test test/*.test.ts",
     "test:motion": "tsx src/cli/motion-test.ts",
     "test:model3d": "tsx src/cli/model3d-test.ts",
     "test:fonts": "tsx src/cli/fonts-test.ts",
