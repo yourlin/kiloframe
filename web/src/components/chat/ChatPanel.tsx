@@ -163,13 +163,18 @@ export function ChatPanel({
   useEffect(() => {
     if (!activeId) return;
     let alive = true;
-    apiPages<ChatMessage, { status: { busy: boolean; agent?: string; pending?: PermissionReq[] } }>(
+    apiPages<ChatMessage, { status: { busy: boolean; agent?: string; pending?: PermissionReq[]; draft?: ChatMessage } }>(
       `/api/chats/${activeId}/messages`,
       'messages',
     )
       .then((r) => {
         if (!alive) return;
-        setMessages((prev) => mergeAll(r.messages, prev));
+        // Cloud: the reply streamed so far by a turn that is still running (a newer copy from an event wins)
+        const draft = r.status.draft;
+        setMessages((prev) => {
+          const all = mergeAll(r.messages, prev);
+          return draft && !all.some((m) => m.id === draft.id) ? upsert(all, draft) : all;
+        });
         setPhase(r.status.busy ? 'thinking' : 'idle');
         setAgentName(r.status.agent);
         // A dialog the agent is still waiting on (e.g. the page was reloaded while it was open): show it again

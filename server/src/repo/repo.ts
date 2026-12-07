@@ -9,7 +9,10 @@ import type {
   AgentTokenRow,
   AssetRow,
   CharacterRow,
+  ChatApprovalRow,
+  ChatGrantRow,
   ChatRow,
+  ChatTurnRow,
   CoverUploadRow,
   FeedbackRow,
   MessageRow,
@@ -24,6 +27,7 @@ import type {
   TaskLogRow,
   TaskRow,
   TemplateCoverRow,
+  TurnStatus,
   UserRow,
   UserTemplateRow,
   WorkflowRow,
@@ -36,6 +40,11 @@ export type Patch<T, K extends keyof T = never> = Partial<Omit<T, 'id' | K>>;
 
 export const MEDIA_KINDS = ['audio', 'image', 'video'] as const;
 export const ACTIVE_STATUSES: TaskStatus[] = ['queued', 'running'];
+/** The statuses of a chat turn that is not over yet: a chat has at most one such turn */
+export const ACTIVE_TURN_STATUSES: readonly TurnStatus[] = ['queued', 'running', 'waiting_approval'];
+/** A turn that is active (and not past its deadline) at `at` */
+export const turnActive = (t: { status: TurnStatus; deadline_at: number } | undefined, at: number) =>
+  !!t && ACTIVE_TURN_STATUSES.includes(t.status) && t.deadline_at > at;
 
 export interface TaskQuery {
   statuses?: string[];
@@ -396,4 +405,47 @@ export interface Repo {
     /** Every message of the session, oldest first; they are removed */
     take(sessionId: string): Promise<AgentControlRow[]>;
   };
+
+  /** The agent turn of a chat (cloud chats: acp/chat-turn.ts), one row per chat */
+  chatTurns: {
+    get(chatId: string): Promise<ChatTurnRow | undefined>;
+    /**
+     * Start a turn: only when the chat has no active turn (ACTIVE_TURN_STATUSES with deadline_at > at). The agent
+     * session fields of the previous turn are kept. False when another turn is active.
+     */
+    claim(row: Omit<ChatTurnRow, 'session_id' | 'agent_name' | 'agent_info_json'>, at: number): Promise<boolean>;
+    /** Change the turn `turnId` (only while it is the chat's turn and, with `from`, in one of those statuses) */
+    update(chatId: string, turnId: string, patch: TurnPatch, from?: readonly TurnStatus[]): Promise<boolean>;
+    /** Forget the agent session (the agent was closed): the next turn starts a new one */
+    clearSession(chatId: string): Promise<void>;
+  };
+
+  /** Dialogs waiting for the user, readable and answerable from any instance */
+  chatApprovals: {
+    put(row: ChatApprovalRow): Promise<void>;
+    get(chatId: string, id: string): Promise<ChatApprovalRow | undefined>;
+    /** Oldest first */
+    list(chatId: string): Promise<ChatApprovalRow[]>;
+    /** Record the answer; false when there is no such request or it was answered already */
+    answer(chatId: string, id: string, answerJson: string): Promise<boolean>;
+    delete(chatId: string, id: string): Promise<void>;
+  };
+
+  /** Budget grants of chats, and the costly tool the user just approved in the agent's own dialog */
+  chatGrants: {
+    get(chatId: string): Promise<ChatGrantRow | undefined>;
+    put(row: ChatGrantRow): Promise<void>;
+    /** Charge `usd` to the grant: false when there is none, it expired (expires_at < at) or it would go over */
+    spend(chatId: string, usd: number, at: number): Promise<boolean>;
+    markApproved(chatId: string, tool: string, at: number): Promise<void>;
+    /** Remove and report a mark of `tool` made at or after `since` (one caller gets it) */
+    takeApproved(chatId: string, tool: string, since: number): Promise<boolean>;
+  };
 }
+
+export type TurnPatch = Partial<
+  Pick<
+    ChatTurnRow,
+    'status' | 'cancel_requested' | 'draft_json' | 'error' | 'session_id' | 'agent_name' | 'agent_info_json' | 'updated_at' | 'deadline_at'
+  >
+>;

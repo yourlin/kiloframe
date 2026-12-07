@@ -3,7 +3,13 @@
 // itself; this loop hands each event to one handler instead. A thrown error is reported with its name as the error
 // type (what Step Functions matches in Retry / Catch).
 
-export type Handler = (event: unknown) => Promise<unknown>;
+/** What the Runtime API says about an invocation besides its event */
+export interface InvocationContext {
+  requestId: string;
+  /** When Lambda cuts the invocation (epoch ms, Lambda-Runtime-Deadline-Ms) */
+  deadlineMs: number;
+}
+export type Handler = (event: unknown, ctx: InvocationContext) => Promise<unknown>;
 
 /** Serve invocations until the process ends (`max` stops after that many: tests) */
 export async function serveLambda(handler: Handler, opts: { api?: string; max?: number } = {}) {
@@ -14,7 +20,8 @@ export async function serveLambda(handler: Handler, opts: { api?: string; max?: 
     if (!id) throw new Error(`Lambda Runtime API: no request id (HTTP ${next.status})`);
     let result: { ok: true; body: unknown } | { ok: false; type: string; message: string };
     try {
-      result = { ok: true, body: await handler(await next.json()) };
+      const deadlineMs = Number(next.headers.get('lambda-runtime-deadline-ms')) || Date.now() + 15 * 60_000;
+      result = { ok: true, body: await handler(await next.json(), { requestId: id, deadlineMs }) };
     } catch (e) {
       const err = e as Error;
       result = { ok: false, type: err?.name || 'Error', message: err?.message || String(e) };

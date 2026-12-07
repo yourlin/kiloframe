@@ -58,6 +58,9 @@ export const UPLOAD_KEY_PATTERNS = ['media/p/*/uploads/*/file.*', 'media/u/*/upl
 const placeholder = (handler: string) =>
   lambda.Code.fromInline(`exports.${handler} = async (event) => { console.log(JSON.stringify(event)); return {}; };`);
 
+/** Handlers of the `tasks` image (KILOFRAME_HANDLER, server/src/lambda/tasks.ts) */
+export type TasksHandler = 'step' | 'notify' | 'chat';
+
 /** Longest step Lambda run (Lambda's limit): a node that runs longer inside the step fails (see the PR / README) */
 export const STEP_TIMEOUT = Duration.minutes(15);
 
@@ -78,6 +81,12 @@ export class Compute extends Construct {
   readonly alb: elbv2.ApplicationLoadBalancer;
   readonly stateMachine: sfn.StateMachine;
   readonly inferenceTopic: sns.Topic;
+  /** A Lambda from the `tasks` image running one handler (server/src/lambda/tasks.ts), in the private subnets */
+  readonly tasksFunction: (
+    id: string,
+    handler: TasksHandler,
+    o: { timeout: Duration; memorySize: number; functionName?: string },
+  ) => lambda.Function;
 
   constructor(scope: Construct, id: string, cfg: KiloframeConfig, network: Network, data: Data) {
     super(scope, id);
@@ -101,7 +110,7 @@ export class Compute extends Construct {
 
     // ---- Tasks: one Step Functions execution per run, the nodes layer by layer, each node in the step Lambda
     // (server/src/sfn). The task Lambdas run the API's code from the `tasks` image target (no Web Adapter).
-    const tasksFn = (id: string, handler: 'step' | 'notify', o: { timeout: Duration; memorySize: number }) =>
+    const tasksFn = (id: string, handler: TasksHandler, o: { timeout: Duration; memorySize: number; functionName?: string }) =>
       new lambda.Function(this, id, {
         ...inVpc,
         architecture: lambda.Architecture.ARM_64,
@@ -111,6 +120,7 @@ export class Compute extends Construct {
         ...o,
         environment: { ...env, KILOFRAME_HANDLER: handler, KILOFRAME_DATA_DIR: '/tmp/kiloframe' },
       });
+    this.tasksFunction = tasksFn;
     this.step = tasksFn('Step', 'step', { timeout: STEP_TIMEOUT, memorySize: 2048 });
     // A fixed name, so the step's SendTaskSuccess grant names the machine without a reference back to it (the
     // machine's definition already refers to the step: a Ref the other way would be a cycle)
