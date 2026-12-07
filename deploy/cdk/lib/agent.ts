@@ -102,15 +102,19 @@ export class AgentRuntime extends Construct {
     });
     this.runtime.node.addDependency(this.role);
 
-    compute.api.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
     compute.api.addEnvironment('KILOFRAME_AGENT_API_URL', agentApiUrl);
-    compute.api.addToRolePolicy(
-      new iam.PolicyStatement({
-        // Invoke for every agent run; StopRuntimeSession ends a one-shot run's session (server/src/acp/oneshot.ts)
-        actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'],
-        // The runtime and its endpoints (DEFAULT or a qualifier), nothing else
-        resources: [this.runtime.attrAgentRuntimeArn, `${this.runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
-      }),
-    );
+    // The API (chat, Settings test) and the task step (workflow agent nodes, the quality check's AI review: one-shot
+    // runs with no studio tools, so no bridge URL) run agents on this runtime
+    for (const fn of [compute.api, compute.step]) {
+      fn.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          // Invoke for every agent run; StopRuntimeSession ends a one-shot run's session (server/src/acp/oneshot.ts)
+          actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'],
+          // The runtime and its endpoints (DEFAULT or a qualifier), nothing else
+          resources: [this.runtime.attrAgentRuntimeArn, `${this.runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
+        }),
+      );
+    }
   }
 }

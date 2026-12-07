@@ -656,6 +656,21 @@ test('AgentCore wiring: runtime environment, execution role scoped to models, wo
   assert.deepEqual(invoke[0].Action, ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession']);
   assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
 
+  // Task step Lambda (workflow agent nodes, the quality check's AI review): the same runtime, the same two actions;
+  // one-shot runs have no studio tools, so no bridge URL. The media step runs no agent
+  const step = fnOf('ComputeStep');
+  assert.deepEqual(step.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
+  assert.equal(step.Properties.Environment.Variables.KILOFRAME_AGENT_API_URL, undefined);
+  const stepInvoke = find(of(step.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime');
+  assert.equal(stepInvoke.length, 1);
+  assert.deepEqual(stepInvoke[0].Action, ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession']);
+  assert.deepEqual(stepInvoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+  for (const id of ['ComputeMediaStep', 'ComputeScheduled', 'ComputeNotify']) {
+    const fn = fnOf(id);
+    assert.equal(fn.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, undefined, id);
+    assert.equal(find(of(fn.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime').length, 0, id);
+  }
+
   // Without an agent image: no runtime and nothing to invoke
   const { t: bare } = synth({ agentImageUri: '' });
   const bareApi = Object.values(bare.findResources('AWS::Lambda::Function')).find(
