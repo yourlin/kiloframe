@@ -1189,6 +1189,8 @@ export interface NodeRunState {
   route?: { module: ModuleKind; endpointName: string; cap?: Capability };
   /** What this node cost (cloud instance time x price), for the performance view */
   costUsd?: number;
+  /** Cloud task steps: when instance time started counting for a submitted job a later step completes (epoch ms) */
+  billedFrom?: number;
   /** Kept from an earlier run of the workflow (that run's id): nothing about it changed, so it was not made again */
   reusedFrom?: string;
 }

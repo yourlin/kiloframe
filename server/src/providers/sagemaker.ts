@@ -20,7 +20,20 @@ import {
   RerouteError,
   sleep,
   ResubmitError,
+  DetachedError,
 } from './types.ts';
+
+/** InferenceId a job is submitted under: the job id cut to SageMaker's 64 characters */
+export const inferenceIdOf = (jobId: string) => jobId.slice(0, 64);
+
+/** Ask the container to stop a submitted job (the cancel marker it checks in its inference loop); never rejects */
+export async function cancelCloudJob(resume: Record<string, unknown> | undefined) {
+  const st = resume as Partial<SmResume> | undefined;
+  if (!st?.bucket || !st.cancelKey) return;
+  await s3Client()
+    .send(new PutObjectCommand({ Bucket: st.bucket, Key: st.cancelKey, Body: 'cancel' }))
+    .catch(() => {});
+}
 
 interface SmResume {
   inferenceId: string;
@@ -247,11 +260,11 @@ export const sagemakerProvider: GenerationProvider = {
           ContentType: 'application/json',
           InvocationTimeoutSeconds: 3600,
           RequestTTLSeconds: 6 * 3600,
-          InferenceId: job.jobId.slice(0, 64),
+          InferenceId: inferenceIdOf(job.jobId),
         }),
       );
       st = {
-        inferenceId: res.InferenceId ?? job.jobId.slice(0, 64),
+        inferenceId: res.InferenceId ?? inferenceIdOf(job.jobId),
         outputLocation: res.OutputLocation!,
         failureLocation: res.FailureLocation,
         progressKey: payload.progress.key,
@@ -276,6 +289,7 @@ export const sagemakerProvider: GenerationProvider = {
           'Queued in the cloud (a cold start takes a few minutes when the endpoint is at 0)',
         ),
       });
+      if (cb.detachAfterSubmit) throw new DetachedError(st.inferenceId);
     } else {
       cb.log(
         tl(

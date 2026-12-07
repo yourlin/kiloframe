@@ -62,6 +62,19 @@ export interface ProviderCallbacks {
   /** Persist cloud inference state so it can be re-attached after a restart. */
   onResumeState(state: Record<string, unknown>): void;
   log(message: string, level?: 'info' | 'warn' | 'error'): void;
+  /**
+   * Cloud task steps: return right after the async request is submitted (DetachedError) instead of waiting for it.
+   * The completion notification starts a later step, which runs the node again and re-attaches through the resume state.
+   */
+  detachAfterSubmit?: boolean;
+}
+
+/** The job was submitted and the caller asked not to wait for it (ProviderCallbacks.detachAfterSubmit) */
+export class DetachedError extends Error {
+  constructor(public inferenceId: string) {
+    super(`detached from ${inferenceId}`);
+    this.name = 'DetachedError';
+  }
 }
 
 export interface OutputFile {

@@ -31,6 +31,8 @@ export interface KiloframeConfig {
   certificateArn?: string;
   /** Container image of the API (Fastify behind the Lambda Web Adapter), arm64. */
   apiImageUri: string;
+  /** Container image of the task Lambdas (server/lambda/Dockerfile, target `tasks`), arm64. */
+  tasksImageUri: string;
   /** Container image of the agent for AgentCore Runtime, arm64. The runtime is only declared when it is set. */
   agentImageUri?: string;
   /** PEM public key of the CloudFront key pair that signs the /media/* cookies. */
@@ -133,6 +135,7 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     domainName,
     certificateArn,
     apiImageUri: need('apiImageUri'),
+    tasksImageUri: need('tasksImageUri'),
     agentImageUri: get('agentImageUri'),
     mediaPublicKeyPem,
     s3PrefixListId,

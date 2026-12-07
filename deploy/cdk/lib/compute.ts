@@ -1,9 +1,10 @@
-import { Aws, Duration } from 'aws-cdk-lib';
+import { ArnFormat, Aws, Duration, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as elbv2Targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as events from 'aws-cdk-lib/aws-events';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEvents from 'aws-cdk-lib/aws-lambda-event-sources';
@@ -17,6 +18,8 @@ import { Construct } from 'constructs';
 import type { KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 import type { Network } from './network.ts';
+// The state machine is the server's own definition (dependency-free), so the server tests run the same one
+import { workflowDefinition } from '../../../server/src/sfn/definition.ts';
 
 /** Port the Fastify server listens on inside the API image (AWS_LWA_PORT: the adapter and the server both read it). */
 export const API_PORT = 8080;
@@ -48,14 +51,18 @@ function ecrCode(scope: Construct, id: string, uri: string): lambda.Code {
 const placeholder = (handler: string) =>
   lambda.Code.fromInline(`exports.${handler} = async (event) => { console.log(JSON.stringify(event)); return {}; };`);
 
+/** Longest step Lambda run (Lambda's limit): a node that runs longer inside the step fails (see the PR / README) */
+export const STEP_TIMEOUT = Duration.minutes(15);
+
 /**
  * Lambdas (all arm64, all inside the VPC, none with a Function URL), the internal ALB in front of the API Lambda,
- * the Step Functions skeleton, the SNS/SQS path of SageMaker async results, and the scheduled Lambda.
+ * the task state machine with its step Lambda, the SNS/SQS path of SageMaker async results, and the scheduled Lambda.
  */
 export class Compute extends Construct {
   readonly api: lambda.Function;
   readonly ingest: lambda.Function;
   readonly notify: lambda.Function;
+  readonly step: lambda.Function;
   readonly scheduled: lambda.Function;
   readonly render: lambda.Function;
   readonly alb: elbv2.ApplicationLoadBalancer;
@@ -82,13 +89,55 @@ export class Compute extends Construct {
     const inVpc = { vpc, vpcSubnets: network.privateSubnets, securityGroups: [appSg] };
     const fnBase = { architecture: lambda.Architecture.ARM_64, runtime: lambda.Runtime.NODEJS_24_X, ...inVpc };
 
-    // ---- State machine skeleton: one state per workflow node later (stage 4)
+    // ---- Tasks: one Step Functions execution per run, the nodes layer by layer, each node in the step Lambda
+    // (server/src/sfn). The task Lambdas run the API's code from the `tasks` image target (no Web Adapter).
+    const tasksFn = (id: string, handler: 'step' | 'notify', o: { timeout: Duration; memorySize: number }) =>
+      new lambda.Function(this, id, {
+        ...inVpc,
+        architecture: lambda.Architecture.ARM_64,
+        runtime: lambda.Runtime.FROM_IMAGE,
+        handler: lambda.Handler.FROM_IMAGE,
+        code: ecrCode(this, `${id}Repo`, cfg.tasksImageUri),
+        ...o,
+        environment: { ...env, KILOFRAME_HANDLER: handler, KILOFRAME_DATA_DIR: '/tmp/kiloframe' },
+      });
+    this.step = tasksFn('Step', 'step', { timeout: STEP_TIMEOUT, memorySize: 2048 });
+    // A fixed name, so the step's SendTaskSuccess grant names the machine without a reference back to it (the
+    // machine's definition already refers to the step: a Ref the other way would be a cycle)
+    const workflowName = `${Stack.of(this).stackName}-workflow`;
+    const workflowArn = Stack.of(this).formatArn({
+      service: 'states',
+      resource: 'stateMachine',
+      resourceName: workflowName,
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+    });
     this.stateMachine = new sfn.StateMachine(this, 'Workflow', {
-      definitionBody: sfn.DefinitionBody.fromChainable(
-        new sfn.Pass(this, 'Start', { comment: 'Skeleton: workflow nodes become states in stage 4' }).next(new sfn.Succeed(this, 'Done')),
-      ),
+      stateMachineName: workflowName,
+      definitionBody: sfn.DefinitionBody.fromString(JSON.stringify(workflowDefinition({ stepFunctionArn: this.step.functionArn }))),
       timeout: Duration.hours(24),
     });
+    this.step.grantInvoke(this.stateMachine);
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: [workflowArn] }),
+    );
+    data.table.grantReadWriteData(this.step);
+    data.mainBucket.grantReadWrite(this.step);
+    // SageMaker async inference of the generation nodes (resources.ts / providers/sagemaker.ts): submit, the endpoint's
+    // state, scale-from-zero, and the read-only checks behind the capacity / quota messages
+    const endpoints = Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint', resourceName: '*' });
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sagemaker:InvokeEndpointAsync', 'sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
+        resources: [endpoints],
+      }),
+    );
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({
+        // These have no resource-level permissions
+        actions: ['application-autoscaling:DescribeScalingActivities', 'cloudwatch:GetMetricStatistics', 'servicequotas:ListServiceQuotas'],
+        resources: ['*'],
+      }),
+    );
 
     // ---- API: Fastify in a container image behind the Lambda Web Adapter
     this.api = new lambda.Function(this, 'Api', {
@@ -113,6 +162,7 @@ export class Compute extends Construct {
     data.mainBucket.grantReadWrite(this.api);
     this.stateMachine.grantStartExecution(this.api);
     this.stateMachine.grantRead(this.api);
+    this.stateMachine.grantExecution(this.api, 'states:StopExecution'); // cancel
     data.restrictOutboundWriter(this.api.role!);
 
     // ---- Upload ingest: S3 Object Created (via EventBridge) under p/ -> validate and record
@@ -143,13 +193,7 @@ export class Compute extends Construct {
       deadLetterQueue: { queue: dlq, maxReceiveCount: 5 },
     });
     this.inferenceTopic.addSubscription(new snsSubs.SqsSubscription(queue, { rawMessageDelivery: true }));
-    this.notify = new lambda.Function(this, 'Notify', {
-      ...fnBase,
-      handler: 'index.notify',
-      code: placeholder('notify'),
-      timeout: Duration.seconds(30),
-      environment: env,
-    });
+    this.notify = tasksFn('Notify', 'notify', { timeout: Duration.seconds(30), memorySize: 1024 });
     this.notify.addEventSource(new lambdaEvents.SqsEventSource(queue, { batchSize: 10, reportBatchItemFailures: true }));
     this.stateMachine.grantTaskResponse(this.notify);
     data.table.grantReadWriteData(this.notify);

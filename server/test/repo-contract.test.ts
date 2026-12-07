@@ -294,6 +294,44 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.tasks.get(late), undefined);
   });
 
+  test(`${name}: tasks: node states from parallel writers are all kept; whileRunning writes stop with the task`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const t = await seedTask(r, p, { status: 'running', module: 'sfn' });
+    const nodes = ['a', 'b', 'c', 'd', 'e'];
+    await Promise.all(nodes.map((nid) => r.tasks.setNodeState(t, nid, { status: 'running', progress: 0.5 })));
+    const both = await Promise.all([
+      r.tasks.setNodeState(t, 'a', { status: 'succeeded', outputs: { text: 'A' } }, { whileRunning: true }),
+      r.tasks.setNodeState(t, 'b', { status: 'failed', error: 'x' }, { whileRunning: true }),
+    ]);
+    assert.ok(both.every(Boolean));
+    const states = JSON.parse((await r.tasks.get(t))!.node_states_json);
+    assert.deepEqual(Object.keys(states).sort(), nodes);
+    assert.deepEqual(states.a, { status: 'succeeded', outputs: { text: 'A' } });
+    assert.equal(states.b.status, 'failed');
+    assert.equal(states.c.status, 'running');
+    assert.equal(await r.tasks.transition(t, ['running'], { status: 'cancelled', finished_at: T0 }), true);
+    assert.equal(await r.tasks.setNodeState(t, 'c', { status: 'succeeded' }, { whileRunning: true }), undefined, 'the task left running');
+    assert.equal((await r.tasks.setNodeState(t, 'c', { status: 'cancelled' }))?.c.status, 'cancelled');
+    assert.equal(await r.tasks.setNodeState(id('gone'), 'a', { status: 'pending' }), undefined);
+  });
+
+  test(`${name}: task callbacks: one taker per token, replaced by a newer one, expired ones do not count`, async () => {
+    const inf = id('inf');
+    const row = { inference_id: inf, task_id: 't', node_id: 'n', token: 'tok-1', created_at: T0, expires_at: T0 + 1000 };
+    await r.taskCallbacks.put(row);
+    await r.taskCallbacks.put({ ...row, token: 'tok-2' });
+    const takers = await Promise.all([r.taskCallbacks.take(inf, T0 + 1), r.taskCallbacks.take(inf, T0 + 1)]);
+    assert.deepEqual(
+      takers.filter(Boolean).map((x) => x!.token),
+      ['tok-2'],
+    );
+    assert.deepEqual({ ...takers.find(Boolean) }, { ...row, token: 'tok-2' });
+    await r.taskCallbacks.put(row);
+    assert.equal(await r.taskCallbacks.take(inf, T0 + 2000), undefined, 'expired');
+    assert.equal(await r.taskCallbacks.take(id('none'), T0), undefined);
+  });
+
   test(`${name}: tasks: lists, filters, workflow moves, logs`, async () => {
     const u = await seedUser(r);
     const p = await seedProject(r, u);

@@ -22,6 +22,7 @@
 //   cover upload    COVERUP#<id>               COVERUP                   USER#<uid>#COVERUP / created        -                              -
 //   character       CHAR#<id>                  CHAR                      USER#<uid>#CHAR / created           CHARS / created                -
 //   agent token     AGTOK#<token sha256>       AGTOK                     USER#<uid>#AGTOK / created          PROJECT#<pid>#AGTOK / created  -
+//   task callback   TASKCB#<inference id>      TASKCB                    -  (expiresAt = TTL)
 //   (semaphore      SEM#<key>                  SLOT#<n>                  semaphore.ts; tool token TOOLTOK#<sha256> / TOKEN, acp/tokens.ts)
 //
 // Times in sort keys are zero-padded epoch ms. Counters kept on items instead of COUNT/SUM over rows: a project's
@@ -29,7 +30,7 @@
 // Other counts (stats, unread, versions) are Query Select=COUNT over one small collection. Lists sorted by updated_at
 // read their collection (per user / project, small) and sort in memory. Cascading deletes query the children and
 // batch-delete them; a child written a moment before may still be missing from an eventually consistent index.
-import { DynamoDBClient, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
+import { DeleteItemCommand, DynamoDBClient, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo, type TaskQuery } from './repo.ts';
 import type {
   AgentTokenRow,
@@ -43,6 +44,7 @@ import type {
   ProjectRow,
   RatingRow,
   SessionRow,
+  TaskCallbackRow,
   TaskRow,
   TemplateCoverRow,
   UserRow,
@@ -50,7 +52,7 @@ import type {
   WorkflowRow,
   WorkflowVersionRow,
 } from './types.ts';
-import type { TaskStatus } from '@kiloframe/shared';
+import type { NodeRunState, TaskStatus } from '@kiloframe/shared';
 import {
   Expr,
   SPILL_SUFFIX,
@@ -568,6 +570,23 @@ export class DynamoRepo implements Repo {
       }
       return false;
     },
+    setNodeState: async (id, nodeId, state, opts) => {
+      // node_states_json is one attribute (and may be spilled): read, merge, write back only if no one wrote in between
+      for (let round = 0; round < RETRIES * 4; round++) {
+        const it = await this.taskItem(id);
+        if (!it) return undefined;
+        const row = (await this.rowFrom<TaskRow>(it))!;
+        if (opts?.whileRunning && row.status !== 'running') return undefined;
+        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        const v = N(it, '_v');
+        // _v moves with every write of the item, the status included
+        const unchanged = (e: Expr) => (v === undefined ? `attribute_not_exists(${e.name('_v')})` : `${e.name('_v')} = ${e.value(v)}`);
+        if (await this.update('TASK', `TASK#${id}`, 'TASK', { node_states_json: JSON.stringify(states) }, { condition: unchanged }))
+          return states;
+        await new Promise((r) => setTimeout(r, 10 + Math.random() * 20 * (round + 1)));
+      }
+      throw new Error(`tasks.setNodeState(${id}, ${nodeId}): too many concurrent writers`);
+    },
     claimNextQueued: async (t) => {
       for (let round = 0; round < RETRIES; round++) {
         const marks = await this.t.query({ pk: 'TASKQ#queued', limit: 5 });
@@ -1071,6 +1090,22 @@ export class DynamoRepo implements Repo {
       }),
     update: async (id, patch) => void (await this.update('CHAR', `CHAR#${id}`, 'CHAR', patch)),
     delete: async (id) => this.t.deleteAll([{ PK: `CHAR#${id}`, SK: 'CHAR' }]),
+  };
+
+  taskCallbacks: Repo['taskCallbacks'] = {
+    put: async (c) =>
+      this.t.put({
+        ...toItem(c, { PK: `TASKCB#${c.inference_id}`, SK: 'TASKCB' }),
+        expiresAt: { N: String(Math.ceil(c.expires_at / 1000)) },
+      }),
+    take: async (inferenceId, at) => {
+      const r = await this.t.client.send(
+        new DeleteItemCommand({ TableName: this.t.name, Key: key(`TASKCB#${inferenceId}`, 'TASKCB'), ReturnValues: 'ALL_OLD' }),
+      );
+      const row = r.Attributes ? rowOf<TaskCallbackRow>(r.Attributes) : undefined;
+      // TTL deletion lags: an expired row is gone now, but it does not count
+      return row && row.expires_at >= at ? row : undefined;
+    },
   };
 
   agentTokens: Repo['agentTokens'] = {

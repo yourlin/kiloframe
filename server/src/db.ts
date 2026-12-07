@@ -131,6 +131,11 @@ const MIGRATIONS: string[] = [
   // Uploaded workflow covers are blobs (u/<userId>/covers/...): new rows keep only the object key and an empty data
   // (the column is NOT NULL); rows from before keep their image in data and are served by /api/workflow-cover-images/:id
   `ALTER TABLE workflow_cover_uploads ADD COLUMN blob_key TEXT;`,
+  // Step Functions task tokens waiting on a SageMaker async inference. Only the cloud task runner writes them; the table
+  // is here so both repositories have the same contract
+  `CREATE TABLE task_callbacks (
+     inference_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, node_id TEXT NOT NULL, token TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */
