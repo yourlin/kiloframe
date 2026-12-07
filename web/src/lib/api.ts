@@ -86,7 +86,10 @@ export interface Asset {
   meta: any;
   favorite: boolean;
   createdAt: number;
+  /** Where to load / play the file: /media/... (blob store) or /api/assets/:id/file */
   url: string | null;
+  /** Same file, saved as "<name><extension>" */
+  downloadUrl?: string | null;
 }
 export interface Workflow {
   coverUrl?: string | null;
@@ -166,7 +169,14 @@ export interface SystemInfo {
 }
 export type { NodeTypeSpec };
 
-export const fileUrl = (a: { id: string }, download = false) => `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
+/**
+ * URL of an asset's file. Uses the media URL the server sent with the asset (blob store: /media/..., served by the
+ * studio locally and by CloudFront in the cloud); callers that only know the id fall back to the per-asset route.
+ */
+export const fileUrl = (a: { id: string; url?: string | null; downloadUrl?: string | null }, download = false) => {
+  const sent = download ? a.downloadUrl : a.url;
+  return sent || `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
+};
 /** Thumbnail / video poster (image = thumbnail, video = first frame or custom poster); posterV busts the cache after the poster changes */
 export const thumbUrl = (a: { id: string; meta?: any }) => `/api/assets/${a.id}/thumb${a.meta?.posterV ? `?v=${a.meta.posterV}` : ''}`;
 

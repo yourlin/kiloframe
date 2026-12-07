@@ -127,6 +127,7 @@ import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as B
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
+import { assetUrls, blobs, parseProjectKey, sendLocalFile, validKey } from './blob.ts';
 import { submitReview } from './human.ts';
 import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
@@ -264,7 +265,7 @@ const assetView = (a: AssetRow) => ({
   meta: json(a.meta_json, {}),
   favorite: !!a.favorite,
   createdAt: a.created_at,
-  url: a.file_path ? `/api/assets/${a.id}/file` : null,
+  ...assetUrls(a),
 });
 
 function saveWorkflow(projectId: string, userId: string, body: { id?: string; name?: string; description?: string; graph: WorkflowGraph }) {
@@ -1552,6 +1553,7 @@ export async function registerRoutes(app: FastifyInstance) {
     return curate(p.id, keep, discard);
   });
   app.get('/api/assets/:id/file', { preHandler: requireUser }, async (req, reply) => serveFile(req, reply));
+  app.get('/media/*', { preHandler: requireUser }, async (req, reply) => serveMedia(req, reply));
 
   // ---------------- chats ----------------
   app.get('/api/projects/:pid/chats', { preHandler: requireUser }, async (req) => {
@@ -2228,31 +2230,28 @@ async function serveFile(req: FastifyRequest, reply: FastifyReply) {
   projectOf(req.user!, 'assets', id);
   const a = get<AssetRow>('SELECT * FROM assets WHERE id = ?', id)!;
   if (!a.file_path || !fs.existsSync(a.file_path)) return reply.code(404).send({ error: 'file missing' });
-  const stat = fs.statSync(a.file_path);
-  const range = req.headers.range;
-  const dl = (req.query as any).download === '1';
   const ext = path.extname(a.file_path);
-  reply
-    .header('Accept-Ranges', 'bytes')
-    // Type from the file extension (also for rows saved before), never sniffed; opened directly, the file gets no script context
-    .header('Content-Type', mimeOf(ext.slice(1)))
-    .header('X-Content-Type-Options', 'nosniff')
-    .header('Content-Security-Policy', "sandbox; default-src 'none'")
-    .header('Cache-Control', 'private, max-age=3600');
-  if (dl) reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(a.name + ext)}`);
-  if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range);
-    const start = m?.[1] ? Number(m[1]) : 0;
-    const end = m?.[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
-    if (start > end || start >= stat.size) return reply.code(416).header('Content-Range', `bytes */${stat.size}`).send();
-    reply
-      .code(206)
-      .header('Content-Range', `bytes ${start}-${end}/${stat.size}`)
-      .header('Content-Length', end - start + 1);
-    // nosemgrep: direct-response-write -- streams a stored file, not request input; Content-Type is set from an extension allowlist (else application/octet-stream) with nosniff and a sandbox CSP
-    return reply.send(fs.createReadStream(a.file_path, { start, end }));
-  }
-  reply.header('Content-Length', stat.size);
-  // nosemgrep: direct-response-write -- streams a stored file, not request input; Content-Type is set from an extension allowlist (else application/octet-stream) with nosniff and a sandbox CSP
-  return reply.send(fs.createReadStream(a.file_path));
+  // Type from the file extension (also for rows saved before), never sniffed
+  return sendLocalFile(req, reply, a.file_path, {
+    contentType: mimeOf(ext.slice(1)),
+    download: (req.query as any).download === '1' ? a.name + ext : undefined,
+  });
+}
+
+/**
+ * GET /media/<key>: files of the blob store, same origin as the studio. p/<projectId>/... keys are readable by the
+ * project's owner and admins; unknown or malformed keys are 404 (no hint whether the project exists).
+ * In the cloud the same paths are served by CloudFront from S3 (signed cookies), so the web app uses one URL scheme.
+ */
+async function serveMedia(req: FastifyRequest, reply: FastifyReply) {
+  // Fastify has already percent-decoded the wildcard (malformed escapes are its 400)
+  const key = String((req.params as any)['*'] ?? '');
+  const p = validKey(key) ? parseProjectKey(key) : null;
+  if (!p) return reply.code(404).send({ error: 'not found' });
+  project(req.user!, p.projectId);
+  const file = blobs.localPath(key);
+  if (!blobs.exists(key)) return reply.code(404).send({ error: 'not found' });
+  const q = (req.query ?? {}) as { download?: unknown };
+  const download = typeof q.download === 'string' && q.download ? path.basename(q.download).slice(0, 200) : undefined;
+  return sendLocalFile(req, reply, file, { contentType: mimeOf(path.extname(file).slice(1)), download });
 }
