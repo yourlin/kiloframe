@@ -1,4 +1,5 @@
-import { Aws } from 'aws-cdk-lib';
+import { ArnFormat, Aws, Duration, Stack } from 'aws-cdk-lib';
+import type * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as agentcore from 'aws-cdk-lib/aws-bedrockagentcore';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -9,6 +10,8 @@ import type { Network } from './network.ts';
 
 /** S3 key pattern of project agent workspaces: the blob store's p/<projectId>/workspace/ under media/ (agentcore/src/workspace-sync.ts) */
 export const WORKSPACE_KEYS = 'media/p/*/workspace/*';
+/** One agent turn of a chat runs in one invocation of the chat worker: Lambda's limit (the turn is stopped before it) */
+export const CHAT_TURN_TIMEOUT = Duration.minutes(15);
 
 /**
  * The agent CLI (Claude Code on Bedrock behind an ACP adapter) as an arm64 container on AgentCore Runtime, VPC network mode.
@@ -17,6 +20,8 @@ export const WORKSPACE_KEYS = 'media/p/*/workspace/*';
 export class AgentRuntime extends Construct {
   readonly runtime: agentcore.CfnRuntime;
   readonly role: iam.Role;
+  /** The chat worker: runs each agent turn of a chat (server/src/acp/chat-turn.ts), invoked asynchronously by the API */
+  readonly chatWorker: lambda.Function;
 
   constructor(scope: Construct, id: string, props: { imageUri: string; network: Network; data: Data; compute: Compute }) {
     super(scope, id);
@@ -102,15 +107,50 @@ export class AgentRuntime extends Construct {
     });
     this.runtime.node.addDependency(this.role);
 
-    compute.api.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
-    compute.api.addEnvironment('KILOFRAME_AGENT_API_URL', agentApiUrl);
-    compute.api.addToRolePolicy(
+    // The chat worker: the API only stores the message and the queued turn, then invokes this asynchronously; the turn
+    // (the AgentCore prompt stream, dialogs, cancel) runs here for up to 15 minutes. Same image as the task Lambdas
+    // (the same server code, no Web Adapter), handler `chat`. No retries: a failed turn is reported, not run twice.
+    // A fixed name: the worker starts the next turn itself (film changes queued during a turn), and a grant on its own
+    // ARN by reference would be a cycle (the function depends on its role's policy)
+    const workerName = `${Stack.of(this).stackName}-chat-worker`;
+    this.chatWorker = compute.tasksFunction('ChatWorker', 'chat', {
+      timeout: CHAT_TURN_TIMEOUT,
+      memorySize: 1024,
+      functionName: workerName,
+    });
+    const workerArn = Stack.of(this).formatArn({
+      service: 'lambda',
+      resource: 'function',
+      resourceName: workerName,
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+    });
+    this.chatWorker.addEnvironment('KILOFRAME_CHAT_FUNCTION', workerName);
+    this.chatWorker.addToRolePolicy(new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [workerArn] }));
+    this.chatWorker.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: Duration.minutes(15) });
+    data.table.grantReadWriteData(this.chatWorker);
+    // Big message fields spill to repo/* in the main bucket (server/src/repo); without ListBucket a missing key is a 403
+    this.chatWorker.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+        resources: [data.mainBucket.arnForObjects('repo/*')],
+      }),
+    );
+    this.chatWorker.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:ListBucket'], resources: [data.mainBucket.bucketArn] }));
+    this.chatWorker.grantInvoke(compute.api);
+    compute.api.addEnvironment('KILOFRAME_CHAT_FUNCTION', this.chatWorker.functionName);
+
+    const invokeRuntime = () =>
       new iam.PolicyStatement({
         // Invoke for every agent run; StopRuntimeSession ends a one-shot run's session (server/src/acp/oneshot.ts)
         actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'],
         // The runtime and its endpoints (DEFAULT or a qualifier), nothing else
         resources: [this.runtime.attrAgentRuntimeArn, `${this.runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
-      }),
-    );
+      });
+    // The API still calls the runtime itself: one-shot agent calls (workflow agent nodes, "Test agent")
+    for (const fn of [compute.api, this.chatWorker]) {
+      fn.addEnvironment('KILOFRAME_AGENTCORE_RUNTIME_ARN', this.runtime.attrAgentRuntimeArn);
+      fn.addEnvironment('KILOFRAME_AGENT_API_URL', agentApiUrl);
+      fn.addToRolePolicy(invokeRuntime());
+    }
   }
 }

@@ -6,7 +6,7 @@ import type { Repo } from './repo.ts';
 
 export type * from './repo.ts';
 export type * from './types.ts';
-export { MEDIA_KINDS, ACTIVE_STATUSES } from './repo.ts';
+export { MEDIA_KINDS, ACTIVE_STATUSES, ACTIVE_TURN_STATUSES, turnActive } from './repo.ts';
 export { now, uid, json, inProject, uniqueName } from './util.ts';
 
 const make: () => Repo =

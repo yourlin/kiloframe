@@ -15,6 +15,9 @@
 //   chat            CHAT#<id>                  CHAT                      PROJECT#<pid>#CHAT / created        WORKFLOW#<wid>#CHAT / created  USER#<uid>#CHAT / created
 //   message         CHAT#<id>                  MSG#<created>#<seq>#<id>  -
 //   queued change   CHAT#<id>                  REVQ#<created>#<seq>#<id> -
+//   chat turn       CHAT#<id>                  TURN                      -  (the current or last agent turn, acp/chat-turn.ts)
+//   chat approval   CHAT#<id>                  APPROVAL#<request id>     -  (a dialog waiting for the user; expiresAt = TTL)
+//   chat grant      CHAT#<id>                  GRANT / COSTOK            -  (approved budget; costly tool just approved)
 //   notification    NOTIF#<id>                 NOTIF                     USER#<uid>#NOTIF / created          -                              -
 //   feedback        FEEDBACK#<task>#<user>     FEEDBACK                  PROJECT#<pid>#FEEDBACK / created    MODULE#<m>#FEEDBACK / updated  -
 //   rating          RATING#<type>#<target>#<u> RATING                    PROJECT#<pid>#RATING / created      -                              -
@@ -36,13 +39,16 @@
 // read their collection (per user / project, small) and sort in memory. Cascading deletes query the children and
 // batch-delete them; a child written a moment before may still be missing from an eventually consistent index.
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
-import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo, type TaskQuery } from './repo.ts';
+import { ACTIVE_STATUSES, MEDIA_KINDS, turnActive, type Repo, type TaskQuery } from './repo.ts';
 import type {
   AgentControlRow,
   AgentTokenRow,
   AssetRow,
   CharacterRow,
+  ChatApprovalRow,
+  ChatGrantRow,
   ChatRow,
+  ChatTurnRow,
   CoverUploadRow,
   FeedbackRow,
   MessageRow,
@@ -96,9 +102,12 @@ const BIG: Record<string, string[]> = {
   MSG: ['content', 'meta_json'],
   UTPL: ['graph_json'],
   REVQ: ['msg'],
+  TURN: ['draft_json'],
+  APPROVAL: ['payload_json'],
+  GRANT: ['songs_json'],
 };
 /** The BIG entry of an item by its sort key */
-const kindOf = (sk: string) => (sk.startsWith('MSG#') ? 'MSG' : sk.startsWith('REVQ#') ? 'REVQ' : sk);
+const kindOf = (sk: string) => (/^(MSG|REVQ|APPROVAL)#/.test(sk) ? sk.slice(0, sk.indexOf('#')) : sk);
 interface TplEntry {
   id: string;
   name: string;
@@ -1375,6 +1384,126 @@ export class DynamoRepo implements Repo {
       const items = await this.t.query({ pk: `AGENTCTL#${sessionId}` });
       await this.t.deleteAll(items.map((it) => ({ PK: S(it, 'PK')!, SK: S(it, 'SK')! })));
       return items.map((it) => rowOf<AgentControlRow>(it));
+    },
+  };
+  // ---------------- cloud chat turns, their dialogs and budget grants (in the chat's partition: they go with it) ----------------
+
+  chatTurns: Repo['chatTurns'] = {
+    get: async (chatId) => this.rowFrom<ChatTurnRow>(await this.t.get(`CHAT#${chatId}`, 'TURN')),
+    claim: async (row, at) =>
+      this.retry('chat turn', async () => {
+        const prev = await this.t.get(`CHAT#${row.chat_id}`, 'TURN');
+        const p = prev ? (await this.rowFrom<ChatTurnRow>(prev))! : undefined;
+        if (turnActive(p, at)) return false;
+        const item = await this.itemOf(
+          'TURN',
+          `CHAT#${row.chat_id}`,
+          'TURN',
+          {
+            ...row,
+            session_id: p?.session_id ?? null,
+            agent_name: p?.agent_name ?? null,
+            agent_info_json: p?.agent_info_json ?? null,
+          },
+          {},
+        );
+        // Written only over the item just read: another claim in between fails this one, which then reads again
+        const e = new Expr();
+        const cond = prev ? `${e.name('_v')} = ${e.value(N(prev, '_v') ?? 0)}` : `attribute_not_exists(${e.name('PK')})`;
+        if (prev) item._v = { N: String((N(prev, '_v') ?? 0) + 1) };
+        await this.t.client.send(new PutItemCommand({ TableName: this.t.name, Item: item, ConditionExpression: cond, ...e.parts() }));
+        return true;
+      }),
+    update: async (chatId, turnId, patch, from) =>
+      this.update('TURN', `CHAT#${chatId}`, 'TURN', patch, {
+        condition: (e) =>
+          [
+            `${e.name('id')} = ${e.value(turnId)}`,
+            ...(from?.length ? [`${e.name('status')} IN (${from.map((x) => e.value(x)).join(', ')})`] : []),
+          ].join(' AND '),
+      }),
+    clearSession: async (chatId) =>
+      void (await this.update('TURN', `CHAT#${chatId}`, 'TURN', { session_id: null, agent_name: null, agent_info_json: null })),
+  };
+
+  chatApprovals: Repo['chatApprovals'] = {
+    put: async (a) => {
+      // No answer yet is a missing attribute, so `answer` can require attribute_not_exists
+      const item = await this.itemOf(
+        'APPROVAL',
+        `CHAT#${a.chat_id}`,
+        `APPROVAL#${a.id}`,
+        { ...a, answer_json: a.answer_json ?? undefined },
+        {},
+      );
+      await this.t.put({ ...item, expiresAt: { N: String(Math.ceil(a.expires_at / 1000)) } });
+    },
+    get: async (chatId, id) => {
+      const r = await this.rowFrom<ChatApprovalRow>(await this.t.get(`CHAT#${chatId}`, `APPROVAL#${id}`));
+      return r && { ...r, answer_json: r.answer_json ?? null };
+    },
+    list: async (chatId) =>
+      (await this.rowsFrom<ChatApprovalRow>(await this.t.query({ pk: `CHAT#${chatId}`, sk: { prefix: 'APPROVAL#' } })))
+        .map((r) => ({ ...r, answer_json: r.answer_json ?? null }))
+        .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1)),
+    answer: async (chatId, id, answer) =>
+      this.update(
+        'APPROVAL',
+        `CHAT#${chatId}`,
+        `APPROVAL#${id}`,
+        { answer_json: answer },
+        {
+          condition: (e) => `attribute_not_exists(${e.name('answer_json')})`,
+        },
+      ),
+    delete: async (chatId, id) => {
+      const it = await this.t.get(`CHAT#${chatId}`, `APPROVAL#${id}`);
+      if (it) await this.deleteItems([it]);
+    },
+  };
+
+  chatGrants: Repo['chatGrants'] = {
+    get: async (chatId) => this.rowFrom<ChatGrantRow>(await this.t.get(`CHAT#${chatId}`, 'GRANT')),
+    put: async (g) => {
+      const item = await this.itemOf('GRANT', `CHAT#${g.chat_id}`, 'GRANT', g, {});
+      await this.t.put({ ...item, expiresAt: { N: String(Math.ceil(g.expires_at / 1000)) } });
+    },
+    // No arithmetic in a condition: read, check, then write only over the version read
+    spend: async (chatId, usd, at) =>
+      this.retry('grant', async () => {
+        const it = await this.t.get(`CHAT#${chatId}`, 'GRANT');
+        const g = it ? rowOf<ChatGrantRow>(it) : undefined;
+        if (!g || g.expires_at < at || g.spent_usd + usd > g.limit_usd + 1e-9) return false;
+        const v = N(it, '_v') ?? 0;
+        const ok = await this.update(
+          'GRANT',
+          `CHAT#${chatId}`,
+          'GRANT',
+          { spent_usd: g.spent_usd + usd },
+          {
+            condition: (e) => `${e.name('_v')} = ${e.value(v)}`,
+          },
+        );
+        if (!ok) throw Object.assign(new Error('grant changed'), { name: 'ConditionalCheckFailedException' });
+        return true;
+      }),
+    markApproved: async (chatId, tool, at) => this.t.put(toItem({ chat_id: chatId, tool, at }, { PK: `CHAT#${chatId}`, SK: 'COSTOK' })),
+    takeApproved: async (chatId, tool, since) => {
+      try {
+        const e = new Expr();
+        await this.t.client.send(
+          new DeleteItemCommand({
+            TableName: this.t.name,
+            Key: key(`CHAT#${chatId}`, 'COSTOK'),
+            ConditionExpression: `${e.name('tool')} = ${e.value(tool)} AND ${e.name('at')} >= ${e.value(since)}`,
+            ...e.parts(),
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (isConditionFailure(err)) return false;
+        throw err;
+      }
     },
   };
 }
