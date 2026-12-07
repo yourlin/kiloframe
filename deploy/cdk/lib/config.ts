@@ -37,8 +37,10 @@ export interface KiloframeConfig {
   mediaPublicKeyPem: string;
   /** ID of the AWS-managed S3 prefix list in the deployment Region (render subnet egress). */
   s3PrefixListId: string;
-  /** Cognito Hosted UI domain prefix; no Hosted UI domain when unset. */
-  cognitoDomainPrefix?: string;
+  /** Cognito Hosted UI domain prefix (<prefix>.auth.<region>.amazoncognito.com): cloud sign-in goes through it. */
+  cognitoDomainPrefix: string;
+  /** Cognito group whose members are studio admins (synced on every sign-in). */
+  cognitoAdminGroup: string;
   /** OAuth callback / logout URLs; default https://<distribution domain>/api/auth/callback and / */
   cognitoCallbackUrls?: string[];
   cognitoLogoutUrls?: string[];
@@ -113,6 +115,16 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     errors.push('mediaPublicKeyPem must be a PEM public key (-----BEGIN PUBLIC KEY----- ...)');
   }
 
+  // Cognito: lower-case letters, digits and hyphens, not starting or ending with one, without the reserved words
+  const cognitoDomainPrefix = need('cognitoDomainPrefix');
+  if (
+    cognitoDomainPrefix &&
+    (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(cognitoDomainPrefix) || /aws|amazon|cognito/.test(cognitoDomainPrefix))
+  )
+    errors.push('cognitoDomainPrefix must be lower-case letters, digits and hyphens, without "aws", "amazon" or "cognito"');
+  const cognitoAdminGroup = get('cognitoAdminGroup') ?? 'kiloframe-admin';
+  if (!/^[\w+=,.@-]{1,128}$/.test(cognitoAdminGroup)) errors.push('cognitoAdminGroup is not a valid Cognito group name');
+
   const s3PrefixListId = need('s3PrefixListId');
   if (s3PrefixListId && !/^pl-[0-9a-f]+$/.test(s3PrefixListId)) errors.push('s3PrefixListId must look like pl-xxxxxxxx');
 
@@ -136,7 +148,8 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     agentImageUri: get('agentImageUri'),
     mediaPublicKeyPem,
     s3PrefixListId,
-    cognitoDomainPrefix: get('cognitoDomainPrefix'),
+    cognitoDomainPrefix,
+    cognitoAdminGroup,
     cognitoCallbackUrls: get('cognitoCallbackUrls') ? list(get('cognitoCallbackUrls')) : undefined,
     cognitoLogoutUrls: get('cognitoLogoutUrls') ? list(get('cognitoLogoutUrls')) : undefined,
     opsRoleArn: get('opsRoleArn'),

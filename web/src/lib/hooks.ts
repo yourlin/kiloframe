@@ -3,6 +3,7 @@ import {
   api,
   ApiError,
   type Asset,
+  type AuthConfig,
   type Project,
   type SystemInfo,
   type Task,
@@ -23,6 +24,11 @@ export const useMe = () =>
     retry: (n, e) => !(e instanceof ApiError && e.status === 401) && n < 8,
     retryDelay: (n) => Math.min(500 * 2 ** n, 4000),
   });
+/** Sign-in kind; does not change while the page is open */
+export const useAuthConfig = () =>
+  useQuery({ queryKey: ['auth-config'], queryFn: () => api<AuthConfig>('/api/auth/config'), staleTime: Infinity });
+/** Cognito owns accounts (cloud): no password sign-in, password changes or local account management */
+export const useCognitoAccounts = () => useAuthConfig().data?.kind === 'cognito';
 export const useSystem = () => useQuery({ queryKey: ['system'], queryFn: () => api<SystemInfo>('/api/system'), staleTime: 30_000 });
 export const useProjects = () =>
   useQuery({ queryKey: ['projects'], queryFn: () => api<{ projects: Project[] }>('/api/projects').then((r) => r.projects) });

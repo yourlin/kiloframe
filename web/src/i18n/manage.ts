@@ -73,7 +73,10 @@ registerStrings({
         password_too_short: '密码至少 8 位',
         password_is_default: '不能使用默认密码',
         cannot_delete_self: '不能删除自己',
+        managed_by_cognito: '账号在 Amazon Cognito 里管理',
       },
+      managedInCognito:
+        '账号、密码和角色在 Amazon Cognito 用户池里管理：在 Cognito 里创建用户，加入管理员组即为管理员（下次登录生效）。这里可以停用或删除 Studio 里的用户。',
       newPw: '新密码（用户下次登录需修改）',
       profileSaved: '资料已保存',
       createdAt: '创建时间',
@@ -155,7 +158,10 @@ registerStrings({
         password_too_short: 'At least 8 characters',
         password_is_default: 'Cannot use the default password',
         cannot_delete_self: 'You cannot delete yourself',
+        managed_by_cognito: 'Accounts are managed in Amazon Cognito',
       },
+      managedInCognito:
+        'Accounts, passwords and roles are managed in the Amazon Cognito user pool: create users there, and members of the admin group are admins (from their next sign-in). Here you can disable or delete studio users.',
       newPw: 'New password (must be changed at next sign-in)',
       profileSaved: 'Profile saved',
       createdAt: 'Created',
