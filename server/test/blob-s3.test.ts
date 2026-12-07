@@ -97,6 +97,21 @@ test('the cache keeps at most maxCacheBytes of objects, least recently used firs
   assert.ok(store.cacheBytes <= 25, String(store.cacheBytes));
 });
 
+test('list: keys under a folder prefix from every ListObjectsV2 page, without the media/ prefix', async () => {
+  const { s3, store } = make();
+  s3.pageSize = 2;
+  for (const k of ['p/p1/ws/a.md', 'p/p1/ws/b/c.md', 'p/p1/ws/d.md', 'p/p1/wsx/e.md', 'p/p2/ws/f.md']) s3.putRaw(`media/${k}`, k);
+  const got = await store.list('p/p1/ws/');
+  assert.deepEqual(
+    got.map((e) => e.key),
+    ['p/p1/ws/a.md', 'p/p1/ws/b/c.md', 'p/p1/ws/d.md'],
+  );
+  assert.equal(got[0].size, 'p/p1/ws/a.md'.length);
+  assert.equal(got[0].mtimeMs, s3.objects.get('media/p/p1/ws/a.md')!.lastModified.getTime());
+  assert.equal(s3.calls.filter((c) => c.op === 'ListObjectsV2').length, 2);
+  await assert.rejects(store.list('p/p1/ws'), /invalid key prefix/);
+});
+
 test('url: the same /media/<key>; a download asks S3 for the saved file name', () => {
   const { store } = make();
   assert.equal(store.url('p/p1/t1/clip 1%.mp4'), '/media/p/p1/t1/clip%201%25.mp4');
