@@ -6,10 +6,10 @@
 
 ## 创建的资源
 
-- **网络**：VPC，三层子网：公有（只放 NAT）、私有（API、Agent、任务 Lambda、内部 ALB）、隔离（渲染 Lambda，没有 NAT 路由）。S3、DynamoDB 走网关端点；`sagemaker.api`、`sagemaker.runtime`、`bedrock-runtime`、`bedrock-agentcore`、`secretsmanager`、`sqs`、`sts`、`logs`、`monitoring`、`states` 开接口端点（可配置）。
+- **网络**：VPC，三层子网：公有（只放 NAT）、私有（API、Agent、任务 Lambda、内部 ALB）、隔离（渲染 Lambda 和 Fargate 渲染任务，没有 NAT 路由）。S3、DynamoDB 走网关端点；`sagemaker.api`、`sagemaker.runtime`、`bedrock-runtime`、`bedrock-agentcore`、`secretsmanager`、`sqs`、`sts`、`logs`、`monitoring`、`states`、`ecr.api`、`ecr.dkr` 开接口端点（可配置）。
 - **数据**：DynamoDB 单表（`PK`/`SK`，索引 `GSI1`–`GSI3`（`GSI<n>PK`/`GSI<n>SK`），TTL 属性 `expiresAt`，按需计费，PITR），资源策略拒绝不经本 VPC DynamoDB 网关端点的数据访问。主桶（项目媒体）、前端桶、SaaS 参考图外发桶。
 - **入口**：CloudFront：`/*` 前端桶（OAC）；`/api/*` 经 VPC Origin 到内部 ALB（不缓存，转发全部请求头，含 Cookie 和 Authorization）；`/media/*` 主桶（OAC，要求签名 Cookie，响应头加 `nosniff` 和 `CSP: sandbox`）。WAF WebACL（AWS 托管规则 + 按 IP 限速）。Cognito 用户池和 App Client。
-- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda（隔离子网，只能出站到 S3 前缀列表），任务状态机（Step Functions）和它的步骤 Lambda。
+- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda 和 Fargate 渲染任务（ECS 集群），都用渲染镜像（隔离子网，只能出站到 S3 前缀列表和 ECR / 日志端点，角色只能读写 `render/`），任务状态机（Step Functions）和它的步骤 Lambda。
 - **Agent**：设置了 `agentImageUri` 时声明 AgentCore Runtime（aws-cdk-lib 里的 L1 `CfnRuntime`），VPC 网络模式；同时声明 chat worker Lambda（`tasks` 镜像，handler `chat`，15 分钟，私有子网）：API 只把聊天消息入库并异步调用它，一轮 Agent 对话在它里面跑（InvokeAgentRuntime、读写表）。
 
 Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront 作用域的 WebACL 只能建在 AWS 为 CloudFront 全局资源指定的区域（见 AWS WAF 开发者指南），CDK 会检查。`region` 和 `wafRegion` 相同时 WebACL 放进 `Kiloframe`，不生成 `KiloframeWaf`；给了 `webAclArn` 就不建 WAF。跨区域的值用 `Fn::GetStackOutput` 传，不用自定义资源。
@@ -18,8 +18,8 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 用 CDK context（`-c key=value`）或环境变量 `KILOFRAME_CDK_<大写下划线形式>`（如 `mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`）传入。缺少或格式不对时 synth 失败，并一次列出所有问题。完整说明见 [README.md](README.md#parameters)。
 
-必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
-选填：`webAclArn`、`agentImageUri`、`mediaPrivateKeySecretName`（签名私钥的 Secrets Manager 名字，默认 `kiloframe/media/cloudfront-private-key`，由 stack 创建）、`mediaCookieHours`（签名 Cookie 有效小时数，1–24，默认 4）、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
+必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`renderImageUri`（代码动画渲染镜像，[`render/Dockerfile`](../../render/Dockerfile)，渲染 Lambda 和 Fargate 渲染任务共用）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
+选填：`webAclArn`、`agentImageUri`、`mediaPrivateKeySecretName`（签名私钥的 Secrets Manager 名字，默认 `kiloframe/media/cloudfront-private-key`，由 stack 创建）、`mediaCookieHours`（签名 Cookie 有效小时数，1–24，默认 4）、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`；缺 `ecr.api`、`ecr.dkr`、`logs` 中任何一个就不建 Fargate 渲染任务）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
 
 ## 部署步骤（由你执行）
 
@@ -51,6 +51,13 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
    每次构建用新 tag（或推送后的 `@sha256:` 摘要）作 `apiImageUri`：Lambda 在函数更新时才解析镜像，沿用旧 tag 不会换上新镜像。
    有 Agent 镜像的话同样推。媒体镜像也同样构建和推送（`docker buildx build --platform linux/arm64 --provenance=false -f media/Dockerfile -t kiloframe-media:<tag> --load .`，ECR 仓库 `kiloframe-media`），作 `mediaImageUri`。
+   渲染镜像推到 `kiloframe-render`，作 `renderImageUri`（渲染 Lambda 用它的 `render/index.handler`，Fargate 任务用同一镜像，入口改为 `node /var/task/render/fargate.mjs`）：
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f render/Dockerfile -t kiloframe-render:<tag> --load .
+   docker tag kiloframe-render:<tag> <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-render:<tag>
+   docker push <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-render:<tag>
+   ```
 
 4. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`。第一次部署后把 `media.key` 写进 stack 建好的 secret（输出 `MediaSigningKeySecretArn`，初始是随机占位值）：`aws secretsmanager put-secret-value --secret-id <arn> --secret-string file://media.key`。API 用它签 Cookie 和上传 URL，不要提交到仓库。
 5. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。
@@ -126,9 +133,9 @@ pnpm --filter @kiloframe/cdk synth:ci   # 用假参数 synth，不需要凭证
 - **API Lambda**：数据在 DynamoDB 里，所有实例共享。API 镜像里没有 ffmpeg：上传入库、缩略图、媒体信息、封面、截帧都在媒体 Lambda 里做；云上也不再预取动画字体和 muser。
 
 - **NAT 出站域名白名单**：目前经 NAT 的出站不受限。计划在私有子网和 NAT 之间加 AWS Network Firewall，用 `egressAllowedDomains`（Hugging Face、SaaS 厂商、网页抓取）生成有状态域名列表规则组；需要防火墙子网和按可用区改路由，等能实测时再加。
-- **处理函数**：渲染 Lambda 目前是占位代码（`index.render`），之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像；在此之前没有缓存的场景会在 Render 状态失败。还没有 Fargate 渲染任务，超过 Lambda 时限的场景会报错说明。
+- **渲染**：没有缓存的场景在渲染 Lambda 里渲染（渲染镜像，15 分钟，4096 MB，`/tmp` 4 GiB）；渲染时限一次调用放不下的（`server/src/motion/runner.ts` 的 `routeRender`），改用同一镜像的 Fargate 任务（2 vCPU、4 GiB、arm64，最长 4 小时）：状态机的 Render Map 用 `ecs:runTask.sync` 启动它，任务把结果写到 `render/result/`，步骤再去读。两者都在隔离子网、用同一个安全组，角色只能读写 `render/`。任务经 `ecr.api`、`ecr.dkr`、`logs` 接口端点拉镜像、发日志（镜像层走 S3 网关端点），这是没有 NAT 路由时成本最低的做法；安全组只放行到这三个端点安全组的 443 和 S3 前缀列表。`interfaceEndpoints` 少了其中任何一个就不建任务，超过 Lambda 时限的场景会报错说明。还没在 AWS 上实测：CI 不构建也不推送镜像，端点仍是默认（完全访问）策略。
 - **任务**：状态机（`server/src/sfn/definition.ts`）按拓扑层运行任务的节点，每个节点在步骤 Lambda 里执行（最长 15 分钟）。SageMaker 异步节点提交后就返回，收到 SNS 通知后再取结果，所以 Endpoint 的异步通知要配到输出 `InferenceResultsTopicArn`；没配时，定时任务会在 S3 上有结果后（15 分钟后，`KILOFRAME_INFERENCE_SWEEP_MINUTES`）替它回答。人工审核最长等 7 天（执行上限 8 天），外部服务和等待另一个任务的输入节点用 Wait 状态轮询，质检重抽走 Reroll 循环，渲染走 Render Map，需要 ffmpeg 的节点转给媒体步骤 Lambda（见 `server/src/sfn/step.ts`）。`maxConcurrentTasks` 通过 DynamoDB 信号量跨实例生效。
 - **ALB 监听**是 80 端口 HTTP，只允许 VPC 网段访问（CloudFront VPC Origin 的网卡在 VPC 里）。有私有证书后再加 HTTPS 监听。
 - **媒体 key 布局**：CloudFront 把 `/media/<key>` 原样转给 S3，对应的对象 key 是 `media/<key>`，所以云上 BlobStore 要把 key 存在 `media/` 下。`exports/` 下的对象 1 天后删除；按项目的导出 `media/p/<projectId>/exports/` 要在写入时打标签 `kiloframe:expire=1d` 才会 1 天删除（S3 生命周期前缀匹配不了 key 中间的部分）。
 - **WAF**：通用规则集里的 `SizeRestrictions_BODY` 只计数不拦截，否则大文件经 `/media/*` 上传会被挡。
-- **费用**：每个接口端点、NAT 网关和 WAF 都按小时计费，测试用的 stack 可以减少 `interfaceEndpoints`。
+- **费用**：每个接口端点（按可用区）、NAT 网关和 WAF 都按小时计费，测试用的 stack 可以减少 `interfaceEndpoints`。`ecr.api` 和 `ecr.dkr` 只给 Fargate 渲染任务用。Fargate 按任务运行秒数计费。
