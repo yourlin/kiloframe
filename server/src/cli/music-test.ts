@@ -7,6 +7,12 @@ import path from 'node:path';
 import { BGM_LUFS, BGM_MOODS, moodProject, renderProject } from '../motion/music.ts';
 import os from 'node:os';
 import { ensureMuser, isolationLevel, pluginSettings, runMuser, savePluginSettings, scanPlugins } from '../motion/muser.ts';
+import { repo } from '../repo/index.ts';
+import { loadSettings } from '../settings.ts';
+
+// The plugin settings live with the studio's settings
+await repo.init();
+await loadSettings();
 
 const out = path.resolve(process.argv[2] ?? '/tmp/muser-samples');
 fs.mkdirSync(out, { recursive: true });
@@ -150,12 +156,12 @@ if (isolationLevel() === 'sandbox') {
   if (!pluginSettings().dirs.length) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-plugin-probe-'));
     fs.mkdirSync(path.join(dir, 'Fake.clap', 'Contents'), { recursive: true });
-    savePluginSettings({ enabled: true, dirs: [dir], acknowledge: true });
+    await savePluginSettings({ enabled: true, dirs: [dir], acknowledge: true });
     const scan = await scanPlugins();
     console.log(
       `${scan.plugins.length === 1 && !scan.plugins[0].ok ? '✔' : '✖'} plugin scan of a listed folder: ${JSON.stringify(scan.plugins.map((p) => ({ name: p.name, ok: p.ok, error: p.error?.slice(0, 120) })))}`,
     );
-    savePluginSettings({ enabled: false, dirs: [] });
+    await savePluginSettings({ enabled: false, dirs: [] });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

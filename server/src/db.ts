@@ -1,6 +1,9 @@
+// The SQLite database of local mode. Only the SQLite repository (repo/sqlite.ts) and tests use this module: the rest of
+// the server reads and writes through `repo` (repo/index.ts), which is DynamoDB in cloud mode.
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
 import { DB_PATH } from './config.ts';
+
+export { now, uid, json } from './repo/util.ts';
 
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -130,7 +133,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE workflow_cover_uploads ADD COLUMN blob_key TEXT;`,
 ];
 
-function migrate() {
+/** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */
+export function migrate() {
   db.exec('CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)');
   const row = db.prepare('SELECT MAX(version) AS v FROM _migrations').get() as { v: number | null };
   const current = row.v ?? 0;
@@ -146,10 +150,6 @@ function migrate() {
     }
   }
 }
-migrate();
-
-export const now = () => Date.now();
-export const uid = () => randomUUID();
 
 export function all<T>(sql: string, ...params: SQLInputValue[]): T[] {
   return db.prepare(sql).all(...params) as T[];
@@ -171,11 +171,3 @@ export function tx<T>(fn: () => T): T {
     throw e;
   }
 }
-export const json = <T>(s: string | null | undefined, fallback: T): T => {
-  if (!s) return fallback;
-  try {
-    return JSON.parse(s) as T;
-  } catch {
-    return fallback;
-  }
-};

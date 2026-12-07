@@ -14,6 +14,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-versions-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { registerRoutes } = await import('../src/routes.ts');
 
@@ -40,8 +41,8 @@ test('save, list, restore a version; other users get no access', async () => {
   const app = Fastify();
   await app.register(cookie);
   await registerRoutes(app);
-  const h1 = { cookie: `kf_sid=${createSession('u1')}` };
-  const h2 = { cookie: `kf_sid=${createSession('u2')}` };
+  const h1 = { cookie: `kf_sid=${await createSession('u1')}` };
+  const h2 = { cookie: `kf_sid=${await createSession('u2')}` };
   const saved = await app.inject({ method: 'POST', url: '/api/workflows/w1/versions', headers: h1, payload: {} });
   assert.equal(saved.statusCode, 200, saved.body);
   const vid = saved.json().id;

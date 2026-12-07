@@ -9,13 +9,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { get, run, all, json } from './db.ts';
+import { repo, json, MEDIA_KINDS, ACTIVE_STATUSES } from './repo/index.ts';
 import { assetUrls, blobs } from './blob.ts';
 import { ASSETS_DIR } from './config.ts';
 import { ll, userIdLang } from './lang.ts';
 
-const projectLang = (projectId: string) =>
-  userIdLang(get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', projectId)?.owner_id);
+const projectLang = async (projectId: string) => userIdLang((await repo.projects.get(projectId))?.owner_id);
 import { getSettings } from './settings.ts';
 import { s3Client } from './providers/aws.ts';
 
@@ -52,15 +51,15 @@ export function ffmpeg(args: string[], timeoutMs = 60_000) {
 }
 
 const inflight = new Map<string, Promise<string | null>>();
-// json_set, not read-modify-write: the asset's meta may be updated meanwhile
-const markThumb = (id: string) => run("UPDATE assets SET meta_json = json_set(meta_json, '$.thumb', json('true')) WHERE id = ?", id);
+// A merge, not read-modify-write: the asset's meta may be updated meanwhile
+const markThumb = (id: string) => repo.assets.mergeMeta(id, { thumb: true });
 
 /** Return the thumbnail / cover path, generating it if missing (videos default to the first frame). Returns null for kinds without covers, e.g. audio. */
 export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
   if (!a.file_path || !fs.existsSync(a.file_path) || (a.kind !== 'image' && a.kind !== 'video')) return null;
   const out = thumbPathOf(a.file_path);
   if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(a.file_path).mtimeMs) {
-    if (!json<{ thumb?: boolean }>(a.meta_json, {}).thumb) markThumb(a.id); // made before meta.thumb existed
+    if (!json<{ thumb?: boolean }>(a.meta_json, {}).thumb) await markThumb(a.id); // made before meta.thumb existed
     return out;
   }
   const key = a.id;
@@ -79,7 +78,7 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
           const at = t || (drawn ? Math.round(Number(meta.seconds) * 0.6 * 10) / 10 : 0.1);
           await ffmpeg(['-ss', String(at), '-i', a.file_path!, '-frames:v', '1', '-vf', scale, '-q:v', '4', out]);
         }
-        markThumb(a.id);
+        await markThumb(a.id);
         return out;
       })().finally(() => inflight.delete(key)),
     );
@@ -88,8 +87,8 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
 
 /** Make the thumbnail of a just-saved asset in the background (kinds without covers and failures are ignored: the
  * thumbnail route makes it on first access then) */
-export function thumbOnSave(id: string) {
-  const a = get<AssetFileRow>('SELECT id, project_id, task_id, kind, file_path, meta_json, size FROM assets WHERE id = ?', id);
+export async function thumbOnSave(id: string) {
+  const a: AssetFileRow | undefined = await repo.assets.get(id);
   if (a?.file_path && blobs.keyOf(a.file_path) && (a.kind === 'image' || a.kind === 'video')) ensureThumb(a).catch(() => {});
 }
 
@@ -131,11 +130,11 @@ export function assetMediaUrls(a: { id: string; name: string; kind: string; file
 /** Custom video cover: the frame at a given time, or an uploaded image (already saved to uploadPath) */
 export async function setVideoPoster(a: AssetFileRow, opts: { time?: number; uploadPath?: string }) {
   if (a.kind !== 'video' || !a.file_path)
-    throw Object.assign(new Error(ll(projectLang(a.project_id), '只有视频可以设置封面', 'Only videos can have a cover')), {
+    throw Object.assign(new Error(ll(await projectLang(a.project_id), '只有视频可以设置封面', 'Only videos can have a cover')), {
       statusCode: 400,
     });
   const out = thumbPathOf(a.file_path);
-  const meta = JSON.parse(a.meta_json || '{}');
+  const meta: Record<string, unknown> = {};
   if (opts.uploadPath) {
     await ffmpeg(['-i', opts.uploadPath, '-vf', `scale='min(${THUMB_WIDTH * 2},iw)':-2`, '-frames:v', '1', '-q:v', '3', out]);
     fs.rmSync(opts.uploadPath, { force: true });
@@ -149,7 +148,7 @@ export async function setVideoPoster(a: AssetFileRow, opts: { time?: number; upl
   }
   meta.posterV = Date.now();
   meta.thumb = true;
-  run('UPDATE assets SET meta_json = ? WHERE id = ?', JSON.stringify(meta), a.id);
+  await repo.assets.mergeMeta(a.id, meta);
   return meta.posterV as number;
 }
 
@@ -179,7 +178,7 @@ export async function purgeAsset(a: AssetFileRow) {
       /* Deleting locally is enough; S3 lifecycle rules clean up the copy */
     }
   }
-  run('DELETE FROM assets WHERE id = ?', a.id);
+  await repo.assets.delete(a.id);
   return { freed, s3Deleted };
 }
 
@@ -189,13 +188,7 @@ export async function purgeAsset(a: AssetFileRow) {
  */
 export async function curate(projectId: string, keep: string[], discard: string[]) {
   const keepSet = new Set(keep);
-  const rows = discard.length
-    ? all<AssetFileRow>(
-        'SELECT id, project_id, task_id, kind, file_path, meta_json, size FROM assets WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))',
-        projectId,
-        JSON.stringify(discard),
-      ).filter((r) => !keepSet.has(r.id))
-    : [];
+  const rows: AssetFileRow[] = discard.length ? (await repo.assets.getMany(projectId, discard)).filter((r) => !keepSet.has(r.id)) : [];
   let freed = 0,
     s3 = 0;
   const touched = new Set<string>();
@@ -205,16 +198,15 @@ export async function curate(projectId: string, keep: string[], discard: string[
     if (res.s3Deleted) s3++;
     if (r.task_id) touched.add(r.task_id);
   }
-  if (keep.length)
-    run('UPDATE assets SET favorite = 1 WHERE project_id = ? AND id IN (SELECT value FROM json_each(?))', projectId, JSON.stringify(keep));
+  if (keep.length) await repo.assets.setFavorite(projectId, keep);
   let tasksRemoved = 0;
   for (const tid of touched) {
-    const left = get<{ c: number }>("SELECT COUNT(*) AS c FROM assets WHERE task_id = ? AND kind IN ('audio','image','video')", tid)!.c;
-    const t = get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', tid);
-    if (!left && t && !['queued', 'running'].includes(t.status)) {
-      run('DELETE FROM task_logs WHERE task_id = ?', tid);
-      run('DELETE FROM assets WHERE task_id = ?', tid);
-      run('DELETE FROM tasks WHERE id = ?', tid);
+    const left = await repo.assets.countByTask(tid, MEDIA_KINDS);
+    const t = await repo.tasks.get(tid);
+    if (left || !t || ACTIVE_STATUSES.includes(t.status)) continue;
+    // Deleted only while still inactive (a retry may have queued it meanwhile); its logs go with it, then its other assets
+    if (await repo.tasks.deleteIfInactive(tid)) {
+      await repo.assets.deleteByTask(tid);
       tasksRemoved++;
     }
   }

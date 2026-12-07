@@ -1,6 +1,6 @@
 import type * as acp from '@agentclientprotocol/sdk';
 import { randomUUID } from 'node:crypto';
-import { all, get, run, now, uid, json } from '../db.ts';
+import { repo, now, uid, json, inProject } from '../repo/index.ts';
 import { emit } from '../events.ts';
 import { getSettings } from '../settings.ts';
 import { resolveAgent, runTurn, workspaceDir, isStudioTool, pickOption, revokeToolToken } from './manager.ts';
@@ -11,26 +11,8 @@ import type { WorkflowGraph } from '@kiloframe/shared';
 import { directorOf } from '../directors.ts';
 import { chatPreamble } from './prompts.ts';
 
-export interface ChatRow {
-  id: string;
-  project_id: string;
-  user_id: string;
-  workflow_id: string | null;
-  title: string;
-  agent_id: string | null;
-  created_at: number;
-  updated_at: number;
-  collab_mode?: 'auto' | 'manual';
-  director?: string | null;
-}
-export interface MessageRow {
-  id: string;
-  chat_id: string;
-  role: string;
-  content: string;
-  meta_json: string;
-  created_at: number;
-}
+import type { ChatRow, MessageRow } from '../repo/index.ts';
+export type { ChatRow, MessageRow };
 
 export const messageView = (m: MessageRow) => ({
   id: m.id,
@@ -57,22 +39,13 @@ function emitChat(chat: ChatRow, type: string, data: unknown) {
   emit({ type, userId: chat.user_id, projectId: chat.project_id, data });
 }
 
-export function addMessage(chatId: string, role: string, content: string, meta: unknown = {}) {
-  const id = uid();
-  run(
-    'INSERT INTO chat_messages (id, chat_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    id,
-    chatId,
-    role,
-    content,
-    JSON.stringify(meta),
-    now(),
-  );
-  run('UPDATE chats SET updated_at = ? WHERE id = ?', now(), chatId);
-  const chat = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chatId);
-  const m = get<MessageRow>('SELECT * FROM chat_messages WHERE id = ?', id)!;
+export async function addMessage(chatId: string, role: string, content: string, meta: unknown = {}) {
+  const m: MessageRow = { id: uid(), chat_id: chatId, role, content, meta_json: JSON.stringify(meta), created_at: now() };
+  await repo.messages.add(m);
+  await repo.chats.update(chatId, { updated_at: now() });
+  const chat = await repo.chats.get(chatId);
   if (chat) emitChat(chat, 'chat.message', messageView(m));
-  return id;
+  return m.id;
 }
 
 async function ensureLive(chat: ChatRow): Promise<Live> {
@@ -84,7 +57,7 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
     const pendingPermissions: Live['pendingPermissions'] = new Map();
     const decide = async (req: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> => {
       // Manual mode: costly tools (generation / running a workflow) need the user's approval every time, with a cost estimate attached
-      const fresh = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chat.id) ?? chat;
+      const fresh = (await repo.chats.get(chat.id)) ?? chat;
       // The budget request is itself the approval dialog (shown by the Studio): never ask about calling it
       if (isStudioTool(req) && /request_budget/.test(String(req.toolCall?.title ?? '')))
         return pickOption(req, ['allow_once', 'allow_always']);
@@ -95,13 +68,13 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
       if (isStudioTool(req) && getSettings().autoApproveStudioTools && !manual) return pickOption(req, ['allow_once', 'allow_always']);
       // forward to the browser and wait for the user's decision
       const requestId = randomUUID();
-      const estimate = costly ? estimateTool(costly, (req.toolCall as any)?.rawInput ?? {}, fresh.project_id) : null;
+      const estimate = costly ? await estimateTool(costly, (req.toolCall as any)?.rawInput ?? {}, fresh.project_id) : null;
       // Covered by the budget the user approved for this plan: no dialog
       if (costly && spendGrant(chat.id, estimate?.usd ?? 0)) {
         approvedCostly.set(chat.id, { tool: costly, at: Date.now() });
         return pickOption(req, ['allow_once', 'allow_always']);
       }
-      const budget = costly ? projectBudget(fresh.project_id) : null;
+      const budget = costly ? await projectBudget(fresh.project_id) : null;
       const payload = {
         chatId: chat.id,
         requestId,
@@ -209,7 +182,7 @@ export async function cancelTurn(chatId: string) {
 /** Send a user message; streams the assistant reply via SSE and persists it when the turn ends. */
 export async function sendMessage(chat: ChatRow, text: string, lang: string) {
   const isFirstTurnForProcess = !live.has(chat.id);
-  addMessage(chat.id, 'user', text);
+  await addMessage(chat.id, 'user', text);
   const assistantId = uid();
   const draft = {
     id: assistantId,
@@ -226,18 +199,17 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     emitChat(chat, 'chat.message', draft);
   };
   push(true);
-  const finalize = () => {
+  const finalize = async () => {
     draft.meta.streaming = false;
-    run(
-      'INSERT INTO chat_messages (id, chat_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      assistantId,
-      chat.id,
-      'assistant',
-      draft.content,
-      JSON.stringify(draft.meta),
-      draft.createdAt,
-    );
-    run('UPDATE chats SET updated_at = ? WHERE id = ?', now(), chat.id);
+    await repo.messages.add({
+      id: assistantId,
+      chat_id: chat.id,
+      role: 'assistant',
+      content: draft.content,
+      meta_json: JSON.stringify(draft.meta),
+      created_at: draft.createdAt,
+    });
+    await repo.chats.update(chat.id, { updated_at: now() });
     push(true);
   };
   let l: Live;
@@ -247,13 +219,13 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
   } catch (e) {
     draft.meta.error = (e as Error).message;
     draft.content = '';
-    finalize();
+    await finalize();
     emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'idle' });
     return;
   }
   if (l.busy) {
     draft.meta.error = lang.startsWith('zh') ? 'Agent 正在处理上一条消息' : 'agent is busy with the previous message';
-    finalize();
+    await finalize();
     return;
   }
   l.busy = true;
@@ -263,7 +235,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
 
   let prompt = text;
   // Every turn carries the collaboration mode and director persona (the user may switch mid-conversation)
-  const fresh = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chat.id) ?? chat;
+  const fresh = (await repo.chats.get(chat.id)) ?? chat;
   // Restate the reply language every turn: instructions and tool results may be in another language, and saying it only on the first turn lets the model drift
   const langNote = lang.startsWith('zh')
     ? '<studio-language>整轮都用简体中文回复用户（包括调用工具之后）。</studio-language>'
@@ -271,13 +243,8 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
   const notes = `${langNote}\n${turnNotes(fresh)}`;
   if (notes) prompt = `${notes}\n${prompt}`;
   if (isFirstTurnForProcess) {
-    const project = get<{ name: string }>('SELECT name FROM projects WHERE id = ?', chat.project_id);
-    const history = all<MessageRow>(
-      "SELECT * FROM chat_messages WHERE chat_id = ? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 13",
-      chat.id,
-    )
-      .reverse()
-      .slice(0, -1);
+    const project = await repo.projects.get(chat.project_id);
+    const history = (await repo.messages.recent(chat.id, ['user', 'assistant'], 13)).reverse().slice(0, -1);
     prompt =
       `<studio-instructions>\n${chatPreamble({ lang, workflowId: chat.workflow_id, projectName: project?.name ?? '' })}\n</studio-instructions>\n` +
       (history.length
@@ -326,11 +293,11 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     if (l.proc.closed) closeLive(chat.id);
   } finally {
     l.busy = false;
-    finalize();
+    await finalize().catch((e) => console.error(`[chat] reply of ${chat.id} not saved: ${(e as Error).message}`));
     emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'idle' });
     scheduleIdle(chat.id);
   }
-  if (chat.title === 'New chat' || chat.title === '新对话') run('UPDATE chats SET title = ? WHERE id = ?', text.slice(0, 40), chat.id);
+  if (chat.title === 'New chat' || chat.title === '新对话') await repo.chats.update(chat.id, { title: text.slice(0, 40) });
 }
 
 // ---------------- Collaboration mode / cost estimate / director persona ----------------
@@ -419,7 +386,7 @@ export interface PlanItem {
  * them all at once. Later costly calls in this chat run silently while they fit in the grant.
  */
 export async function requestBudget(chatId: string, items: PlanItem[], note?: string) {
-  const chat = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chatId);
+  const chat = await repo.chats.get(chatId);
   if (!chat) return { approved: false };
   // Songs: the user reads (and may rewrite) the lyrics before anything is generated, so they must be in the plan
   const noLyrics = items.filter((it) => it.tool === 'compose_song' && !(typeof it.args?.lyrics === 'string' && it.args.lyrics.trim()));
@@ -430,9 +397,17 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
         'Each compose_song item must carry the song in args: lyrics (the full lyrics with [Verse]/[Chorus] headers, or "[Instrumental]" for no vocals), style and title. ' +
         'The user reads the lyrics in the approval dialog before anything is generated. Write them, then call request_budget again.',
     };
-  const rows = items.slice(0, 40).map((it) => {
+  const rows: {
+    label: string;
+    tool: CostlyTool;
+    count: number;
+    usd: number;
+    estimate: Awaited<ReturnType<typeof estimateTool>>;
+    song?: { title: string; style: string; lyrics: string };
+  }[] = [];
+  for (const it of items.slice(0, 40)) {
     const n = Math.max(1, Math.min(50, Math.trunc(Number(it.count) || 1)));
-    const e = (COSTLY_TOOLS as readonly string[]).includes(it.tool) ? estimateTool(it.tool, it.args ?? {}, chat.project_id) : null;
+    const e = (COSTLY_TOOLS as readonly string[]).includes(it.tool) ? await estimateTool(it.tool, it.args ?? {}, chat.project_id) : null;
     const a = it.args ?? {};
     const song =
       it.tool === 'compose_song'
@@ -442,8 +417,16 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
             lyrics: String(a.lyrics).slice(0, 8000),
           }
         : undefined;
-    return { label: String(it.label || it.tool).slice(0, 120), tool: it.tool, count: n, usd: round2((e?.usd ?? 0) * n), estimate: e, song };
-  });
+    rows.push({
+      label: String(it.label || it.tool).slice(0, 120),
+      tool: it.tool,
+      count: n,
+      usd: round2((e?.usd ?? 0) * n),
+      estimate: e,
+      song,
+    });
+  }
+  const budget = await projectBudget(chat.project_id);
   const total = round2(rows.reduce((a, r) => a + r.usd, 0));
   const requestId = randomUUID();
   const ans = await new Promise<Answer>((resolve) => {
@@ -469,7 +452,7 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
         { optionId: 'allow', name: 'Approve all', kind: 'allow_once' },
         { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
       ],
-      budget: projectBudget(chat.project_id),
+      budget,
       manual: true,
     });
   });
@@ -545,9 +528,10 @@ export async function requireCostApproval(chatId: string, tool: CostlyTool, args
     approvedCostly.delete(chatId);
     return true;
   }
-  const chat = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chatId);
+  const chat = await repo.chats.get(chatId);
   if (!chat) return false;
-  const estimate = estimateTool(tool, args as Record<string, any>, chat.project_id);
+  const estimate = await estimateTool(tool, args as Record<string, any>, chat.project_id);
+  const budget = await projectBudget(chat.project_id);
   if (spendGrant(chatId, estimate?.usd ?? 0)) return true;
   const requestId = randomUUID();
   return new Promise<boolean>((resolve) => {
@@ -574,7 +558,7 @@ export async function requireCostApproval(chatId: string, tool: CostlyTool, args
         { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
       ],
       estimate,
-      budget: projectBudget(chat.project_id),
+      budget,
       manual: true,
     });
   });
@@ -587,22 +571,18 @@ function costlyTool(req: acp.RequestPermissionRequest): CostlyTool | null {
   const j = JSON.stringify(req.toolCall ?? {});
   return COSTLY_TOOLS.find((t) => j.includes(t)) ?? null;
 }
-function estimateTool(tool: CostlyTool, a: Record<string, any>, projectId: string) {
+async function estimateTool(tool: CostlyTool, a: Record<string, any>, projectId: string) {
   try {
     if (tool === 'create_image') return estimateCost('image', { count: Number(a.num_images) || 1 });
     if (tool === 'create_video') return estimateCost('video');
     if (tool === 'compose_song') return estimateCost('music', { count: Math.min(4, Number(a.variations) || 1) });
-    const w = get<{ id: string; graph_json: string }>(
-      'SELECT id, graph_json FROM workflows WHERE id = ? AND project_id = ?',
-      String(a.workflow_id ?? a.id ?? ''),
-      projectId,
-    );
+    const w = inProject(await repo.workflows.get(String(a.workflow_id ?? a.id ?? '')), projectId);
     if (!w) return null;
     const graph = JSON.parse(w.graph_json) as WorkflowGraph;
     // Only the steps this run will really make: unchanged paid steps keep their earlier result (see reuse.ts)
     const kept =
       tool === 'run_workflow' && !a.fresh
-        ? new Set(Object.keys(reusable(projectId, w.id, graph, Array.isArray(a.regenerate) ? a.regenerate.map(String) : []).states))
+        ? new Set(Object.keys((await reusable(projectId, w.id, graph, Array.isArray(a.regenerate) ? a.regenerate.map(String) : [])).states))
         : new Set<string>();
     return {
       ...estimateGraph({ ...graph, nodes: graph.nodes.filter((n) => !kept.has(n.id)) }, Math.max(1, Number(a.count) || 1)),

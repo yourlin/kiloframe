@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
-import { all, get, json } from './db.ts';
+import { repo, json, inProject } from './repo/index.ts';
 import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
 import { MODE } from './mode.ts';
 import { blobs } from './blob.ts';
@@ -89,15 +89,18 @@ export interface JyLook {
   sticker?: string;
 }
 
-const fileOf = (projectId: string, id: unknown) => {
+const fileOf = async (projectId: string, id: unknown) => {
   if (typeof id !== 'string') return undefined;
-  const a = get<{ file_path: string | null }>('SELECT file_path FROM assets WHERE id = ? AND project_id = ?', id, projectId);
+  const a = inProject(await repo.assets.get(id), projectId);
   return a?.file_path && fs.existsSync(a.file_path) ? a.file_path : undefined;
 };
 
 /** The JianYing timeline for a work: the film's clips, music and subtitles; a single video when there is no film node */
-export function draftSpec(t: TaskRow, opts: { look?: JyLook; narration?: boolean; muteVoice?: boolean } = {}): DraftSpec | null {
-  const assets = all<AssetRow>('SELECT * FROM assets WHERE task_id = ? ORDER BY created_at', t.id);
+export async function draftSpec(
+  t: TaskRow,
+  opts: { look?: JyLook; narration?: boolean; muteVoice?: boolean } = {},
+): Promise<DraftSpec | null> {
+  const assets: AssetRow[] = await repo.assets.listByTask(t.id);
   const videos = assets.filter((a) => a.kind === 'video' && a.file_path && fs.existsSync(a.file_path));
   if (!videos.length) return null;
   const meta = (a: AssetRow) => json<Record<string, any>>(a.meta_json, {});
@@ -110,8 +113,9 @@ export function draftSpec(t: TaskRow, opts: { look?: JyLook; narration?: boolean
   const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
   // Version n of the work, and a time so a re-export never overwrites a draft JianYing has already indexed
   const n =
-    all<{ id: string }>('SELECT id FROM tasks WHERE workflow_id IS ? ORDER BY created_at', t.workflow_id).findIndex((r) => r.id === t.id) +
-    1;
+    (t.workflow_id ? await repo.tasks.listByWorkflow(t.workflow_id) : await repo.tasks.listWithoutWorkflow(t.project_id)).findIndex(
+      (r) => r.id === t.id,
+    ) + 1;
   const d = new Date();
   const stamp = `${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
   const title =
@@ -133,13 +137,13 @@ export function draftSpec(t: TaskRow, opts: { look?: JyLook; narration?: boolean
     subtitles: [],
   };
   if (film) {
-    const clips = (m.compose.clips as unknown[]).map((id) => fileOf(t.project_id, id));
+    const clips = await Promise.all((m.compose.clips as unknown[]).map((id) => fileOf(t.project_id, id)));
     if (clips.length && clips.every(Boolean)) {
       spec.clips = clips as string[];
       spec.transition = p.transition === 'fade' ? 'fade' : 'cut';
       spec.transitionSeconds = num(p.transition_seconds, 0.5);
       spec.keepAudio = m.compose.audio !== 'mute';
-      spec.bgm = fileOf(t.project_id, m.compose.bgm);
+      spec.bgm = await fileOf(t.project_id, m.compose.bgm);
       spec.bgmVolume = num(p.bgm_volume, 0.6);
       spec.bgmOffset = Math.max(0, num(p.bgm_offset, 0));
       spec.fadeOut = num(p.fade_out, 1);

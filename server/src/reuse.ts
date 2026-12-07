@@ -4,7 +4,7 @@
 // again as before (they are free, and code animation has its own render cache).
 import crypto from 'node:crypto';
 import { NODE_CAPS, type NodeRunState, type WorkflowGraph } from '@kiloframe/shared';
-import { all, get, json } from './db.ts';
+import { repo, json } from './repo/index.ts';
 
 /** Node types whose result is reused when nothing about them changed */
 export const reusableType = (type: string) => !!NODE_CAPS[type] || type.startsWith('saas.');
@@ -80,7 +80,7 @@ export interface Reused {
  * Results the new run of `workflowId` can keep from its earlier runs (newest first; a failed run's finished steps count
  * too). `regenerate` lists nodes to make again even when unchanged (a re-roll of one shot).
  */
-export function reusable(projectId: string, workflowId: string, graph: WorkflowGraph, regenerate: string[] = []): Reused {
+export async function reusable(projectId: string, workflowId: string, graph: WorkflowGraph, regenerate: string[] = []): Promise<Reused> {
   const now = fingerprints(graph);
   const want = new Map(
     graph.nodes.filter((n) => reusableType(n.type) && !regenerate.includes(n.id)).map((n) => [n.id, now.get(n.id)!] as const),
@@ -88,11 +88,10 @@ export function reusable(projectId: string, workflowId: string, graph: WorkflowG
   const states: Record<string, NodeRunState> = {};
   const from: Record<string, string> = {};
   if (!want.size) return { states, from };
-  const runs = all<{ id: string; graph_json: string; node_states_json: string }>(
-    'SELECT id, graph_json, node_states_json FROM tasks WHERE project_id = ? AND workflow_id = ? ORDER BY created_at DESC LIMIT 30',
-    projectId,
-    workflowId,
-  );
+  const runs = (await repo.tasks.listByWorkflow(workflowId))
+    .filter((r) => r.project_id === projectId)
+    .reverse()
+    .slice(0, 30);
   for (const r of runs) {
     const old = json<WorkflowGraph>(r.graph_json, { nodes: [], edges: [] });
     const oldFp = fingerprints(old);
@@ -108,7 +107,7 @@ export function reusable(projectId: string, workflowId: string, graph: WorkflowG
       const st = byFp.get(f);
       if (!st) continue;
       const ids = assetIds(st.outputs);
-      if (!ids.length || ids.some((a) => !get('SELECT 1 FROM assets WHERE id = ?', a))) continue;
+      if (!ids.length || (await Promise.all(ids.map((a) => repo.assets.get(a)))).some((a) => !a)) continue;
       states[id] = { status: 'succeeded', progress: 1, outputs: st.outputs, reusedFrom: r.id };
       from[id] = r.id;
     }

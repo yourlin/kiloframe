@@ -4,7 +4,7 @@
  *  - recordTaskCost: after a cloud node finishes, add to tasks.cost_usd; notify once when the project exceeds its budget.
  */
 import { INSTANCE_MAP, type ModuleKind, type WorkflowGraph, NODE_CAPS } from '@kiloframe/shared';
-import { all, get, run } from './db.ts';
+import { repo } from './repo/index.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { notify } from './tasks.ts';
 import { ll, userIdLang } from './lang.ts';
@@ -69,26 +69,25 @@ export function estimateGraph(graph: WorkflowGraph, count = 1): CostEstimate & {
 
 const round = (x: number) => Math.round(x * 100) / 100;
 
-export function projectSpend(projectId: string) {
-  return round(get<{ s: number | null }>('SELECT SUM(cost_usd) AS s FROM tasks WHERE project_id = ?', projectId)?.s ?? 0);
+export async function projectSpend(projectId: string) {
+  return round(await repo.projects.spentUsd(projectId));
 }
 
-export function projectBudget(projectId: string) {
-  const p = get<{ budget_usd: number | null }>('SELECT budget_usd FROM projects WHERE id = ?', projectId);
-  return { budgetUsd: p?.budget_usd ?? null, spentUsd: projectSpend(projectId) };
+export async function projectBudget(projectId: string) {
+  const p = await repo.projects.get(projectId);
+  return { budgetUsd: p?.budget_usd ?? null, spentUsd: await projectSpend(projectId) };
 }
 
-export function setProjectBudget(projectId: string, budgetUsd: number | null) {
-  run('UPDATE projects SET budget_usd = ?, budget_alerted = 0 WHERE id = ?', budgetUsd && budgetUsd > 0 ? budgetUsd : null, projectId);
-  checkBudget(projectId);
+export async function setProjectBudget(projectId: string, budgetUsd: number | null) {
+  await repo.projects.setBudget(projectId, budgetUsd && budgetUsd > 0 ? budgetUsd : null);
+  await checkBudget(projectId);
 }
 
 /** Record a fixed charge (external services bill per call at their catalog price). */
-export function recordTaskUsd(taskId: string, usd: number) {
+export async function recordTaskUsd(taskId: string, usd: number) {
   if (!(usd > 0)) return 0;
-  run('UPDATE tasks SET cost_usd = cost_usd + ? WHERE id = ?', usd, taskId);
-  const t = get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id = ?', taskId);
-  if (t) checkBudget(t.project_id);
+  const projectId = await repo.tasks.addCost(taskId, usd);
+  if (projectId) await checkBudget(projectId);
   return usd;
 }
 
@@ -97,26 +96,23 @@ let nodeEstimator: ((type: string, params: Record<string, unknown>) => number | 
 export const setNodeEstimator = (f: typeof nodeEstimator) => (nodeEstimator = f);
 
 /** Record cost after a cloud node finishes: busy seconds x instance price. */
-export function recordTaskCost(taskId: string, instanceType: string, seconds: number) {
+export async function recordTaskCost(taskId: string, instanceType: string, seconds: number) {
   const usd = (Math.max(0, seconds) / 3600) * priceOf(instanceType);
   if (!(usd > 0)) return 0;
-  run('UPDATE tasks SET cost_usd = cost_usd + ? WHERE id = ?', usd, taskId);
-  const t = get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id = ?', taskId);
-  if (t) checkBudget(t.project_id);
+  const projectId = await repo.tasks.addCost(taskId, usd);
+  if (projectId) await checkBudget(projectId);
   return usd;
 }
 
-function checkBudget(projectId: string) {
-  const p = get<{ budget_usd: number | null; budget_alerted: number; owner_id: string; name: string }>(
-    'SELECT budget_usd, budget_alerted, owner_id, name FROM projects WHERE id = ?',
-    projectId,
-  );
+async function checkBudget(projectId: string) {
+  const p = await repo.projects.get(projectId);
   if (!p?.budget_usd || p.budget_alerted) return;
-  const spent = projectSpend(projectId);
+  const spent = await projectSpend(projectId);
   if (spent < p.budget_usd) return;
-  run('UPDATE projects SET budget_alerted = 1 WHERE id = ?', projectId);
-  const lang = userIdLang(p.owner_id);
-  notify(p.owner_id, {
+  // Two costs recorded at once may both cross the budget: only the one that flips the flag sends the alert
+  if (!(await repo.projects.claimBudgetAlert(projectId))) return;
+  const lang = await userIdLang(p.owner_id);
+  await notify(p.owner_id, {
     projectId,
     level: 'info',
     title: ll(lang, `项目「${p.name}」已达到成本预算`, `Project "${p.name}" has reached its cost budget`),
@@ -129,10 +125,11 @@ function checkBudget(projectId: string) {
 }
 
 /** Recent task costs (project cost panel). */
-export function recentCosts(projectId: string, limit = 20) {
-  return all<{ id: string; title: string; cost_usd: number; created_at: number }>(
-    'SELECT id, title, cost_usd, created_at FROM tasks WHERE project_id = ? AND cost_usd > 0 ORDER BY created_at DESC LIMIT ?',
-    projectId,
-    limit,
-  ).map((t) => ({ taskId: t.id, title: t.title, usd: round(t.cost_usd), createdAt: t.created_at }));
+export async function recentCosts(projectId: string, limit = 20) {
+  return (await repo.tasks.listForProject(projectId, { costOnly: true, limit })).map((t) => ({
+    taskId: t.id,
+    title: t.title,
+    usd: round(t.cost_usd),
+    createdAt: t.created_at,
+  }));
 }

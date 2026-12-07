@@ -45,18 +45,20 @@ const SIZES: Record<string, [number, number]> = {
 const MAX_SCENES = 8;
 const read = (f: string) => fs.readFileSync(path.join(STYLES_DIR, '_director', f), 'utf8');
 
+/** Host callbacks may answer directly or with a promise (the studio's read its repository) */
+type MaybeAsync<T> = T | Promise<T>;
 export interface MotionToolHost {
   lang: 'zh' | 'en';
-  getGraph(workflowId: string): WorkflowGraph | null;
+  getGraph(workflowId: string): MaybeAsync<WorkflowGraph | null>;
   /** Latest outputs per node across this workflow's runs (partial re-runs included) */
-  latestOutputs?(workflowId: string): Record<string, Record<string, unknown>>;
-  assetPath?(assetId: string): string | null;
+  latestOutputs?(workflowId: string): MaybeAsync<Record<string, Record<string, unknown>>>;
+  assetPath?(assetId: string): MaybeAsync<string | null>;
   /** Saves a file as an asset of this project (3D assets); returns the asset id */
-  saveAsset?(a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }): string;
+  saveAsset?(a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }): MaybeAsync<string>;
   /** Directory for files of a new asset of this project */
   assetDir?(): string;
   /** Replace an existing asset's file / name / meta (3D asset revisions) */
-  updateAsset?(assetId: string, a: { name: string; filePath: string; meta: unknown }): void;
+  updateAsset?(assetId: string, a: { name: string; filePath: string; meta: unknown }): MaybeAsync<void>;
   /** Who is making things (chat, else project): 3D check budgets count per scope */
   scopeKey?: string;
 }
@@ -282,7 +284,7 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
             seconds,
             style,
             props: a.text ? { text: String(a.text) } : {},
-            models: a.models ? sceneModels(modelsText(a.models), host) : undefined,
+            models: a.models ? await sceneModels(modelsText(a.models), host) : undefined,
             safe,
           },
           times,
@@ -522,9 +524,9 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
       };
     }
     case 'motion_review_film': {
-      const g = host.getGraph(String(a.workflow_id));
+      const g = await host.getGraph(String(a.workflow_id));
       if (!g) throw Object.assign(new ToolError('workflow not found'), { statusCode: 404 });
-      const outs = host.latestOutputs?.(String(a.workflow_id)) ?? {};
+      const outs = (await host.latestOutputs?.(String(a.workflow_id))) ?? {};
       const film = g.nodes.find((n) => n.type === 'edit.compose');
       if (!film) throw new ToolError('the workflow has no Compose node');
       const slots = g.edges
@@ -537,7 +539,7 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
       for (const [i, e] of slots.entries()) {
         const n = g.nodes.find((x) => x.id === e.source);
         const ref = outs[e.source]?.[e.sourceHandle] as { assetId?: string } | undefined;
-        const file = ref?.assetId ? host.assetPath?.(ref.assetId) : null;
+        const file = ref?.assetId ? await host.assetPath?.(ref.assetId) : null;
         if (!n || !file) {
           scenes.push({ slot: i + 1, node_id: e.source, rendered: false });
           continue;
@@ -586,7 +588,7 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
     }
     case 'motion_reference_frames': {
       // Frames of a reference video (or the image itself) as one contact sheet, to study a look before writing a style
-      const file = a.asset_id ? host.assetPath?.(String(a.asset_id)) : null;
+      const file = a.asset_id ? await host.assetPath?.(String(a.asset_id)) : null;
       if (!file || !fs.existsSync(file)) throw Object.assign(new ToolError('asset not found in this project'), { statusCode: 404 });
       const count = Math.min(12, Math.max(1, Number(a.count) || 8));
       const dir = path.join(STILLS_ROOT, `ref-${String(a.asset_id).slice(0, 12)}-${Date.now().toString(36)}`);
@@ -654,7 +656,7 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
       };
     }
     case 'update_motion_scene': {
-      const g = host.getGraph(String(a.workflow_id));
+      const g = await host.getGraph(String(a.workflow_id));
       if (!g) throw Object.assign(new ToolError('workflow not found'), { statusCode: 404 });
       const n = g.nodes.find((x) => x.id === String(a.node_id) && x.type === 'motion.scene');
       if (!n) throw Object.assign(new ToolError('no code animation node with that id (see get_workflow)'), { statusCode: 404 });

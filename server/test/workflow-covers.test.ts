@@ -9,6 +9,7 @@ import multipart from '@fastify/multipart';
 
 process.env.MUSE_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-covers-'));
 const { run, now, get } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { registerWorkflowCoverRoutes } = await import('../src/workflow-covers.ts');
 const { registerRoutes } = await import('../src/routes.ts');
@@ -27,11 +28,11 @@ await app.register(cookie);
 await app.register(multipart);
 await registerRoutes(app); // GET /media serves uploaded covers
 registerWorkflowCoverRoutes(app);
-const sessions = { one: createSession('one'), two: createSession('two') };
+const sessions = { one: await createSession('one'), two: await createSession('two') };
 const auth = (who: 'one' | 'two') => ({ cookie: `kf_sid=${sessions[who]}` });
 
 test('builtin defaults have artwork; custom overrides persist per user and reset', async () => {
-  assert.ok(allTemplates('one').every((template) => template.coverUrl?.startsWith('/workflow-covers/')));
+  assert.ok((await allTemplates('one')).every((template) => template.coverUrl?.startsWith('/workflow-covers/')));
   const result = await app.inject({
     method: 'PUT',
     url: '/api/workflow-covers/template/music-video',
@@ -39,10 +40,10 @@ test('builtin defaults have artwork; custom overrides persist per user and reset
     payload: { coverUrl: '/workflow-covers/product.jpg' },
   });
   assert.equal(result.statusCode, 200);
-  assert.equal(findTemplate('one', 'music-video')?.coverUrl, '/workflow-covers/product.jpg');
-  assert.equal(findTemplate('two', 'music-video')?.coverUrl, '/workflow-covers/music.jpg');
+  assert.equal((await findTemplate('one', 'music-video'))?.coverUrl, '/workflow-covers/product.jpg');
+  assert.equal((await findTemplate('two', 'music-video'))?.coverUrl, '/workflow-covers/music.jpg');
   await app.inject({ method: 'PUT', url: '/api/workflow-covers/template/music-video', headers: auth('one'), payload: { coverUrl: null } });
-  assert.equal(findTemplate('one', 'music-video')?.coverUrl, '/workflow-covers/music.jpg');
+  assert.equal((await findTemplate('one', 'music-video'))?.coverUrl, '/workflow-covers/music.jpg');
 });
 
 test('workflow covers are scoped to project access and unrelated saves preserve them', async () => {
@@ -66,7 +67,7 @@ test('workflow covers are scoped to project access and unrelated saves preserve 
 
 test('user template cover survives graph updates and is private', async () => {
   const graph = { nodes: [{ id: 'n', type: 'input.text', position: { x: 0, y: 0 }, data: { params: { text: 'hi' } } }], edges: [] };
-  const id = saveTemplate('one', { name: 'Cover test', graph });
+  const id = await saveTemplate('one', { name: 'Cover test', graph });
   const route = `/api/workflow-covers/template/${encodeURIComponent(id)}`;
   assert.equal(
     (await app.inject({ method: 'PUT', url: route, headers: auth('two'), payload: { coverUrl: '/workflow-covers/portrait.jpg' } }))
@@ -78,8 +79,8 @@ test('user template cover survives graph updates and is private', async () => {
       .statusCode,
     200,
   );
-  saveTemplate('one', { id, name: 'Renamed', graph });
-  assert.equal(findTemplate('one', id)?.coverUrl, '/workflow-covers/portrait.jpg');
+  await saveTemplate('one', { id, name: 'Renamed', graph });
+  assert.equal((await findTemplate('one', id))?.coverUrl, '/workflow-covers/portrait.jpg');
 });
 
 test('uploads are persistent, authenticated, and reject scripts and foreign URLs', async () => {

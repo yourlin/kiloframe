@@ -29,6 +29,7 @@ fs.writeFileSync(
 );
 
 const { run, now, get } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { ASSETS_DIR, DATA_DIR } = await import('../src/config.ts');
 const { blobs, parseKey } = await import('../src/blob.ts');
@@ -61,8 +62,8 @@ await registerRoutes(app);
 await registerExtraRoutes(app);
 registerWorkflowCoverRoutes(app);
 test.after(() => app.close());
-const as = (who: string) => ({ cookie: `kf_sid=${createSession(who)}` });
-const getAs = (url: string, who?: string) => app.inject({ method: 'GET', url, headers: who ? as(who) : {} });
+const as = async (who: string) => ({ cookie: `kf_sid=${await createSession(who)}` });
+const getAs = async (url: string, who?: string) => app.inject({ method: 'GET', url, headers: who ? await as(who) : {} });
 /** Owner and admin read the URL, another user gets 404, an anonymous request 401 */
 async function onlyOwnerAndAdmin(url: string, owner = 'owner') {
   for (const who of [owner, 'boss']) assert.equal((await getAs(url, who)).statusCode, 200, `${who} ${url}`);
@@ -75,7 +76,7 @@ const until = async (ok: () => boolean) => {
   assert.ok(ok(), 'timed out');
 };
 
-test('keys: u/<userId>/ and admin/ map to their own folders; admin/ keys have no owner', () => {
+test('keys: u/<userId>/ and admin/ map to their own folders; admin/ keys have no owner', async () => {
   assert.deepEqual(parseKey('u/owner/characters/c/x.png'), { scope: 'u', owner: 'owner', rest: 'characters/c/x.png' });
   assert.deepEqual(parseKey('admin/deploy-logs/x.log'), { scope: 'admin', owner: '', rest: 'deploy-logs/x.log' });
   for (const bad of ['u/owner', 'u/../x', 'admin', 'admin/../p/p1/x', 'x/y/z']) assert.equal(parseKey(bad), null, bad);
@@ -91,7 +92,7 @@ test('thumbnails: made when an asset is saved, asset JSON carries the /media URL
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'red.png');
   ffmpeg('-f', 'lavfi', '-i', 'color=red:s=64x48', '-frames:v', '1', file);
-  const id = createAsset({ projectId: 'p1', kind: 'image', name: 'Red', filePath: file, mime: 'image/png' });
+  const id = await createAsset({ projectId: 'p1', kind: 'image', name: 'Red', filePath: file, mime: 'image/png' });
   await until(
     () =>
       fs.existsSync(`${file}.thumb.jpg`) && JSON.parse(get<{ m: string }>('SELECT meta_json AS m FROM assets WHERE id = ?', id)!.m).thumb,
@@ -138,9 +139,9 @@ test('a new video poster changes the thumbnail URL (?v=posterV)', async () => {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'clip.mp4');
   ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=10', '-t', '1', '-pix_fmt', 'yuv420p', file);
-  const id = createAsset({ projectId: 'p1', kind: 'video', name: 'Clip', filePath: file, mime: 'video/mp4' });
+  const id = await createAsset({ projectId: 'p1', kind: 'video', name: 'Clip', filePath: file, mime: 'video/mp4' });
   await until(() => fs.existsSync(`${file}.thumb.jpg`));
-  const r = await app.inject({ method: 'POST', url: `/api/assets/${id}/poster`, headers: as('owner'), payload: { time: 0.5 } });
+  const r = await app.inject({ method: 'POST', url: `/api/assets/${id}/poster`, headers: await as('owner'), payload: { time: 0.5 } });
   assert.equal(r.statusCode, 200, r.body);
   const { posterV, thumbUrl } = r.json();
   assert.equal(thumbUrl, `/media/p/p1/vid/clip.mp4.thumb.jpg?v=${posterV}`);
@@ -188,8 +189,8 @@ test('characters: legacy files move into the owner space; images have /media URL
     now(),
     now(),
   );
-  migrateCharacterFiles();
-  migrateCharacterFiles(); // idempotent
+  await migrateCharacterFiles();
+  await migrateCharacterFiles(); // idempotent
   const moved = path.join(DATA_DIR, 'users', 'owner', 'characters', 'c1');
   assert.ok(fs.existsSync(path.join(moved, 'i1.png')));
   assert.ok(!fs.existsSync(path.join(DATA_DIR, 'characters')));
@@ -227,7 +228,7 @@ test('characters: legacy files move into the owner space; images have /media URL
   const add = await app.inject({
     method: 'POST',
     url: '/api/characters/c1/images',
-    headers: as('owner'),
+    headers: await as('owner'),
     payload: { assetId: 'face', role: 'other' },
   });
   assert.equal(add.statusCode, 200, add.body);
@@ -252,7 +253,7 @@ test('workflow covers: uploads are blobs under u/<owner>/covers; older uploads k
   const r = await app.inject({
     method: 'PUT',
     url: '/api/workflow-covers/workflow/w1',
-    headers: { ...as('owner'), 'content-type': `multipart/form-data; boundary=${boundary}` },
+    headers: { ...(await as('owner')), 'content-type': `multipart/form-data; boundary=${boundary}` },
     payload,
   });
   assert.equal(r.statusCode, 200, r.body);
@@ -266,8 +267,8 @@ test('workflow covers: uploads are blobs under u/<owner>/covers; older uploads k
   await onlyOwnerAndAdmin(url);
   assert.equal((await getAs(`/api/workflow-cover-images/${id}`, 'owner')).statusCode, 404, 'blob uploads are not served by the old route');
   // The cover URL can be set again; one naming the upload under another user's key is refused
-  const put = (coverUrl: string) =>
-    app.inject({ method: 'PUT', url: '/api/workflow-covers/workflow/w1', headers: as('owner'), payload: { coverUrl } });
+  const put = async (coverUrl: string) =>
+    app.inject({ method: 'PUT', url: '/api/workflow-covers/workflow/w1', headers: await as('owner'), payload: { coverUrl } });
   assert.equal((await put(url)).statusCode, 200);
   assert.equal((await put(url.replace('/u/owner/', '/u/other/'))).statusCode, 400);
   assert.equal((await put('/media/u/owner/covers/nope.jpg')).statusCode, 400);

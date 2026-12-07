@@ -1,27 +1,39 @@
 /**
  * User-facing text produced while a task runs (node status, progress hints) follows the UI language
  * of the account that owns the task: task -> project -> project owner's language preference.
- * English by default. Looked up once and cached (a task's language never changes).
+ * English by default. Looked up once and cached (a task's language never changes): the lookup reads the repository,
+ * so it is async (loadTaskLang); everything that runs for a task loads it before its first message, and the sync
+ * taskLang / tl read the cache.
  */
-import { get } from './db.ts';
+import { repo } from './repo/index.ts';
 import { userPrefs } from './auth.ts';
 
 export type Lang = 'zh' | 'en';
 
 const cache = new Map<string, Lang>();
 
-/** taskOrJobId may also be a cloud jobId of the form `${taskId}.${nodeId}`. */
-export function taskLang(taskOrJobId: string): Lang {
+/** Look up and cache a task's language (task -> project -> owner). taskOrJobId may also be a cloud jobId `${taskId}.${nodeId}` */
+export async function loadTaskLang(taskOrJobId: string): Promise<Lang> {
   const id = taskOrJobId.split('.')[0];
   const hit = cache.get(id);
   if (hit) return hit;
-  const row = get<{ prefs_json: string | null }>(
-    'SELECT u.prefs_json FROM tasks t JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = p.owner_id WHERE t.id = ?',
-    id,
-  );
-  const lang = userPrefs(row ?? {}).language ?? 'en';
-  if (row) cache.set(id, lang);
+  const t = await repo.tasks.get(id);
+  const p = t && (await repo.projects.get(t.project_id));
+  const u = p && (await repo.users.get(p.owner_id));
+  const lang = userPrefs(u ?? {}).language ?? 'en';
+  if (u) cache.set(id, lang);
   return lang;
+}
+
+/**
+ * The cached language of a task (English until loadTaskLang has run for it; a miss starts that load so later
+ * messages follow the owner). taskOrJobId may also be a cloud jobId of the form `${taskId}.${nodeId}`.
+ */
+export function taskLang(taskOrJobId: string): Lang {
+  const hit = cache.get(taskOrJobId.split('.')[0]);
+  if (hit) return hit;
+  void loadTaskLang(taskOrJobId).catch(() => {});
+  return 'en';
 }
 
 /** Pick by task language. */
@@ -39,7 +51,7 @@ export const ul = (user: { prefs_json?: string | null } | null | undefined, zh: 
 export const ll = (lang: Lang | undefined, zh: string, en: string) => (lang === 'zh' ? zh : en);
 
 /** Language of a user looked up by id (when only the id is at hand); English when unknown. */
-export function userIdLang(userId: string | null | undefined): Lang {
+export async function userIdLang(userId: string | null | undefined): Promise<Lang> {
   if (!userId) return 'en';
-  return userLang(get<{ prefs_json: string | null }>('SELECT prefs_json FROM users WHERE id = ?', userId));
+  return userLang(await repo.users.get(userId));
 }

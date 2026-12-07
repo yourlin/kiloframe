@@ -89,7 +89,7 @@ export function deskStatus(taskId: string) {
 /**
  * Open (or reuse) the desk for a work. `onSave` gets the saved arrangement (checked) and returns the new version's task id.
  */
-export async function openDesk(taskId: string, project: unknown, onSave: (arrangement: Record<string, unknown>) => string) {
+export async function openDesk(taskId: string, project: unknown, onSave: (arrangement: Record<string, unknown>) => Promise<string>) {
   const had = sessions.get(taskId);
   if (had && had.proc.exitCode === null) return deskStatus(taskId);
   if (had) stop(had);
@@ -155,15 +155,17 @@ export async function openDesk(taskId: string, project: unknown, onSave: (arrang
     const h = sha(now);
     if (h === s.baseline) return;
     s.baseline = h;
-    try {
-      const arr = JSON.parse(now) as Record<string, unknown>;
-      const problems = projectProblems(arr);
-      if (problems.length) throw new Error(problems.slice(0, 5).join('; '));
-      s.lastRun = onSave(arr);
-      s.error = undefined;
-    } catch (e) {
-      s.error = (e as Error).message;
-    }
+    void (async () => {
+      try {
+        const arr = JSON.parse(now) as Record<string, unknown>;
+        const problems = projectProblems(arr);
+        if (problems.length) throw new Error(problems.slice(0, 5).join('; '));
+        s.lastRun = await onSave(arr);
+        s.error = undefined;
+      } catch (e) {
+        s.error = (e as Error).message;
+      }
+    })();
   }, 2000);
   timer.unref();
   return deskStatus(taskId);

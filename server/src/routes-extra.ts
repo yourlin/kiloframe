@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
-import { all, get, run } from './db.ts';
+import { repo } from './repo/index.ts';
 import { requireUser, requireAdmin, type User } from './auth.ts';
 import { ul, userLang } from './lang.ts';
 import { discoverAws } from './providers/discover.ts';
@@ -25,7 +25,7 @@ import {
 import { createAsset, mimeOf } from './tasks.ts';
 import { ENDPOINT_PROFILES } from '@kiloframe/shared';
 import { instanceQuota } from './resources.ts';
-import { feedbackSummary, feedbackView, setFeedback, type FeedbackRow } from './feedback.ts';
+import { feedbackSummary, feedbackView, setFeedback } from './feedback.ts';
 import { getSettings } from './settings.ts';
 
 /** Only accept profiles that are available for this module. */
@@ -40,8 +40,8 @@ const KIND_BY_MIME = (mime: string) =>
   mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : null;
 const ALLOWED_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.mp3', '.wav', '.flac', '.m4a', '.ogg']);
 
-function ownProject(user: User, id: string) {
-  const p = get<{ id: string; owner_id: string }>('SELECT id, owner_id FROM projects WHERE id = ?', id);
+async function ownProject(user: User, id: string) {
+  const p = await repo.projects.get(id);
   if (!p || (p.owner_id !== user.id && user.role !== 'admin')) throw Object.assign(new Error('project not found'), { statusCode: 404 });
   return p;
 }
@@ -49,7 +49,7 @@ function ownProject(user: User, id: string) {
 export async function registerExtraRoutes(app: FastifyInstance) {
   // ---------- Upload assets (first/last frames, reference video/audio, images to edit) ----------
   app.post('/api/projects/:pid/assets/upload', { preHandler: requireUser }, async (req, reply) => {
-    const p = ownProject(req.user!, (req.params as any).pid);
+    const p = await ownProject(req.user!, (req.params as any).pid);
     const file = await (req as any).file({ limits: { fileSize: 300 * 1024 * 1024 } });
     if (!file) return reply.code(400).send({ error: 'no file' });
     const ext = path.extname(file.filename || '').toLowerCase();
@@ -68,7 +68,7 @@ export async function registerExtraRoutes(app: FastifyInstance) {
       fs.rmSync(dest, { force: true });
       return reply.code(413).send({ error: ul(req.user, '文件过大（上限 300MB）', 'File too large (300 MB max)') });
     }
-    const id = createAsset({
+    const id = await createAsset({
       projectId: p.id,
       kind,
       name: path.basename(file.filename, ext).slice(0, 120) || kind,
@@ -81,9 +81,9 @@ export async function registerExtraRoutes(app: FastifyInstance) {
 
   // ---------- AI assist: "AI lyrics / AI style / AI expand / AI director" in module forms ----------
   app.post('/api/projects/:pid/assist', { preHandler: requireUser }, async (req, reply) => {
-    const p = ownProject(req.user!, (req.params as any).pid);
+    const p = await ownProject(req.user!, (req.params as any).pid);
     const b = (req.body ?? {}) as Record<string, any>;
-    const prompts: Record<string, () => string> = {
+    const prompts: Record<string, () => Promise<string>> = {
       lyrics: () =>
         lyricsPrompt({
           theme: String(b.input ?? ''),
@@ -111,7 +111,7 @@ export async function registerExtraRoutes(app: FastifyInstance) {
       if (!reply.sent) ac.abort();
     });
     try {
-      const text = stripFences(await agentComplete(build(), { projectId: p.id, signal: ac.signal }));
+      const text = stripFences(await agentComplete(await build(), { projectId: p.id, signal: ac.signal }));
       return { text: b.kind === 'music_style' ? text.split('\n')[0] : text };
     } catch (e) {
       return reply
@@ -255,28 +255,25 @@ export async function registerExtraRoutes(app: FastifyInstance) {
   });
 
   // ---------- Feedback on results (thumbs up / down + reason + comment) -> improves generation skills ----------
-  const ownTask = (user: User, id: string) => {
-    const t = get<{ id: string; project_id: string; module: string | null; graph_json: string }>(
-      'SELECT id, project_id, module, graph_json FROM tasks WHERE id = ?',
-      id,
-    );
+  const ownTask = async (user: User, id: string) => {
+    const t = await repo.tasks.get(id);
     if (!t) throw Object.assign(new Error('task not found'), { statusCode: 404 });
-    ownProject(user, t.project_id);
+    await ownProject(user, t.project_id);
     return t;
   };
   app.get('/api/tasks/:id/feedback', { preHandler: requireUser }, async (req) => {
-    const t = ownTask(req.user!, (req.params as any).id);
-    const f = get<FeedbackRow>('SELECT * FROM feedback WHERE task_id = ? AND created_by = ?', t.id, req.user!.id);
+    const t = await ownTask(req.user!, (req.params as any).id);
+    const f = await repo.feedback.get(t.id, req.user!.id);
     return { feedback: f ? feedbackView(f) : null };
   });
   app.put('/api/tasks/:id/feedback', { preHandler: requireUser }, async (req) => {
-    const t = ownTask(req.user!, (req.params as any).id);
-    return { feedback: setFeedback(t, req.user!.id, (req.body ?? {}) as any) };
+    const t = await ownTask(req.user!, (req.params as any).id);
+    return { feedback: await setFeedback(t, req.user!.id, (req.body ?? {}) as any) };
   });
   app.get('/api/projects/:pid/feedback', { preHandler: requireUser }, async (req) => {
-    const p = ownProject(req.user!, (req.params as any).pid);
+    const p = await ownProject(req.user!, (req.params as any).pid);
     return {
-      feedback: all<FeedbackRow>('SELECT * FROM feedback WHERE project_id = ? AND created_by = ?', p.id, req.user!.id).map(feedbackView),
+      feedback: (await repo.feedback.listForProject(p.id, req.user!.id)).map(feedbackView),
     };
   });
   app.get('/api/feedback/summary', { preHandler: requireUser }, async (req, reply) => {
@@ -287,20 +284,25 @@ export async function registerExtraRoutes(app: FastifyInstance) {
 
   // ---------- Notification center ----------
   app.get('/api/notifications', { preHandler: requireUser }, async (req) => ({
-    notifications: all(
-      'SELECT id, project_id AS projectId, task_id AS taskId, level, title, body, read, created_at AS createdAt FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 100',
-      req.user!.id,
-    ).map((n: any) => ({ ...n, read: !!n.read })),
-    unread: get<{ c: number }>('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read = 0', req.user!.id)!.c,
+    notifications: (await repo.notifications.list(req.user!.id, 100)).map((n) => ({
+      id: n.id,
+      projectId: n.project_id,
+      taskId: n.task_id,
+      level: n.level,
+      title: n.title,
+      body: n.body,
+      read: !!n.read,
+      createdAt: n.created_at,
+    })),
+    unread: await repo.notifications.countUnread(req.user!.id),
   }));
   app.post('/api/notifications/read', { preHandler: requireUser }, async (req) => {
     const { ids } = (req.body ?? {}) as { ids?: string[] };
-    if (ids?.length) for (const id of ids) run('UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?', id, req.user!.id);
-    else run('UPDATE notifications SET read = 1 WHERE user_id = ?', req.user!.id);
+    await repo.notifications.markRead(req.user!.id, ids?.length ? ids : undefined);
     return { ok: true };
   });
   app.delete('/api/notifications', { preHandler: requireUser }, async (req) => {
-    run('DELETE FROM notifications WHERE user_id = ?', req.user!.id);
+    await repo.notifications.deleteForUser(req.user!.id);
     return { ok: true };
   });
 }

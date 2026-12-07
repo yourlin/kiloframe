@@ -121,18 +121,18 @@ const SAAS_TOOLS_LINE = fs.existsSync(path.join(path.dirname(fileURLToPath(impor
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './craft.ts';
 
 // Each skill prompt below ends with lessonsBlock(...): improvement requirements derived from users' negative feedback (empty when there is none).
-export const lyricsPrompt = (p: { theme: string; language: string; structure: string; extra?: string }) =>
+export const lyricsPrompt = async (p: { theme: string; language: string; structure: string; extra?: string }) =>
   `Write complete lyrics for a song-generation model.
 Theme: ${p.theme}
 Language: ${p.language === 'zh' ? 'Simplified Chinese' : p.language === 'en' ? 'English' : 'mixed Chinese and English'}
 Section order: ${p.structure}
 ${p.extra ? `Extra requirements: ${p.extra}\n` : ''}Rules: each section tag (e.g. [Verse]) on its own line, a blank line between sections; lyrics must be singable and rhyme; instrumental sections ([Intro], [Interlude]) may be empty.
-Output only the lyrics themselves: no explanation, no code fences, do not use any tools.${lessonsBlock('lyrics')}`;
+Output only the lyrics themselves: no explanation, no code fences, do not use any tools.${await lessonsBlock('lyrics')}`;
 
-export const stylePrompt = (brief: string) =>
+export const stylePrompt = async (brief: string) =>
   `Turn this description into a style prompt for a song-generation model: "${brief}".
 The style prompt is one line of 6–12 comma-separated English descriptors: genre, vocals (e.g. "female vocal, airy"), lead instruments, mood, groove / tempo.
-Output only that line: no quotes, no explanation, do not use any tools.${lessonsBlock('style')}`;
+Output only that line: no quotes, no explanation, do not use any tools.${await lessonsBlock('style')}`;
 
 export const abcEditPrompt = (abc: string, instruction: string) =>
   `You are editing a lead sheet in ABC notation; the music model will render a song from it.
@@ -143,15 +143,15 @@ Output only the complete new ABC: no explanation, no code fences, do not use any
 Original ABC:
 ${abc}`;
 
-export const imagePrompt = (brief: string, style?: string) =>
+export const imagePrompt = async (brief: string, style?: string) =>
   `Expand the idea below into a high-quality image-generation prompt (for open-source image models such as Z-Image / FLUX):
 Idea: ${brief}
 ${style ? `Art style: ${style}\n` : ''}Requirements: one 60–120 word description covering, in order, subject, action / expression, environment, composition and lens, lighting, colour, material detail, art style; if the image contains text, write the exact original text in quotes.
 Chinese or English is fine (keep Chinese text in its original Chinese). Output only the prompt itself: no explanation, do not use any tools.
 
-${IMAGE_CRAFT}${lessonsBlock('image')}`;
+${IMAGE_CRAFT}${await lessonsBlock('image')}`;
 
-export function videoDirectorPrompt(p: {
+export async function videoDirectorPrompt(p: {
   brief: string;
   duration: number;
   mode: string;
@@ -175,7 +175,7 @@ User idea: ${p.brief}
 ${p.lyrics ? `Song lyrics for this music video (use a short excerpt that fits the duration as sung lines if appropriate):\n${p.lyrics.slice(0, 1500)}\n` : ''}
 Output ONLY the final prompt text, no commentary, no code fences. Do not use any tools.
 
-${VIDEO_CRAFT}${lessonsBlock('video')}
+${VIDEO_CRAFT}${await lessonsBlock('video')}
 ${guide.text ? `\n===== MODEL PROMPT GUIDE =====\n${guide.text}` : ''}`;
 }
 
@@ -185,7 +185,7 @@ export function stripFences(s: string) {
 }
 
 /** Storyboard script: story → structured shot list (JSON); each shot carries a first-frame image prompt and a video prompt, for the canvas's "expand by shot". `lang` is the language of the user-facing fields. */
-export function storyboardPrompt(o: {
+export async function storyboardPrompt(o: {
   brief: string;
   character?: string;
   totalSeconds: number;
@@ -224,7 +224,7 @@ Output only one JSON object (no Markdown code fence, no explanation), in this fo
    "video_prompt": "video prompt for this shot (English: subject + action + camera move + lighting + sound; character description identical to the previous shot)"}
  ]}
 Write title, logline, character, size, camera and action in ${L}.
-Rules: adjacent shots must vary shot size and camera position; the end of one shot must connect to the start of the next in position, direction and lighting; the sum of all shots' seconds should be close to the total duration.${lessonsBlock('video')}`;
+Rules: adjacent shots must vary shot size and camera position; the end of one shot must connect to the start of the next in position, direction and lighting; the sum of all shots' seconds should be close to the total duration.${await lessonsBlock('video')}`;
 }
 
 /** Extract the storyboard JSON from agent output (tolerant: strips code fences, takes the outermost braces). */

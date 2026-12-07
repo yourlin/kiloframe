@@ -25,6 +25,10 @@ globalThis.fetch = (async () => {
   throw new Error('offline in tests');
 }) as typeof fetch;
 const { run, now } = await import('../src/db.ts');
+// The data of this test stays in SQLite (no DynamoDB here); cloud mode is about the files
+const { setRepo, repo } = await import('../src/repo/index.ts');
+setRepo(new (await import('../src/repo/sqlite.ts')).SqliteRepo());
+await repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { ASSETS_DIR } = await import('../src/config.ts');
 const { registerRoutes } = await import('../src/routes.ts');
@@ -81,19 +85,19 @@ fs.writeFileSync(
 );
 
 const created: unknown[] = [];
-const stubCreate: CreateTask = (opts) => (created.push(opts), `next-${created.length}`);
+const stubCreate: CreateTask = async (opts) => (created.push(opts), `next-${created.length}`);
 const app = Fastify();
 await app.register(cookie);
 await registerRoutes(app, { jianying: { available: () => true } });
 registerMotionRoutes(app, { createTask: stubCreate });
 test.after(() => app.close());
-const h = { cookie: `kf_sid=${createSession('owner')}` };
+const h = { cookie: `kf_sid=${await createSession('owner')}` };
 const upload = (project: unknown) =>
   app.inject({ method: 'POST', url: '/api/motion/muser/t1', headers: h, payload: { text: JSON.stringify(project) } });
 
-test('plugins: off whatever is stored, and cannot be turned on', () => {
+test('plugins: off whatever is stored, and cannot be turned on', async () => {
   assert.equal(muser.pluginSettings().enabled, false);
-  assert.throws(() => muser.savePluginSettings({ enabled: true, acknowledge: true }), /not available in the cloud/);
+  await assert.rejects(async () => await muser.savePluginSettings({ enabled: true, acknowledge: true }), /not available in the cloud/);
 });
 
 test('upload: a plugin instrument is refused with the problem and a hint; built-in sounds make the next version', async () => {

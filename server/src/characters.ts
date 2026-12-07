@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.ts';
-import { all, get, json, now, run, uid } from './db.ts';
+import { repo, json, now, uid, serialized, type CharacterRow as Row } from './repo/index.ts';
 import { blobs, userKey } from './blob.ts';
 import { ll, userIdLang, type Lang } from './lang.ts';
 
@@ -20,19 +20,6 @@ export interface CharImage {
   file: string;
   width?: number;
   height?: number;
-}
-interface Row {
-  id: string;
-  user_id: string;
-  name: string;
-  appearance: string;
-  persona: string;
-  voice: string | null;
-  voice_sample?: string | null;
-  voice_text?: string;
-  images_json: string;
-  created_at: number;
-  updated_at: number;
 }
 /** Before blob keys, character files lived in data/characters/<id>/ (moved by migrateCharacterFiles) */
 const LEGACY_DIR = path.join(DATA_DIR, 'characters');
@@ -57,17 +44,17 @@ export const characterView = (r: Row) => ({
   updatedAt: r.updated_at,
 });
 
-export function listCharacters(userId: string) {
-  return all<Row>('SELECT * FROM characters WHERE user_id = ? ORDER BY updated_at DESC', userId).map(characterView);
+export async function listCharacters(userId: string) {
+  return (await repo.characters.listByUser(userId)).map(characterView);
 }
-export function characterRow(userId: string, id: string) {
-  const r = get<Row>('SELECT * FROM characters WHERE id = ?', id);
+export async function characterRow(userId: string, id: string) {
+  const r = await repo.characters.get(id);
   if (!r || r.user_id !== userId)
-    throw Object.assign(new Error(ll(userIdLang(userId), '角色不存在', 'Character not found')), { statusCode: 404 });
+    throw Object.assign(new Error(ll(await userIdLang(userId), '角色不存在', 'Character not found')), { statusCode: 404 });
   return r;
 }
 
-export function saveCharacter(
+export async function saveCharacter(
   userId: string,
   b: { id?: string; name?: string; appearance?: string; persona?: string; voice?: string | null },
 ) {
@@ -75,33 +62,33 @@ export function saveCharacter(
     .trim()
     .slice(0, 60);
   if (b.id) {
-    const r = characterRow(userId, b.id);
-    run(
-      'UPDATE characters SET name = ?, appearance = ?, persona = ?, voice = ?, updated_at = ? WHERE id = ?',
-      name || r.name,
-      b.appearance !== undefined ? String(b.appearance).slice(0, 2000) : r.appearance,
-      b.persona !== undefined ? String(b.persona).slice(0, 4000) : r.persona,
-      b.voice !== undefined ? b.voice : r.voice,
-      now(),
-      r.id,
-    );
-    return characterView(characterRow(userId, r.id));
+    const r = await characterRow(userId, b.id);
+    await repo.characters.update(r.id, {
+      name: name || r.name,
+      appearance: b.appearance !== undefined ? String(b.appearance).slice(0, 2000) : r.appearance,
+      persona: b.persona !== undefined ? String(b.persona).slice(0, 4000) : r.persona,
+      voice: b.voice !== undefined ? b.voice : r.voice,
+      updated_at: now(),
+    });
+    return characterView(await characterRow(userId, r.id));
   }
-  if (!name) throw Object.assign(new Error(ll(userIdLang(userId), '请填写角色名', 'Please enter a character name')), { statusCode: 400 });
+  if (!name)
+    throw Object.assign(new Error(ll(await userIdLang(userId), '请填写角色名', 'Please enter a character name')), { statusCode: 400 });
   const id = uid();
-  run(
-    'INSERT INTO characters (id, user_id, name, appearance, persona, voice, images_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  await repo.characters.create({
     id,
-    userId,
+    user_id: userId,
     name,
-    String(b.appearance ?? '').slice(0, 2000),
-    String(b.persona ?? '').slice(0, 4000),
-    b.voice ?? null,
-    '[]',
-    now(),
-    now(),
-  );
-  return characterView(characterRow(userId, id));
+    appearance: String(b.appearance ?? '').slice(0, 2000),
+    persona: String(b.persona ?? '').slice(0, 4000),
+    voice: b.voice ?? null,
+    images_json: '[]',
+    voice_sample: null,
+    voice_text: '',
+    created_at: now(),
+    updated_at: now(),
+  });
+  return characterView(await characterRow(userId, id));
 }
 
 /** Add an image (a library file) to a character; only one `main` is kept */
@@ -112,39 +99,39 @@ export function addCharacterImage(
   role: CharImageRole,
   size?: { width?: number; height?: number },
 ) {
-  const r = characterRow(userId, id);
-  const imgId = uid();
-  const key = charKey(r, `${imgId}${path.extname(src) || '.png'}`);
-  blobs.putFile(key, src);
-  const file = blobs.localPath(key);
-  let images = json<CharImage[]>(r.images_json, []);
-  if (role === 'main') {
-    for (const old of images.filter((x) => x.role === 'main')) fs.rmSync(old.file, { force: true });
-    images = images.filter((x) => x.role !== 'main');
-  }
-  images.push({ id: imgId, role, file, ...size });
-  run('UPDATE characters SET images_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(images), now(), r.id);
-  return characterView(characterRow(userId, r.id));
+  // images_json is read, changed and written back: one change per character at a time, or a concurrent one is lost
+  return serialized(`character:${id}`, async () => {
+    const r = await characterRow(userId, id);
+    const imgId = uid();
+    const key = charKey(r, `${imgId}${path.extname(src) || '.png'}`);
+    blobs.putFile(key, src);
+    const file = blobs.localPath(key);
+    let images = json<CharImage[]>(r.images_json, []);
+    if (role === 'main') {
+      for (const old of images.filter((x) => x.role === 'main')) fs.rmSync(old.file, { force: true });
+      images = images.filter((x) => x.role !== 'main');
+    }
+    images.push({ id: imgId, role, file, ...size });
+    await repo.characters.update(r.id, { images_json: JSON.stringify(images), updated_at: now() });
+    return characterView(await characterRow(userId, r.id));
+  });
 }
 
 export function removeCharacterImage(userId: string, id: string, imageId: string) {
-  const r = characterRow(userId, id);
-  const images = json<CharImage[]>(r.images_json, []);
-  const hit = images.find((x) => x.id === imageId);
-  if (hit) fs.rmSync(hit.file, { force: true });
-  run(
-    'UPDATE characters SET images_json = ?, updated_at = ? WHERE id = ?',
-    JSON.stringify(images.filter((x) => x.id !== imageId)),
-    now(),
-    r.id,
-  );
-  return characterView(characterRow(userId, r.id));
+  return serialized(`character:${id}`, async () => {
+    const r = await characterRow(userId, id);
+    const images = json<CharImage[]>(r.images_json, []);
+    const hit = images.find((x) => x.id === imageId);
+    if (hit) fs.rmSync(hit.file, { force: true });
+    await repo.characters.update(r.id, { images_json: JSON.stringify(images.filter((x) => x.id !== imageId)), updated_at: now() });
+    return characterView(await characterRow(userId, r.id));
+  });
 }
 
-export function deleteCharacter(userId: string, id: string) {
-  const r = characterRow(userId, id);
+export async function deleteCharacter(userId: string, id: string) {
+  const r = await characterRow(userId, id);
   fs.rmSync(charDir(r), { recursive: true, force: true });
-  run('DELETE FROM characters WHERE id = ?', r.id);
+  await repo.characters.delete(r.id);
 }
 
 /** One-line character description for prompts, in the given language (English by default) */
@@ -158,12 +145,12 @@ export function mainImage(r: Row) {
   const images = json<CharImage[]>(r.images_json, []);
   return images.find((x) => x.role === 'main') ?? images[0] ?? null;
 }
-export type CharacterRow = Row;
+export type { Row as CharacterRow };
 
 /** Voice sample (voice cloning): copy an audio clip from the library into the character dir; text = sample transcript
  * (optional; auto-detected and written back on the first voice-over) */
-export function setVoiceSample(userId: string, id: string, src: string | null, text = '') {
-  const r = characterRow(userId, id);
+export async function setVoiceSample(userId: string, id: string, src: string | null, text = '') {
+  const r = await characterRow(userId, id);
   if (r.voice_sample) fs.rmSync(r.voice_sample, { force: true });
   let file: string | null = null;
   if (src) {
@@ -171,12 +158,12 @@ export function setVoiceSample(userId: string, id: string, src: string | null, t
     blobs.putFile(key, src);
     file = blobs.localPath(key);
   }
-  run('UPDATE characters SET voice_sample = ?, voice_text = ?, updated_at = ? WHERE id = ?', file, text.slice(0, 500), now(), r.id);
-  return characterView(characterRow(userId, r.id));
+  await repo.characters.update(r.id, { voice_sample: file, voice_text: text.slice(0, 500), updated_at: now() });
+  return characterView(await characterRow(userId, r.id));
 }
-export function setVoiceText(userId: string, id: string, text: string) {
-  const r = characterRow(userId, id);
-  run('UPDATE characters SET voice_text = ? WHERE id = ?', text.slice(0, 500), r.id);
+export async function setVoiceText(userId: string, id: string, text: string) {
+  const r = await characterRow(userId, id);
+  await repo.characters.update(r.id, { voice_text: text.slice(0, 500) });
 }
 
 /**
@@ -185,9 +172,9 @@ export function setVoiceText(userId: string, id: string, text: string) {
  * A move (not a mapping of u/<userId>/characters/<id>/ onto the old folder) keeps the owner in the file's path, so a
  * key can never reach another user's character by naming its id under one's own user id.
  */
-export function migrateCharacterFiles() {
+export async function migrateCharacterFiles() {
   if (!fs.existsSync(LEGACY_DIR)) return;
-  for (const r of all<Row>('SELECT * FROM characters')) {
+  for (const r of await repo.characters.listAll()) {
     const from = path.join(LEGACY_DIR, r.id);
     const to = charDir(r);
     try {
@@ -204,7 +191,7 @@ export function migrateCharacterFiles() {
       const nextImages = images.map((x) => ({ ...x, file: moved(x.file)! }));
       const voice = moved(r.voice_sample);
       if (voice !== (r.voice_sample ?? null) || nextImages.some((x, i) => x.file !== images[i].file))
-        run('UPDATE characters SET images_json = ?, voice_sample = ? WHERE id = ?', JSON.stringify(nextImages), voice, r.id);
+        await repo.characters.update(r.id, { images_json: JSON.stringify(nextImages), voice_sample: voice });
     } catch (e) {
       console.error(`character ${r.id}: could not move its files: ${(e as Error).message}`);
     }
@@ -216,4 +203,3 @@ export function migrateCharacterFiles() {
     /* not empty (a character dir that could not move) */
   }
 }
-migrateCharacterFiles();

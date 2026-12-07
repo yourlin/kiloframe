@@ -7,7 +7,10 @@ import fastifyStatic from '@fastify/static';
 import { HOST, PORT, WEB_DIST, DATA_DIR, envVar } from './config.ts';
 // Merge the local model config (YAML) first so modules that read the model catalog see it
 import './models-config.ts';
-import './db.ts';
+import { repo } from './repo/index.ts';
+import { MODE } from './mode.ts';
+import { loadSettings, refreshSettings } from './settings.ts';
+import { migrateCharacterFiles } from './characters.ts';
 import { ensureDefaultAdmin } from './auth.ts';
 import { registerRoutes } from './routes.ts';
 import { recoverTasks } from './tasks.ts';
@@ -17,6 +20,10 @@ import { registerUiRoutes } from './routes-ui.ts';
 import { startNotificationLoop } from './providers/notifications.ts';
 import { moduleDeploying, resumeInterruptedDeploys } from './deploy.ts';
 import { startIdleSweep } from './resources.ts';
+
+// Storage first: migrations (SQLite) and the settings every module reads synchronously
+await repo.init();
+await loadSettings();
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, bodyLimit: 5 * 1024 * 1024, trustProxy: false });
 
@@ -38,6 +45,9 @@ app.addHook('onRequest', async (req, reply) => {
     return reply.code(403).send({ error: 'cross-origin request blocked' });
   }
 });
+
+// Cloud: several instances share the settings; a change made on another one arrives within a few seconds
+if (MODE === 'cloud') app.addHook('onRequest', async () => refreshSettings(5000));
 
 app.setErrorHandler((err: any, req, reply) => {
   const code = err.statusCode ?? 500;
@@ -75,7 +85,8 @@ if (fs.existsSync(WEB_DIST)) {
 }
 
 await ensureDefaultAdmin();
-recoverTasks();
+await migrateCharacterFiles();
+await recoverTasks();
 startNotificationLoop();
 resumeInterruptedDeploys();
 // GPU Endpoints that are up with nothing to do are scaled to 0 after scaleDownAfterMin (default 1 min)

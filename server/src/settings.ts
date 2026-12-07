@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultProfile, type Capability, type EndpointEntry, type ModuleKind, type ProviderKind } from '@kiloframe/shared';
-import { run, now, all } from './db.ts';
+import { repo, now } from './repo/index.ts';
 
 export interface AgentConfig {
   id: string;
@@ -163,9 +163,43 @@ export function longLivedKeysIn(patch: { aws?: Partial<AppSettings['aws']> }): b
   return !!(pick('accessKeyId') && pick('secretAccessKey') && !pick('sessionToken'));
 }
 
+// Settings are read on hot synchronous paths (providers, routing, prompts), so the rows live in memory: loaded at
+// startup (loadSettings), changed in memory first by updateSettings (a read-modify-write in one tick stays atomic in
+// this process) and then written through to the repository. Cloud instances reload them (refreshSettings) so a change
+// made on another instance arrives within a few seconds.
+let rows = new Map<string, string>();
+let loadedAt = 0;
+/** Read every settings row from the repository into memory */
+export async function loadSettings() {
+  const next = new Map<string, string>();
+  for (const r of await repo.settings.list()) next.set(r.key, r.value);
+  rows = next;
+  loadedAt = Date.now();
+}
+/** Reload when the rows in memory are older than `maxAgeMs` (cloud: other instances may have changed them) */
+export async function refreshSettings(maxAgeMs: number) {
+  if (Date.now() - loadedAt >= maxAgeMs && !pendingWrites) await loadSettings();
+}
+let pendingWrites = 0;
+let writes: Promise<void> = Promise.resolve();
+/** Into memory now, then to the repository in call order (a later change never lands under an earlier one) */
+function persist(entries: (readonly [string, string])[]) {
+  for (const [k, v] of entries) rows.set(k, v);
+  pendingWrites++;
+  const at = now();
+  const write = writes.then(async () => {
+    for (const [k, v] of entries) await repo.settings.put(k, v, at);
+  });
+  writes = write.catch(() => {}).finally(() => pendingWrites--);
+  return write;
+}
+/** A stored row outside AppSettings (a key a feature owns, e.g. motionAudioPlugins), as raw JSON text */
+export const settingRow = (key: string): string | undefined => rows.get(key);
+export const putSettingRow = (key: string, value: string): Promise<void> => persist([[key, value]]);
+
 export function getSettings(): AppSettings {
   let s = structuredClone(DEFAULTS);
-  for (const row of all<{ key: string; value: string }>('SELECT key, value FROM settings')) {
+  for (const row of [...rows].map(([key, value]) => ({ key, value }))) {
     if (!(row.key in DEFAULTS)) continue;
     try {
       s = deepMerge(s, { [row.key]: JSON.parse(row.value) });
@@ -234,7 +268,7 @@ export function publicSettings() {
   return s;
 }
 
-export function updateSettings(patch: Partial<AppSettings>) {
+export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   const current = getSettings();
   const p = structuredClone(patch) as any;
   for (const sp of SECRET_PATHS) {
@@ -242,14 +276,7 @@ export function updateSettings(patch: Partial<AppSettings>) {
     if (typeof v === 'string' && v.startsWith(MASK)) setPath(p, sp, getPath(current, sp));
   }
   const next = deepMerge(current, p);
-  for (const [k, v] of Object.entries(next)) {
-    run(
-      'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
-      k,
-      JSON.stringify(v),
-      now(),
-    );
-  }
+  await persist(Object.entries(next).map(([k, v]) => [k, JSON.stringify(v)] as const));
   return next;
 }
 

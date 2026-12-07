@@ -8,43 +8,32 @@
  *   processes on the same machine call tools as you.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { all, get, now, run, uid } from './db.ts';
+import { repo, now, uid } from './repo/index.ts';
 
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 export const TOKEN_PREFIX = 'kf_';
 /** Prefix of tokens created before the rename; still accepted */
 const LEGACY_TOKEN_PREFIX = 'muse_';
 
-export function createAgentToken(userId: string, projectId: string, name: string, allowCostly = false) {
+export async function createAgentToken(userId: string, projectId: string, name: string, allowCostly = false) {
   const token = TOKEN_PREFIX + randomBytes(32).toString('base64url');
   const id = uid();
-  run(
-    'INSERT INTO agent_tokens (id, user_id, project_id, name, token_hash, prefix, created_at, allow_costly) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  await repo.agentTokens.create({
     id,
-    userId,
-    projectId,
-    name.trim().slice(0, 60) || 'external agent',
-    sha(token),
-    token.slice(0, TOKEN_PREFIX.length + 6),
-    now(),
-    allowCostly ? 1 : 0,
-  );
+    user_id: userId,
+    project_id: projectId,
+    name: name.trim().slice(0, 60) || 'external agent',
+    token_hash: sha(token),
+    prefix: token.slice(0, TOKEN_PREFIX.length + 6),
+    created_at: now(),
+    last_used_at: null,
+    allow_costly: allowCostly ? 1 : 0,
+  });
   return { id, token };
 }
 
-export function listAgentTokens(userId: string) {
-  return all<{
-    id: string;
-    project_id: string;
-    name: string;
-    prefix: string;
-    created_at: number;
-    last_used_at: number | null;
-    allow_costly: number;
-  }>(
-    'SELECT id, project_id, name, prefix, created_at, last_used_at, allow_costly FROM agent_tokens WHERE user_id = ? ORDER BY created_at DESC',
-    userId,
-  ).map((r) => ({
+export async function listAgentTokens(userId: string) {
+  return (await repo.agentTokens.listByUser(userId)).map((r) => ({
     id: r.id,
     projectId: r.project_id,
     name: r.name,
@@ -55,19 +44,18 @@ export function listAgentTokens(userId: string) {
   }));
 }
 
-export function revokeAgentToken(userId: string, id: string) {
-  return run('DELETE FROM agent_tokens WHERE id = ? AND user_id = ?', id, userId).changes > 0;
+export async function revokeAgentToken(userId: string, id: string) {
+  return repo.agentTokens.revoke(id, userId);
 }
 
 /** Verify a token (constant-time hash compare) -> scope; undefined when invalid. */
-export function scopeFromAgentToken(token: string | undefined): { userId: string; projectId: string; allowCostly: boolean } | undefined {
+export async function scopeFromAgentToken(
+  token: string | undefined,
+): Promise<{ userId: string; projectId: string; allowCostly: boolean } | undefined> {
   if (!(token?.startsWith(TOKEN_PREFIX) || token?.startsWith(LEGACY_TOKEN_PREFIX)) || token.length > 200) return undefined;
   const h = sha(token);
-  const row = get<{ id: string; user_id: string; project_id: string; token_hash: string; allow_costly: number }>(
-    'SELECT id, user_id, project_id, token_hash, allow_costly FROM agent_tokens WHERE token_hash = ?',
-    h,
-  );
+  const row = await repo.agentTokens.byHash(h);
   if (!row || !timingSafeEqual(Buffer.from(row.token_hash), Buffer.from(h))) return undefined;
-  run('UPDATE agent_tokens SET last_used_at = ? WHERE id = ?', now(), row.id);
+  await repo.agentTokens.markUsed(row.token_hash, now());
   return { userId: row.user_id, projectId: row.project_id, allowCostly: !!row.allow_costly };
 }

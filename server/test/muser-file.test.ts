@@ -23,6 +23,7 @@ globalThis.fetch = (async () => {
   throw new Error('offline in tests');
 }) as typeof fetch;
 const { run, now, get } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { ASSETS_DIR } = await import('../src/config.ts');
 const { registerRoutes } = await import('../src/routes.ts');
@@ -81,7 +82,7 @@ task('t1', graph, { music: { status: 'succeeded', outputs: { audio: { assetId: '
 task('t2', { nodes: [graph.nodes[1]], edges: [] }, {});
 
 const created: Parameters<CreateTask>[0][] = [];
-const stubCreate: CreateTask = (opts) => {
+const stubCreate: CreateTask = async (opts) => {
   created.push(opts);
   return `next-${created.length}`;
 };
@@ -90,23 +91,23 @@ await app.register(cookie);
 await registerRoutes(app);
 registerMotionRoutes(app, { createTask: stubCreate });
 test.after(() => app.close());
-const as = (who: string) => ({ cookie: `kf_sid=${createSession(who)}` });
-const upload = (text: string, who = 'owner', id = 't1') =>
-  app.inject({ method: 'POST', url: `/api/motion/muser/${id}`, headers: as(who), payload: { text } });
+const as = async (who: string) => ({ cookie: `kf_sid=${await createSession(who)}` });
+const upload = async (text: string, who = 'owner', id = 't1') =>
+  app.inject({ method: 'POST', url: `/api/motion/muser/${id}`, headers: await as(who), payload: { text } });
 const song = (instrument: string) => ({ ...original, tracks: [{ ...original.tracks[0], instrument }, ...original.tracks.slice(1)] });
 
 test('download: the version’s project as song.muser.json, for the owner and admins only', async () => {
-  const r = await app.inject({ url: '/api/motion/muser/t1', headers: as('owner') });
+  const r = await app.inject({ url: '/api/motion/muser/t1', headers: await as('owner') });
   assert.equal(r.statusCode, 200, r.body);
   assert.deepEqual(r.json(), { name: 'song.muser.json', url: '/media/p/p1/t1/music/r1/music.muser.json?download=song.muser.json' });
-  const file = await app.inject({ url: r.json().url, headers: as('owner') });
+  const file = await app.inject({ url: r.json().url, headers: await as('owner') });
   assert.equal(file.statusCode, 200);
   assert.deepEqual(JSON.parse(file.body), original);
   assert.match(String(file.headers['content-disposition']), /song\.muser\.json/);
-  assert.equal((await app.inject({ url: r.json().url, headers: as('boss') })).statusCode, 200);
-  assert.equal((await app.inject({ url: r.json().url, headers: as('other') })).statusCode, 404);
-  assert.equal((await app.inject({ url: '/api/motion/muser/t1', headers: as('other') })).statusCode, 404);
-  assert.equal((await app.inject({ url: '/api/motion/muser/t2', headers: as('owner') })).statusCode, 400, 'not a music work');
+  assert.equal((await app.inject({ url: r.json().url, headers: await as('boss') })).statusCode, 200);
+  assert.equal((await app.inject({ url: r.json().url, headers: await as('other') })).statusCode, 404);
+  assert.equal((await app.inject({ url: '/api/motion/muser/t1', headers: await as('other') })).statusCode, 404);
+  assert.equal((await app.inject({ url: '/api/motion/muser/t2', headers: await as('owner') })).statusCode, 400, 'not a music work');
 });
 
 test('upload: a valid project becomes the next version (same run as the desk, length as make_music)', async () => {
@@ -162,7 +163,7 @@ test('local: an enabled, scanned plugin is allowed in an upload', async () => {
   const dir = fs.mkdtempSync(path.join(TEST_DATA, 'plugins-'));
   const plug = path.join(dir, 'Synth.clap');
   fs.mkdirSync(plug);
-  muser.savePluginSettings({ enabled: true, dirs: [dir], acknowledge: true });
+  await muser.savePluginSettings({ enabled: true, dirs: [dir], acknowledge: true });
   fs.mkdirSync(muser.MUSER_ROOT, { recursive: true });
   fs.writeFileSync(
     path.join(muser.MUSER_ROOT, 'plugins.json'),
@@ -173,5 +174,5 @@ test('local: an enabled, scanned plugin is allowed in an upload', async () => {
     }),
   );
   assert.equal((await upload(JSON.stringify(song(`plugin:${plug}`)))).statusCode, 200);
-  assert.equal((await app.inject({ url: '/api/motion/desk/t1', headers: as('owner') })).json().cloud, false);
+  assert.equal((await app.inject({ url: '/api/motion/desk/t1', headers: await as('owner') })).json().cloud, false);
 });

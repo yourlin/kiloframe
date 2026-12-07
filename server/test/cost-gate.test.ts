@@ -9,6 +9,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-gate-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { subscribe } = await import('../src/events.ts');
 const { requireCostApproval, resolvePermission, requestBudget, chatStatus, approvedLyrics } = await import('../src/acp/chat.ts');
 
@@ -92,11 +93,11 @@ test('external agent tokens: paid tools are refused unless the token allows them
       headers: { authorization: `Bearer ${token}` },
       payload: { prompt: 'x' },
     });
-  const plain = createAgentToken('u1', 'p1', 'agent');
+  const plain = await createAgentToken('u1', 'p1', 'agent');
   const refused = await call(plain.token);
   assert.equal(refused.statusCode, 403);
   assert.equal(refused.json().error, 'not_allowed');
-  const trusted = createAgentToken('u1', 'p1', 'trusted', true);
+  const trusted = await createAgentToken('u1', 'p1', 'trusted', true);
   const allowed = await call(trusted.token);
   assert.notEqual(allowed.json().error, 'not_allowed');
   await app.close();

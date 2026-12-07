@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { WORKFLOW_COVERS } from '@kiloframe/shared';
-import { get, now, run, uid } from './db.ts';
+import { repo, now, uid } from './repo/index.ts';
 import { requireUser, type User } from './auth.ts';
 import { projectFor } from './routes-ui.ts';
 import { findTemplate } from './usertemplates.ts';
@@ -10,12 +10,11 @@ const fail = (code: number, message: string) => Object.assign(new Error(message)
 const MAX_BYTES = 5 * 1024 * 1024;
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 /** Upload row behind a cover URL: /media/u/<userId>/covers/<id>.<ext> (blob) or /api/workflow-cover-images/<id> (older rows) */
-function uploadOf(value: string) {
+async function uploadOf(value: string) {
   const media = /^\/media\/u\/([^/]+)\/covers\/([a-zA-Z0-9-]+)\.(png|jpg|webp)$/.exec(value);
   const legacy = /^\/api\/workflow-cover-images\/([a-zA-Z0-9-]+)$/.exec(value);
   const id = media?.[2] ?? legacy?.[1];
-  const row =
-    id && get<{ user_id: string; blob_key: string | null }>('SELECT user_id, blob_key FROM workflow_cover_uploads WHERE id = ?', id);
+  const row = id ? await repo.coverUploads.get(id) : undefined;
   if (!row) return null;
   if (media ? row.blob_key !== value.slice('/media/'.length) : row.blob_key) return null;
   return row;
@@ -33,45 +32,41 @@ export function imageMime(data: Buffer): string {
   throw fail(400, 'Please upload a PNG, JPEG or WebP image');
 }
 
-export function validateCoverUrl(user: Pick<User, 'id' | 'role'>, value: unknown): string | null {
+export async function validateCoverUrl(user: Pick<User, 'id' | 'role'>, value: unknown): Promise<string | null> {
   if (value === null) return null;
   if (typeof value !== 'string') throw fail(400, 'Invalid cover');
   if (WORKFLOW_COVERS.some((cover) => cover.url === value)) return value;
-  const upload = uploadOf(value);
+  const upload = await uploadOf(value);
   if (!upload || (upload.user_id !== user.id && user.role !== 'admin')) throw fail(400, 'Invalid cover');
   return value;
 }
 
-export function coverTarget(user: User, kind: string, id: string) {
+export async function coverTarget(user: User, kind: string, id: string) {
   if (kind === 'workflow') {
-    const workflow = get<{ project_id: string }>('SELECT project_id FROM workflows WHERE id = ?', id);
+    const workflow = await repo.workflows.get(id);
     if (!workflow) throw fail(404, 'Workflow not found');
-    return { ownerId: projectFor(user, workflow.project_id).owner_id };
+    return { ownerId: (await projectFor(user, workflow.project_id)).owner_id };
   }
-  if (kind !== 'template' || !findTemplate(user.id, id)) throw fail(404, 'Template not found');
+  if (kind !== 'template' || !(await findTemplate(user.id, id))) throw fail(404, 'Template not found');
   return { ownerId: user.id };
 }
 
-export function persistCover(user: User, kind: string, id: string, coverUrl: string | null) {
-  coverTarget(user, kind, id);
-  const url = validateCoverUrl(user, coverUrl);
-  if (kind === 'workflow') run('UPDATE workflows SET cover_url = ?, updated_at = ? WHERE id = ?', url, now(), id);
-  else if (id.startsWith('u:'))
-    run('UPDATE user_templates SET cover_url = ?, updated_at = ? WHERE id = ? AND user_id = ?', url, now(), id, user.id);
-  else
-    run(
-      'INSERT INTO template_cover_settings (user_id, template_id, cover_url) VALUES (?, ?, ?) ON CONFLICT(user_id, template_id) DO UPDATE SET cover_url = excluded.cover_url',
-      user.id,
-      id,
-      url,
-    );
+export async function persistCover(user: User, kind: string, id: string, coverUrl: string | null) {
+  await coverTarget(user, kind, id);
+  const url = await validateCoverUrl(user, coverUrl);
+  if (kind === 'workflow') await repo.workflows.update(id, { cover_url: url, updated_at: now() });
+  else if (id.startsWith('u:')) {
+    // coverTarget found it among this user's templates
+    const t = await repo.userTemplates.get(id);
+    if (t?.user_id === user.id) await repo.userTemplates.update(id, { cover_url: url, updated_at: now() });
+  } else await repo.templateCovers.set({ user_id: user.id, template_id: id, cover_url: url });
   return { coverUrl: url };
 }
 
 export function registerWorkflowCoverRoutes(app: FastifyInstance) {
   app.put('/api/workflow-covers/:kind/:id', { preHandler: requireUser }, async (req) => {
     const { kind, id } = req.params as { kind: string; id: string };
-    const target = coverTarget(req.user!, kind, id);
+    const target = await coverTarget(req.user!, kind, id);
     let url: string | null;
     if (req.isMultipart()) {
       const file = await req.file({ limits: { fileSize: MAX_BYTES, files: 1 } });
@@ -83,26 +78,22 @@ export function registerWorkflowCoverRoutes(app: FastifyInstance) {
       // Stored in the owner's blob space (readable by the owner and admins, like the workflow); the row keeps the key
       const key = userKey(target.ownerId, 'covers', `${imageId}.${EXT[mime]}`);
       blobs.put(key, data);
-      run(
-        'INSERT INTO workflow_cover_uploads (id, user_id, mime, data, blob_key, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        imageId,
-        target.ownerId,
+      await repo.coverUploads.create({
+        id: imageId,
+        user_id: target.ownerId,
         mime,
-        new Uint8Array(0),
-        key,
-        now(),
-      );
+        data: new Uint8Array(0),
+        blob_key: key,
+        created_at: now(),
+      });
       url = blobs.url(key);
-    } else url = validateCoverUrl(req.user!, (req.body as { coverUrl?: unknown })?.coverUrl);
+    } else url = await validateCoverUrl(req.user!, (req.body as { coverUrl?: unknown })?.coverUrl);
     return persistCover(req.user!, kind, id, url);
   });
   // Kept for covers uploaded before they became blobs (their image is in the row); newer uploads are /media URLs
   app.get('/api/workflow-cover-images/:id', { preHandler: requireUser }, async (req, reply) => {
-    const image = get<{ user_id: string; mime: string; data: Uint8Array }>(
-      'SELECT user_id, mime, data FROM workflow_cover_uploads WHERE id = ? AND blob_key IS NULL',
-      (req.params as { id: string }).id,
-    );
-    if (!image || (image.user_id !== req.user!.id && req.user!.role !== 'admin')) throw fail(404, 'Image not found');
+    const image = await repo.coverUploads.get((req.params as { id: string }).id);
+    if (!image || image.blob_key || (image.user_id !== req.user!.id && req.user!.role !== 'admin')) throw fail(404, 'Image not found');
     return reply
       .type(image.mime)
       .header('Cache-Control', 'private, max-age=86400')

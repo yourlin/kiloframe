@@ -50,15 +50,23 @@ const refOf = (prefix: string, type: string) => {
 const subnetIds = (tier: string) => Object.keys(resources('AWS::EC2::Subnet')).filter((id) => id.includes(`${tier}Subnet`));
 const statements = (doc: any): any[] => doc.Statement;
 
-test('DynamoDB: single table with GSI1, TTL, on-demand, PITR', () => {
+test('DynamoDB: single table with GSI1-3, TTL on expiresAt, on-demand, PITR', () => {
   t.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
     KeySchema: [
       { AttributeName: 'PK', KeyType: 'HASH' },
       { AttributeName: 'SK', KeyType: 'RANGE' },
     ],
     BillingMode: 'PAY_PER_REQUEST',
-    TimeToLiveSpecification: { AttributeName: 'ttl', Enabled: true },
-    GlobalSecondaryIndexes: [Match.objectLike({ IndexName: 'GSI1' })],
+    TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
+    GlobalSecondaryIndexes: ['GSI1', 'GSI2', 'GSI3'].map((i) =>
+      Match.objectLike({
+        IndexName: i,
+        KeySchema: [
+          { AttributeName: `${i}PK`, KeyType: 'HASH' },
+          { AttributeName: `${i}SK`, KeyType: 'RANGE' },
+        ],
+      }),
+    ),
     Replicas: [Match.objectLike({ PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true } })],
   });
 });
