@@ -2111,7 +2111,7 @@ export async function registerRoutes(app: FastifyInstance) {
         // External generation services: which catalog models have a key here, with prices (none when the module is absent)
         const sm = await saasModule();
         const kinds = ['image', 'video', 'music'].filter((k) => !a.kind || a.kind === k);
-        const sources = sm ? Object.fromEntries(kinds.map((k) => [k, sm.sourcesFor(k)])) : {};
+        const sources = sm ? Object.fromEntries(await Promise.all(kinds.map(async (k) => [k, await sm.sourcesFor(k)]))) : {};
         return {
           sources,
           how: sm

@@ -10,11 +10,11 @@ export function registerSaasRoutes(app: FastifyInstance) {
   /** Sources a node of this kind can use (models whose vendor has a key) */
   app.get('/api/gen-sources', { preHandler: requireUser }, async (req) => {
     const kind = String((req.query as { kind?: string }).kind ?? '') as GenKind;
-    return { sources: ['image', 'video', 'music'].includes(kind) ? sourcesFor(kind) : [] };
+    return { sources: ['image', 'video', 'music'].includes(kind) ? await sourcesFor(kind) : [] };
   });
   /** Deploy page "External services": vendors, key status and the full catalog */
   app.get('/api/saas/status', { preHandler: requireAdmin }, async () => ({
-    vendors: vendorStatus(),
+    vendors: await vendorStatus(),
     models: Object.entries(CATALOG).map(([id, m]) => ({
       id,
       kind: m.kind,
