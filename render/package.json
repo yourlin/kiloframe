@@ -1,0 +1,9 @@
+{
+  "name": "kiloframe-render-image",
+  "private": true,
+  "type": "module",
+  "description": "Node dependencies of the render Lambda / Fargate image (render/Dockerfile). The renderer's own dependencies are server/motion-runtime.",
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1161.0"
+  }
+}
