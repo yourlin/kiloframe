@@ -64,7 +64,7 @@ test.after(() => app.close());
 const as = (who: string) => ({ cookie: `kf_sid=${createSession(who)}` });
 
 test('keys: project files map to p/<projectId>/..., nothing else does', () => {
-  const store = new LocalBlobStore(ASSETS_DIR);
+  const store = new LocalBlobStore({ p: ASSETS_DIR });
   assert.equal(store.keyOf(file), 'p/p1/t1/n1/clip 1%.mp4');
   assert.equal(store.keyOf(outside), null);
   assert.equal(store.keyOf(path.join(ASSETS_DIR, 'loose.png')), null);

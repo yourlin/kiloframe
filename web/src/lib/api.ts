@@ -90,6 +90,10 @@ export interface Asset {
   url: string | null;
   /** Same file, saved as "<name><extension>" */
   downloadUrl?: string | null;
+  /** Thumbnail / video poster: /media/... once made, else /api/assets/:id/thumb (makes it); null for kinds without one */
+  thumbUrl?: string | null;
+  /** 3D assets: media URLs of the model's files (views by angle, GLB, actions video) */
+  model3dUrls?: { views: Record<string, string>; glb: string | null; glbDownload: string | null; actions: string | null };
 }
 export interface Workflow {
   coverUrl?: string | null;
@@ -177,8 +181,12 @@ export const fileUrl = (a: { id: string; url?: string | null; downloadUrl?: stri
   const sent = download ? a.downloadUrl : a.url;
   return sent || `/api/assets/${a.id}/file${download ? '?download=1' : ''}`;
 };
-/** Thumbnail / video poster (image = thumbnail, video = first frame or custom poster); posterV busts the cache after the poster changes */
-export const thumbUrl = (a: { id: string; meta?: any }) => `/api/assets/${a.id}/thumb${a.meta?.posterV ? `?v=${a.meta.posterV}` : ''}`;
+/**
+ * Thumbnail / video poster (image = thumbnail, video = first frame or custom poster). Uses the URL the server sent with
+ * the asset; callers that only know the id fall back to the thumbnail route. posterV busts the cache after a new poster.
+ */
+export const thumbUrl = (a: { id: string; meta?: any; thumbUrl?: string | null }) =>
+  a.thumbUrl || `/api/assets/${a.id}/thumb${a.meta?.posterV ? `?v=${a.meta.posterV}` : ''}`;
 
 /** Actual task run time: sum of all run segments (time waiting to retry after failure / cancel is excluded) */
 export const taskRunMs = (t: { runMs?: number; startedAt: number | null; finishedAt: number | null }, now = Date.now()) =>

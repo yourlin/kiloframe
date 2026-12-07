@@ -58,7 +58,6 @@ import { extractFrame, probeMedia, type FrameAt } from './videotools.ts';
 import { deleteDirector, directorOf, listDirectors, saveDirector } from './directors.ts';
 import {
   addCharacterImage,
-  characterImageFile,
   characterRow,
   deleteCharacter,
   listCharacters,
@@ -127,11 +126,11 @@ import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as B
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
-import { assetUrls, blobs, parseProjectKey, sendLocalFile, validKey } from './blob.ts';
+import { blobs, parseKey, sendLocalFile } from './blob.ts';
 import { submitReview } from './human.ts';
 import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
-import { ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg, type AssetFileRow } from './media.ts';
+import { assetMediaUrls, thumbUrlOf, ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg, type AssetFileRow } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 
@@ -265,7 +264,7 @@ const assetView = (a: AssetRow) => ({
   meta: json(a.meta_json, {}),
   favorite: !!a.favorite,
   createdAt: a.created_at,
-  ...assetUrls(a),
+  ...assetMediaUrls(a),
 });
 
 function saveWorkflow(projectId: string, userId: string, body: { id?: string; name?: string; description?: string; graph: WorkflowGraph }) {
@@ -1408,6 +1407,8 @@ export async function registerRoutes(app: FastifyInstance) {
     run('UPDATE assets SET meta_json = ? WHERE id = ?', JSON.stringify({ ...meta, mediaInfo: info }), id);
     return info;
   });
+  // Kept as a fallback: asset JSON carries thumbUrl (/media/...) once the thumbnail exists; this route makes it for older
+  // assets (and before the save-time one is ready) and serves callers that only know an asset id
   app.get('/api/assets/:id/thumb', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     projectOf(req.user!, 'assets', id);
@@ -1435,9 +1436,11 @@ export async function registerRoutes(app: FastifyInstance) {
       }
       const tmp = path.join(path.dirname(a.file_path!), `poster-upload-${Date.now()}`);
       await pipeline(file.file, fs.createWriteStream(tmp));
-      return { posterV: await setVideoPoster(a, { uploadPath: tmp }) };
+      const posterV = await setVideoPoster(a, { uploadPath: tmp });
+      return { posterV, thumbUrl: thumbUrlOf(get<AssetFileRow>('SELECT * FROM assets WHERE id = ?', id)!) };
     }
-    return { posterV: await setVideoPoster(a, { time: Number((req.body as any)?.time ?? 0) }) };
+    const posterV = await setVideoPoster(a, { time: Number((req.body as any)?.time ?? 0) });
+    return { posterV, thumbUrl: thumbUrlOf(get<AssetFileRow>('SELECT * FROM assets WHERE id = ?', id)!) };
   });
   // One-click upscale: asset -> upscale node -> new asset (runs on the image endpoint)
   app.post('/api/projects/:pid/upscale', { preHandler: requireUser }, async (req, reply) => {
@@ -1716,17 +1719,6 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete('/api/characters/:id/images/:imageId', { preHandler: requireUser }, async (req) => ({
     character: removeCharacterImage(req.user!.id, (req.params as any).id, (req.params as any).imageId),
   }));
-  app.get('/api/characters/:id/images/:imageId', { preHandler: requireUser }, async (req, reply) => {
-    const f = characterImageFile(req.user!.id, (req.params as any).id, (req.params as any).imageId);
-    if (!f || !fs.existsSync(f)) return reply.code(404).send({ error: 'file missing' });
-    reply
-      .header('Content-Type', mimeOf(path.extname(f).slice(1) || 'png'))
-      .header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "sandbox; default-src 'none'")
-      .header('Cache-Control', 'private, max-age=3600');
-    // nosemgrep: direct-response-write -- streams a stored file, not request input; Content-Type is set from an extension allowlist (else application/octet-stream) with nosniff and a sandbox CSP
-    return reply.send(fs.createReadStream(f));
-  });
   /** Generate a turnaround / 3x3 expression sheet: main image as the edit source + preset prompt -> saved back to the character. */
   app.post('/api/characters/:id/sheet', { preHandler: requireUser }, async (req, reply) => {
     const r = characterRow(req.user!.id, (req.params as any).id);
@@ -2240,15 +2232,18 @@ async function serveFile(req: FastifyRequest, reply: FastifyReply) {
 
 /**
  * GET /media/<key>: files of the blob store, same origin as the studio. p/<projectId>/... keys are readable by the
- * project's owner and admins; unknown or malformed keys are 404 (no hint whether the project exists).
+ * project's owner and admins, u/<userId>/... by that user and admins, admin/... by admins only; unknown, malformed or
+ * foreign keys are 404 (no hint whether the project or file exists).
  * In the cloud the same paths are served by CloudFront from S3 (signed cookies), so the web app uses one URL scheme.
  */
 async function serveMedia(req: FastifyRequest, reply: FastifyReply) {
   // Fastify has already percent-decoded the wildcard (malformed escapes are its 400)
   const key = String((req.params as any)['*'] ?? '');
-  const p = validKey(key) ? parseProjectKey(key) : null;
-  if (!p) return reply.code(404).send({ error: 'not found' });
-  project(req.user!, p.projectId);
+  const k = parseKey(key);
+  const user = req.user!;
+  if (!k) return reply.code(404).send({ error: 'not found' });
+  if (k.scope === 'p') project(user, k.owner);
+  else if (user.role !== 'admin' && (k.scope === 'admin' || k.owner !== user.id)) return reply.code(404).send({ error: 'not found' });
   const file = blobs.localPath(key);
   if (!blobs.exists(key)) return reply.code(404).send({ error: 'not found' });
   const q = (req.query ?? {}) as { download?: unknown };

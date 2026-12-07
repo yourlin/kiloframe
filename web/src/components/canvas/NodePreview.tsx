@@ -20,7 +20,7 @@ function CharacterThumb({ id }: { id: string }) {
   if (!c) return null;
   return (
     <div className="cv-preview-char">
-      {img ? <img src={charImageUrl(c.id, img.id)} alt={c.name} draggable={false} /> : <UserOutlined />}
+      {img ? <img src={charImageUrl(img)} alt={c.name} draggable={false} /> : <UserOutlined />}
       <span>{c.name}</span>
     </div>
   );

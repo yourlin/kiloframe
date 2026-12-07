@@ -37,6 +37,7 @@ import { instanceQuota } from './resources.ts';
 import { emit } from './events.ts';
 import { smClient } from './providers/aws.ts';
 import { get } from './db.ts';
+import { blobs } from './blob.ts';
 
 /**
  * One-click deploy: runs the deploy scripts under sagemaker/ (Python + boto3) in the background, streams logs,
@@ -85,23 +86,36 @@ const jobs = new Map<string, DeployJob>();
 
 // ---- Job persistence: after a restart we know which deploys were interrupted and adopt/resume them ----
 const JOBS_FILE = path.join(DATA_DIR, 'deploy-jobs.json');
-// Full logs of failed jobs are kept for 3 days (data/deploy-logs/<jobId>.log), then cleaned up; new jobs never evict them.
+// Full logs of failed jobs are kept for 3 days as admin-only blobs (admin/deploy-logs/<jobId>.log), then cleaned up;
+// new jobs never evict them. Admins download them from the job's logUrl (/media/admin/...).
 export const FAILED_LOG_RETENTION_MS = 3 * 24 * 3600 * 1000;
-const LOG_DIR = path.join(DATA_DIR, 'deploy-logs');
+const LOG_PREFIX = 'admin/deploy-logs';
+const LOG_DIR = blobs.localPath(LOG_PREFIX);
+// Logs from before they were blobs (data/deploy-logs/): moved once
+const LEGACY_LOG_DIR = path.join(DATA_DIR, 'deploy-logs');
+if (fs.existsSync(LEGACY_LOG_DIR) && !fs.existsSync(LOG_DIR))
+  try {
+    fs.mkdirSync(path.dirname(LOG_DIR), { recursive: true });
+    fs.renameSync(LEGACY_LOG_DIR, LOG_DIR);
+  } catch {
+    /* kept where it was; it ages out */
+  }
 const keepFailed = (j: DeployJob, now = Date.now()) =>
   j.status === 'failed' && now - (j.finishedAt ?? j.startedAt) < FAILED_LOG_RETENTION_MS;
-export function failedLogPath(id: string) {
-  return /^[0-9a-f-]{36}$/.test(id) ? path.join(LOG_DIR, `${id}.log`) : null;
+const logKey = (id: string) => (/^[0-9a-f-]{36}$/.test(id) ? `${LOG_PREFIX}/${id}.log` : null);
+/** Download URL of a failed job's full log (admins only), or undefined when the job has none */
+export function failedLogUrl(id: string) {
+  const key = logKey(id);
+  return key && blobs.exists(key) ? blobs.url(key, { download: `kiloframe-deploy-${id}.log` }) : undefined;
 }
 function writeFailedLog(j: DeployJob) {
   try {
-    fs.mkdirSync(LOG_DIR, { recursive: true });
     const head = [
       `# ${j.kind} ${j.module ?? ''} ${new Date(j.startedAt).toISOString()}`,
       `# error: ${j.error ?? ''}`,
       j.hint ? `# hint: ${j.hint}` : '',
     ];
-    fs.writeFileSync(failedLogPath(j.id)!, [...head.filter(Boolean), '', ...j.logs].join('\n'));
+    blobs.put(logKey(j.id)!, [...head.filter(Boolean), '', ...j.logs].join('\n'));
   } catch {
     /* ignore */
   }
@@ -149,13 +163,18 @@ let lastEmit = 0;
 function push(job: DeployJob, force = false) {
   if (!force && Date.now() - lastEmit < 250) return;
   lastEmit = Date.now();
-  emit({ type: 'deploy', data: { ...job, logs: job.logs.slice(-300) } });
+  emit({ type: 'deploy', data: jobView(job) });
 }
+const jobView = (j: DeployJob) => ({
+  ...j,
+  logs: j.logs.slice(-300),
+  logUrl: j.status === 'failed' ? failedLogUrl(j.id) : undefined,
+});
 export const listJobs = () =>
   [...jobs.values()]
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, 20)
-    .map((j) => ({ ...j, logs: j.logs.slice(-300) }));
+    .map(jobView);
 const busy = (key: string) =>
   [...jobs.values()].some((j) => j.status === 'running' && (j.kind === 'prepare' || `${j.kind}:${j.module}` === key || key === 'prepare'));
 

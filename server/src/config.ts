@@ -8,6 +8,10 @@ export const envVar = (name: string): string | undefined => process.env[`KILOFRA
 export const ROOT_DIR = path.resolve(here, '../..');
 export const DATA_DIR = path.resolve(envVar('DATA_DIR') ?? path.join(ROOT_DIR, 'data'));
 export const ASSETS_DIR = path.join(DATA_DIR, 'assets');
+/** Files of one user (blob keys u/<userId>/...): character images, uploaded covers, style previews */
+export const USERS_DIR = path.join(DATA_DIR, 'users');
+/** Admin-only files (blob keys admin/...): deploy logs */
+export const ADMIN_DIR = path.join(DATA_DIR, 'admin');
 export const WORKSPACES_DIR = path.join(DATA_DIR, 'workspaces');
 export const TMP_DIR = path.join(DATA_DIR, 'tmp');
 export const DB_PATH = path.join(DATA_DIR, 'kiloframe.sqlite');

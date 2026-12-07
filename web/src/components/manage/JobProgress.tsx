@@ -45,6 +45,8 @@ export interface ProgressJob {
   logs: string[];
   error?: string;
   hint?: string;
+  /** Full log of a failed job (admins only, kept for 3 days), sent by the server */
+  logUrl?: string;
   startedAt: number;
   finishedAt?: number;
 }
@@ -186,9 +188,11 @@ export function JobProgress({
           </Typography.Paragraph>
           {job.hint && <div className="jp-error-hint">{job.hint}</div>}
           <div className="jp-error-actions">
-            <a href={`/api/deploy/jobs/${job.id}/log`} download>
-              <DownloadOutlined /> {t('ui.cs.downloadLog')}
-            </a>
+            {job.logUrl && (
+              <a href={job.logUrl} download>
+                <DownloadOutlined /> {t('ui.cs.downloadLog')}
+              </a>
+            )}
             {url && ( // nosemgrep: react-href-var -- url passed httpUrl() above: only http(s) URLs reach href
               <a href={url} target="_blank" rel="noreferrer noopener">
                 <ExportOutlined /> {t('ui.jp.openConsole')}
