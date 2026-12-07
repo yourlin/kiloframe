@@ -202,6 +202,8 @@ export interface SystemInfo {
   defaultAgentId: string;
   /** How this server delivers events: SSE (this machine) or short polling (cloud) */
   eventTransport?: 'sse' | 'poll';
+  /** How uploads go: multipart to the API (this machine) or registered PUTs to S3 (cloud) */
+  uploadMode?: 'multipart' | 'direct';
 }
 export type { NodeTypeSpec };
 

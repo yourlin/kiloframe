@@ -16,6 +16,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-cloudfiles-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // the cloud semaphore's table name (no call is made)
+process.env.KILOFRAME_BUCKET = 'test-bucket'; // the S3 BlobStore's bucket (only URLs and keys here, no call is made)
 // Cloud sign-in settings the routes need at registration (nothing here signs in through Cognito; no call is made)
 Object.assign(process.env, {
   KILOFRAME_COGNITO_USER_POOL_ID: 'xx-test-1_Pool',

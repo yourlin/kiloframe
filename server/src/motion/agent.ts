@@ -79,12 +79,12 @@ export type MotionToolResult =
  * shared by every user, so the frame is hard-linked (else copied) into the project's blob space
  * (p/<projectId>/motion-stills/<render>/still-N.png) and served from there; no URL reaches the shared folders.
  */
-export function stillMediaUrl(projectId: string, file: string): string | null {
+export async function stillMediaUrl(projectId: string, file: string): Promise<string | null> {
   const base = path.basename(file);
   const dir = path.basename(path.dirname(file));
   if (!/^still-\d+\.png$/.test(base) || !/^[\w.-]+$/.test(dir) || !fs.existsSync(file)) return null;
   const key = `p/${projectId}/motion-stills/${dir}/${base}`;
-  if (!blobs.exists(key)) blobs.putFile(key, file, { link: true });
+  if (!(await blobs.exists(key))) await blobs.putFile(key, file, { link: true });
   return blobs.url(key);
 }
 

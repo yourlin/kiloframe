@@ -1,5 +1,5 @@
-// Blob storage behind one interface, so the same studio runs on this machine (files under DATA_DIR) and, later, in
-// the cloud (S3 behind CloudFront). Callers work with object keys and media URLs, never with how they are stored.
+// Blob storage behind one interface, so the same studio runs on this machine (files under DATA_DIR) and in the cloud
+// (S3 behind CloudFront, blob-s3.ts). Callers work with object keys and media URLs, never with how they are stored.
 //
 // Key layout (also the URL layout, served under /media/):
 //   p/<projectId>/...   files of one project (everything under ASSETS_DIR/<projectId>/)
@@ -11,50 +11,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ADMIN_DIR, ASSETS_DIR, USERS_DIR } from './config.ts';
+import { MODE } from './mode.ts';
+import { encodeKey, parseKey, type BlobStat, type BlobStore, type KeyScope } from './blob-keys.ts';
 
-export interface BlobStat {
-  size: number;
-  mtimeMs: number;
-}
-
-export interface BlobStore {
-  /** The object key of a stored file, or null when the file is not in the store */
-  keyOf(file: string): string | null;
-  /** Media URL of a key (same origin as the studio). `download` sets the saved file name */
-  url(key: string, opts?: { download?: string }): string;
-  /** A local path that can be read (ffmpeg, providers). For the local store this is the file itself */
-  localPath(key: string): string;
-  exists(key: string): boolean;
-  stat(key: string): BlobStat | null;
-  /** Store bytes under a key (replaces an existing object) */
-  put(key: string, data: Buffer | string): void;
-  /** Store a local file under a key; `link` hard-links it when the store can (same disk), else copies */
-  putFile(key: string, src: string, opts?: { link?: boolean }): void;
-}
-
-export type KeyScope = 'p' | 'u' | 'admin';
-/** The scope of a key, its owner (project id for p/, user id for u/, '' for admin/) and the rest of it */
-export function parseKey(key: string): { scope: KeyScope; owner: string; rest: string } | null {
-  if (!validKey(key)) return null;
-  const m = /^(p|u)\/([^/]+)\/(.+)$/.exec(key);
-  if (m) return { scope: m[1] as KeyScope, owner: m[2], rest: m[3] };
-  const a = /^admin\/(.+)$/.exec(key);
-  return a ? { scope: 'admin', owner: '', rest: a[1] } : null;
-}
-
-/** A project key and the rest of it, or null for keys that are not project files */
-export function parseProjectKey(key: string): { projectId: string; rest: string } | null {
-  const m = /^p\/([^/]+)\/(.+)$/.exec(key);
-  return m ? { projectId: m[1], rest: m[2] } : null;
-}
-
-/** Rejects empty segments, '.', '..', backslashes and NUL: a key never leaves its prefix */
-export function validKey(key: string): boolean {
-  if (!key || key.length > 1024 || key.includes('\\') || key.includes('\0')) return false;
-  return key.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
-}
-
-const encodeKey = (key: string) => key.split('/').map(encodeURIComponent).join('/');
+export * from './blob-keys.ts';
 
 /** Key of a user's file: u/<userId>/<parts...> (each part one or more path segments) */
 export const userKey = (userId: string, ...parts: string[]) => ['u', userId, ...parts].join('/');
@@ -81,33 +41,30 @@ export class LocalBlobStore implements BlobStore {
     return opts.download ? `${u}?download=${encodeURIComponent(opts.download)}` : u;
   }
 
-  localPath(key: string): string {
+  /** Where a key's file is on this disk (whether or not it exists); a key prefix maps to its folder */
+  pathOf(key: string): string {
     const k = parseKey(key);
     if (!k) throw Object.assign(new Error('invalid key'), { statusCode: 400 });
     return path.join(this.roots[k.scope], ...(k.owner ? [k.owner] : []), ...k.rest.split('/'));
   }
 
-  exists(key: string): boolean {
-    return this.stat(key) !== null;
-  }
-
-  stat(key: string): BlobStat | null {
+  statSync(key: string): BlobStat | null {
     try {
-      const s = fs.statSync(this.localPath(key));
+      const s = fs.statSync(this.pathOf(key));
       return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null;
     } catch {
       return null;
     }
   }
 
-  put(key: string, data: Buffer | string) {
-    const file = this.localPath(key);
+  putSync(key: string, data: Buffer | string) {
+    const file = this.pathOf(key);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, data);
   }
 
-  putFile(key: string, src: string, opts: { link?: boolean } = {}) {
-    const file = this.localPath(key);
+  putFileSync(key: string, src: string, opts: { link?: boolean } = {}) {
+    const file = this.pathOf(key);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (path.resolve(src) === path.resolve(file)) return;
     fs.rmSync(file, { force: true });
@@ -120,9 +77,68 @@ export class LocalBlobStore implements BlobStore {
       }
     fs.copyFileSync(src, file);
   }
+
+  async localPath(key: string) {
+    return this.pathOf(key);
+  }
+  async exists(key: string) {
+    return this.statSync(key) !== null;
+  }
+  async stat(key: string) {
+    return this.statSync(key);
+  }
+  async put(key: string, data: Buffer | string) {
+    this.putSync(key, data);
+  }
+  async putFile(key: string, src: string, opts: { link?: boolean } = {}) {
+    this.putFileSync(key, src, opts);
+  }
+  async delete(key: string) {
+    fs.rmSync(this.pathOf(key), { force: true });
+  }
 }
 
-export const blobs: BlobStore = new LocalBlobStore();
+/** The files of this machine (also the S3 store's local cache layout). Local-only features (deploy logs) use it directly */
+export const localBlobs = new LocalBlobStore();
+
+/**
+ * The store of this mode: local files, or S3 (KILOFRAME_MODE=cloud, bucket KILOFRAME_BUCKET) behind CloudFront.
+ * Only the implementation of the current mode is loaded.
+ */
+export const blobs: BlobStore = MODE === 'cloud' ? lazyS3((await import('./blob-s3.ts')).S3BlobStore) : localBlobs;
+
+let cloudStore: BlobStore | undefined;
+/** The S3 store, built on first use (a cloud module that never touches files needs no bucket setting) */
+function lazyS3(S3: typeof import('./blob-s3.ts').S3BlobStore): BlobStore {
+  return new Proxy({} as BlobStore, {
+    get: (_t, name) => {
+      const s = (cloudStore ??= S3.fromEnv(localBlobs));
+      const v = s[name as keyof BlobStore];
+      return typeof v === 'function' ? v.bind(s) : v;
+    },
+  });
+}
+/** For cloud-mode tests: the store `blobs` stands for (an S3 store with a fake client) */
+export function setBlobStore(s: BlobStore) {
+  if (MODE !== 'cloud') throw new Error('setBlobStore is for cloud mode; the local store is the files themselves');
+  cloudStore = s;
+}
+
+/**
+ * A stored path (an asset's file_path, a character image) as a file that can be read now: files in the store go through
+ * localPath (the S3 store downloads them), other paths are returned as they are
+ */
+export async function readablePath(file: string): Promise<string> {
+  const key = blobs.keyOf(file);
+  return key ? blobs.localPath(key) : file;
+}
+
+/** Remove a stored path: the object when it is in the store, else the local file */
+export async function removeStored(file: string) {
+  const key = blobs.keyOf(file);
+  if (key) await blobs.delete(key);
+  else fs.rmSync(file, { force: true });
+}
 
 /**
  * The URLs of an asset's file: a media URL when the file is in the store, otherwise (files kept elsewhere) the

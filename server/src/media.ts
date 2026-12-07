@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { repo, json, MEDIA_KINDS, ACTIVE_STATUSES } from './repo/index.ts';
-import { assetUrls, blobs } from './blob.ts';
+import { assetUrls, blobs, readablePath, removeStored } from './blob.ts';
 import { ASSETS_DIR } from './config.ts';
 import { ll, userIdLang } from './lang.ts';
 
@@ -55,13 +55,38 @@ const inflight = new Map<string, Promise<string | null>>();
 // A merge, not read-modify-write: the asset's meta may be updated meanwhile
 const markThumb = (id: string) => repo.assets.mergeMeta(id, { thumb: true });
 
-/** Return the thumbnail / cover path, generating it if missing (videos default to the first frame). Returns null for kinds without covers, e.g. audio. */
+/** Size and modification time of a stored path: the object for files in the store, else the local file */
+export async function statStored(file: string): Promise<{ size: number; mtimeMs: number } | null> {
+  const key = blobs.keyOf(file);
+  if (key) return blobs.stat(key);
+  try {
+    const s = fs.statSync(file);
+    return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Store a file written next to a stored path (a thumbnail, a frame): uploaded when it belongs to the store */
+export async function storeWritten(file: string) {
+  const key = blobs.keyOf(file);
+  if (key) await blobs.putFile(key, file);
+}
+
+/**
+ * Return the thumbnail / cover path, generating it if missing (videos default to the first frame). Returns null for
+ * kinds without covers, e.g. audio. The path is a local file (in the cloud the S3 store's cached copy of
+ * <file key>.thumb.jpg, which the generated one is uploaded to).
+ */
 export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
-  if (!a.file_path || !fs.existsSync(a.file_path) || (a.kind !== 'image' && a.kind !== 'video')) return null;
+  if (!a.file_path || (a.kind !== 'image' && a.kind !== 'video')) return null;
+  const src = await statStored(a.file_path);
+  if (!src) return null;
   const out = thumbPathOf(a.file_path);
-  if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(a.file_path).mtimeMs) {
+  const have = await statStored(out);
+  if (have && have.mtimeMs >= src.mtimeMs) {
     if (!json<{ thumb?: boolean }>(a.meta_json, {}).thumb) await markThumb(a.id); // made before meta.thumb existed
-    return out;
+    return readablePath(out);
   }
   const key = a.id;
   if (!inflight.has(key))
@@ -69,16 +94,19 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
       key,
       (async () => {
         const meta = JSON.parse(a.meta_json || '{}');
+        const input = await readablePath(a.file_path!);
         const scale = `scale='min(${THUMB_WIDTH},iw)':-2`;
-        if (a.kind === 'image') await ffmpeg(['-i', a.file_path!, '-vf', scale, '-frames:v', '1', '-q:v', '4', out]);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        if (a.kind === 'image') await ffmpeg(['-i', input, '-vf', scale, '-frames:v', '1', '-q:v', '4', out]);
         else {
           const t = Number(meta.posterTime ?? 0) || 0;
           // The first frame may be a black fade-in frame: default to 0.1s; a user-chosen time is grabbed exactly.
           // Code animations draw their picture over time (a whiteboard starts empty): their cover is a frame from 60% in
           const drawn = !t && (meta.motion || meta.compose) && Number(meta.seconds) > 1;
           const at = t || (drawn ? Math.round(Number(meta.seconds) * 0.6 * 10) / 10 : 0.1);
-          await ffmpeg(['-ss', String(at), '-i', a.file_path!, '-frames:v', '1', '-vf', scale, '-q:v', '4', out]);
+          await ffmpeg(['-ss', String(at), '-i', input, '-frames:v', '1', '-vf', scale, '-q:v', '4', out]);
         }
+        await storeWritten(out);
         await markThumb(a.id);
         return out;
       })().finally(() => inflight.delete(key)),
@@ -90,7 +118,8 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
  * thumbnail route makes it on first access then) */
 export async function thumbOnSave(id: string) {
   const a: AssetFileRow | undefined = await repo.assets.get(id);
-  if (a?.file_path && blobs.keyOf(a.file_path) && (a.kind === 'image' || a.kind === 'video')) ensureThumb(a).catch(() => {});
+  if (a?.file_path && blobs.keyOf(a.file_path) && (a.kind === 'image' || a.kind === 'video'))
+    (await import('./media-ops.ts')).mediaOps.thumb(id).catch(() => {});
 }
 
 /**
@@ -135,18 +164,22 @@ export async function setVideoPoster(a: AssetFileRow, opts: { time?: number; upl
       statusCode: 400,
     });
   const out = thumbPathOf(a.file_path);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
   const meta: Record<string, unknown> = {};
   if (opts.uploadPath) {
-    await ffmpeg(['-i', opts.uploadPath, '-vf', `scale='min(${THUMB_WIDTH * 2},iw)':-2`, '-frames:v', '1', '-q:v', '3', out]);
-    fs.rmSync(opts.uploadPath, { force: true });
+    const upload = await readablePath(opts.uploadPath);
+    await ffmpeg(['-i', upload, '-vf', `scale='min(${THUMB_WIDTH * 2},iw)':-2`, '-frames:v', '1', '-q:v', '3', out]);
+    await removeStored(opts.uploadPath);
     meta.posterTime = null;
     meta.posterCustom = 'upload';
   } else {
     const t = Math.max(0, Number(opts.time ?? 0));
-    await ffmpeg(['-ss', String(t), '-i', a.file_path, '-frames:v', '1', '-vf', `scale='min(${THUMB_WIDTH},iw)':-2`, '-q:v', '4', out]);
+    const input = await readablePath(a.file_path);
+    await ffmpeg(['-ss', String(t), '-i', input, '-frames:v', '1', '-vf', `scale='min(${THUMB_WIDTH},iw)':-2`, '-q:v', '4', out]);
     meta.posterTime = t;
     meta.posterCustom = 'frame';
   }
+  await storeWritten(out);
   meta.posterV = Date.now();
   meta.thumb = true;
   await repo.assets.mergeMeta(a.id, meta);
@@ -161,12 +194,13 @@ function parseS3(uri?: string) {
 /** Delete an asset: local file, cover, original on S3 (only outputs under the yue2/ h3/ image/ prefixes of Studio's own bucket), then the record */
 export async function purgeAsset(a: AssetFileRow) {
   let freed = 0;
-  if (a.file_path && inAssets(a.file_path)) {
-    for (const f of [a.file_path, thumbPathOf(a.file_path)])
-      if (fs.existsSync(f)) {
-        freed += fs.statSync(f).size;
-        fs.rmSync(f, { force: true });
-      }
+  if (a.file_path && (inAssets(a.file_path) || blobs.keyOf(a.file_path)?.startsWith('p/'))) {
+    for (const f of [a.file_path, thumbPathOf(a.file_path)]) {
+      const st = await statStored(f);
+      if (!st) continue;
+      freed += st.size;
+      await removeStored(f);
+    }
   }
   const s3 = parseS3(JSON.parse(a.meta_json || '{}').s3Uri);
   const bucket = getSettings().aws.bucket;
@@ -179,7 +213,7 @@ export async function purgeAsset(a: AssetFileRow) {
       /* Deleting locally is enough; S3 lifecycle rules clean up the copy */
     }
   }
-  removeAssetText(a);
+  await removeAssetText(a);
   await repo.assets.delete(a.id);
   return { freed, s3Deleted };
 }

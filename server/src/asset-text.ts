@@ -13,10 +13,14 @@ export const TEXT_SUMMARY_CHARS = 200;
 export const assetTextKey = (projectId: string, assetId: string) => `p/${projectId}/texts/${assetId}/text.txt`;
 
 /** What to store for a new asset's text: the row's text_content and the meta keys to add ({} when it stays inline) */
-export function storeAssetText(projectId: string, assetId: string, text: string): { text_content: string; meta: Record<string, unknown> } {
+export async function storeAssetText(
+  projectId: string,
+  assetId: string,
+  text: string,
+): Promise<{ text_content: string; meta: Record<string, unknown> }> {
   if (Buffer.byteLength(text) <= TEXT_INLINE_MAX) return { text_content: text, meta: {} };
   const key = assetTextKey(projectId, assetId);
-  blobs.put(key, text);
+  await blobs.put(key, text);
   return { text_content: [...text].slice(0, TEXT_SUMMARY_CHARS).join(''), meta: { textBlob: key, textLength: text.length } };
 }
 
@@ -29,12 +33,12 @@ function blobKeyOf(a: Pick<TextRow, 'project_id' | 'meta_json'>): string | null 
 }
 
 /** The whole text of an asset (blob or inline); the inline summary when the blob is missing */
-export function assetText(a: TextRow): string | null {
+export async function assetText(a: TextRow): Promise<string | null> {
   const key = blobKeyOf(a);
   if (!key) return a.text_content;
-  // shortcut: read through the local path; switch to a BlobStore read when the S3 store lands
   try {
-    return fs.readFileSync(blobs.localPath(key), 'utf8');
+    // The local store returns the file itself; the S3 store downloads it into its cache first
+    return await fs.promises.readFile(await blobs.localPath(key), 'utf8');
   } catch {
     return a.text_content;
   }
@@ -47,7 +51,7 @@ export function assetTextView(a: TextRow): { text: string | null; textUrl: strin
 }
 
 /** Remove an asset's text blob (deleting the asset) */
-export function removeAssetText(a: Pick<TextRow, 'project_id' | 'meta_json'>) {
+export async function removeAssetText(a: Pick<TextRow, 'project_id' | 'meta_json'>) {
   const key = blobKeyOf(a);
-  if (key) fs.rmSync(blobs.localPath(key), { force: true });
+  if (key) await blobs.delete(key);
 }

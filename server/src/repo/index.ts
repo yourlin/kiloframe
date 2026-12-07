@@ -12,9 +12,10 @@ export { now, uid, json, inProject, uniqueName } from './util.ts';
 const make: () => Repo =
   MODE === 'cloud'
     ? (
-        (D) => () =>
-          new D.DynamoRepo({ table: cloudSetting('TABLE') })
-      )(await import('./dynamo.ts'))
+        (D, S3) => () =>
+          // Big text fields spill to the main bucket (repo/...), next to the media objects
+          new D.DynamoRepo({ table: cloudSetting('TABLE'), spill: new S3.S3SpillStore(cloudSetting('BUCKET')) })
+      )(await import('./dynamo.ts'), await import('./spill-s3.ts'))
     : (
         (S) => () =>
           new S.SqliteRepo()

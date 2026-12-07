@@ -1,6 +1,7 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Project } from './api';
+import { ensureMediaCookies } from './mediaCookies';
 
 interface Ctx {
   projectId: string | null;
@@ -28,6 +29,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     }),
     [projects, projectId],
   );
+  // Cloud: the open project's /media/* cookies (signed by the server after its access check), renewed before they expire
+  useEffect(() => {
+    if (value.projectId) void ensureMediaCookies(value.projectId);
+  }, [value.projectId]);
   return <ProjectCtx.Provider value={value}>{children}</ProjectCtx.Provider>;
 }
 export const useProject = () => useContext(ProjectCtx);

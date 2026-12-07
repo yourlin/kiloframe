@@ -43,6 +43,7 @@ import { useMotionStyles } from '../components/motion/hooks';
 import { Model3DButton, Model3DModal, model3dOf } from '../components/motion/Model3DViewer';
 import { useAssets } from '../lib/hooks';
 import { useProject } from '../lib/project';
+import { uploadAsset } from '../lib/upload';
 import { PageHead } from '../components/PageHead';
 import { CollectionEmpty } from '../components/PageElements';
 import { AssetText, AudioWave } from '../components/MediaPreview';
@@ -287,10 +288,8 @@ export default function Library() {
   const assets = models ? found.filter((a) => model3dOf(a)) : found;
 
   async function upload(file: File) {
-    const form = new FormData();
-    form.append('file', file);
     try {
-      await api(`/api/projects/${projectId}/assets/upload`, { form });
+      await uploadAsset(projectId!, file);
       message.success(t('ui.mg.uploaded'));
       qc.invalidateQueries({ queryKey: ['assets'] });
     } catch (e) {

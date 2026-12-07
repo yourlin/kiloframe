@@ -26,6 +26,7 @@ const params = (extra: Record<string, string> = {}): Lookup => {
     availabilityZones: `${REGION}a,${REGION}b`,
     apiImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-api:test`,
     tasksImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-tasks:test`,
+    mediaImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-media:test`,
     agentImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-agent:test`,
     mediaPublicKeyPem: PEM,
     s3PrefixListId: 'pl-0123456789abcdef0',
@@ -167,6 +168,106 @@ test('CloudFront: /media/* requires signed cookies (key group), sends nosniff + 
   });
   assert.deepEqual(media.ResponseHeadersPolicyId, { Ref: refOf('EdgeMediaHeaders', 'AWS::CloudFront::ResponseHeadersPolicy') });
   t.hasResourceProperties('AWS::CloudFront::PublicKey', { PublicKeyConfig: Match.objectLike({ EncodedKey: PEM }) });
+});
+
+test('/media/*: a guard lets only GET / HEAD and signed upload PUTs through; only the download name is forwarded', () => {
+  const [dist] = Object.values(resources('AWS::CloudFront::Distribution')) as any[];
+  const media = dist.Properties.DistributionConfig.CacheBehaviors.find((b: any) => b.PathPattern === '/media/*');
+  const guardId = refOf('EdgeMediaGuard', 'AWS::CloudFront::Function');
+  assert.deepEqual(media.FunctionAssociations, [{ EventType: 'viewer-request', FunctionARN: { 'Fn::GetAtt': [guardId, 'FunctionARN'] } }]);
+  const code = (resources('AWS::CloudFront::Function')[guardId] as any).Properties.FunctionCode;
+  const handler = new Function(`${code}; return handler;`)() as (e: any) => any;
+  const signed = { Signature: { value: 's' }, Expires: { value: '1' }, 'Key-Pair-Id': { value: 'K' } };
+  const run = (method: string, uri: string, querystring: Record<string, unknown> = {}) =>
+    handler({ request: { method, uri, querystring } }).statusCode ?? 'pass';
+  const upload = '/media/p/p1/uploads/0b7e5c1e-8d1f-4c55-9a51-2f0c6d1e9a10/file.mp4';
+  assert.equal(run('GET', '/media/p/p1/a.mp4'), 'pass');
+  assert.equal(run('HEAD', '/media/p/p1/a.mp4'), 'pass');
+  assert.equal(run('PUT', upload, signed), 'pass');
+  assert.equal(run('PUT', upload.replace('/p/p1/', '/u/u1/'), signed), 'pass');
+  assert.equal(run('PUT', upload), 403, 'a read cookie alone cannot write');
+  for (const uri of [
+    '/media/p/p1/a.mp4',
+    '/media/p/p1/uploads/x/file.mp4',
+    upload.replace('file.mp4', 'upload.json'),
+    '/media/admin/uploads/0b7e5c1e-8d1f-4c55-9a51-2f0c6d1e9a10/file.mp4',
+  ])
+    assert.equal(run('PUT', uri, signed), 403, uri);
+  for (const m of ['DELETE', 'POST', 'PATCH', 'OPTIONS']) assert.equal(run(m, upload, signed), 403, m);
+
+  const cache = t.toJSON().Resources[media.CachePolicyId.Ref];
+  const q = cache.Properties.CachePolicyConfig.ParametersInCacheKeyAndForwardedToOrigin;
+  assert.deepEqual(q.QueryStringsConfig, { QueryStringBehavior: 'whitelist', QueryStrings: ['response-content-disposition'] });
+  assert.equal(q.CookiesConfig.CookieBehavior, 'none', 'signed cookies stay at the edge');
+});
+
+test('media Lambdas: one image, ingest and ops handlers, on the upload keys only, with least-privilege S3 access', () => {
+  const fns = Object.entries(resources('AWS::Lambda::Function')) as [string, any][];
+  const fn = (prefix: string) => fns.find(([id]) => id.startsWith(prefix))![1];
+  const ingest = fn('ComputeIngest');
+  const ops = fn('ComputeMediaOps');
+  for (const [f, cmd] of [
+    [ingest, 'server/lambda/media.ingest'],
+    [ops, 'server/lambda/media.ops'],
+  ] as const) {
+    assert.equal(f.Properties.PackageType, 'Image');
+    assert.deepEqual(f.Properties.ImageConfig.Command, [cmd]);
+    assert.match(JSON.stringify(f.Properties.Code.ImageUri), /kiloframe-media:test/);
+    assert.equal(f.Properties.Environment.Variables.KILOFRAME_MODE, 'cloud');
+    assert.equal(f.Properties.Environment.Variables.KILOFRAME_DATA_DIR, '/tmp/kiloframe');
+    assert.ok(f.Properties.EphemeralStorage.Size >= 2048);
+  }
+  assert.equal(ops.Properties.Timeout, 60);
+  assert.ok(ingest.Properties.Timeout >= 600);
+
+  // EventBridge: Object Created on the PUT keys of direct uploads, nothing else under media/
+  t.hasResourceProperties('AWS::Events::Rule', {
+    EventPattern: {
+      source: ['aws.s3'],
+      'detail-type': ['Object Created'],
+      detail: {
+        bucket: { name: [{ Ref: refOf('DataMainBucket', 'AWS::S3::Bucket') }] },
+        object: { key: [{ wildcard: 'media/p/*/uploads/*/file.*' }, { wildcard: 'media/u/*/uploads/*/file.*' }] },
+      },
+    },
+  });
+
+  const policyOf = (roleRef: string) =>
+    (Object.values(resources('AWS::IAM::Policy')) as any[])
+      .filter((p) => p.Properties.Roles.some((r: any) => r.Ref === roleRef))
+      .flatMap((p) => statements(p.Properties.PolicyDocument));
+  const s3Resources = (sts: any[], action: string) =>
+    sts.filter((s) => [s.Action].flat().includes(action)).flatMap((s) => [s.Resource].flat().map((r: any) => JSON.stringify(r)));
+  const ingestSts = policyOf(refOf('ComputeIngestServiceRole', 'AWS::IAM::Role'));
+  for (const res of s3Resources(ingestSts, 's3:PutObject')) assert.match(res, /\/(media\/[pu]\/\*\/uploads\/\*|repo\/\*)"/, res);
+  for (const res of s3Resources(ingestSts, 's3:DeleteObject')) assert.match(res, /\/(media\/[pu]\/\*\/uploads\/\*|repo\/\*)"/, res);
+  const opsSts = policyOf(refOf('ComputeMediaOpsServiceRole', 'AWS::IAM::Role'));
+  assert.ok(s3Resources(opsSts, 's3:PutObject').some((r) => r.endsWith('/media/*"]]}')));
+  for (const res of s3Resources(opsSts, 's3:DeleteObject')) assert.match(res, /\/(media\/[pu]\/\*\/uploads\/\*|repo\/\*)"/, res);
+  for (const sts of [ingestSts, opsSts]) {
+    assert.ok(
+      sts.some((s) => s.Action === 's3:ListBucket'),
+      'a missing key must read as 404',
+    );
+    assert.ok(!sts.some((s) => [s.Action].flat().some((a: string) => a === 's3:*' || a.startsWith('secretsmanager:'))));
+  }
+
+  // The API calls the ops function and signs with the key in the secret
+  const v = apiFunction(t).Properties.Environment.Variables;
+  assert.deepEqual(v.KILOFRAME_MEDIA_FUNCTION, { Ref: refOf('ComputeMediaOps', 'AWS::Lambda::Function') });
+  assert.deepEqual(v.KILOFRAME_MEDIA_KEY_PAIR_ID, { Ref: refOf('EdgeMediaPublicKey', 'AWS::CloudFront::PublicKey') });
+  assert.equal(v.KILOFRAME_MEDIA_PRIVATE_KEY_SECRET, 'kiloframe/media/cloudfront-private-key');
+  assert.equal(v.KILOFRAME_MEDIA_COOKIE_HOURS, '4');
+  const apiSts = policyOf(refOf('ComputeApiServiceRole', 'AWS::IAM::Role'));
+  const invoke = apiSts.find((s) => [s.Action].flat().includes('lambda:InvokeFunction'));
+  assert.ok(JSON.stringify(invoke.Resource).includes(refOf('ComputeMediaOps', 'AWS::Lambda::Function')));
+  assert.ok(!JSON.stringify(invoke.Resource).includes(refOf('ComputeIngest', 'AWS::Lambda::Function')), 'the API never runs the ingest');
+  const read = apiSts.find((s) => [s.Action].flat().includes('secretsmanager:GetSecretValue'));
+  assert.deepEqual(read.Resource, { Ref: refOf('ComputeMediaSigningKey', 'AWS::SecretsManager::Secret') });
+  t.hasResource('AWS::SecretsManager::Secret', {
+    DeletionPolicy: 'Retain',
+    Properties: Match.objectLike({ Name: 'kiloframe/media/cloudfront-private-key' }),
+  });
 });
 
 const apiFunction = (tpl: Template) => {
@@ -320,9 +421,10 @@ test('CloudFront SPA fallback: a viewer-request function on the default behavior
     cfg.DefaultCacheBehavior.FunctionAssociations.map((f: any) => f.EventType),
     ['viewer-request'],
   );
-  for (const b of cfg.CacheBehaviors) assert.equal(b.FunctionAssociations, undefined, b.PathPattern);
+  const api = cfg.CacheBehaviors.find((b: any) => b.PathPattern === '/api/*');
+  assert.equal(api.FunctionAssociations, undefined);
 
-  const [fn] = Object.values(resources('AWS::CloudFront::Function')) as any[];
+  const fn = resources('AWS::CloudFront::Function')[refOf('EdgeSpaRewrite', 'AWS::CloudFront::Function')] as any;
   assert.equal(fn.Properties.FunctionConfig.Runtime, 'cloudfront-js-2.0');
   const handler = new Function(`${fn.Properties.FunctionCode}; return handler;`)() as (e: any) => { uri: string };
   const uri = (u: string) => handler({ request: { uri: u } }).uri;
@@ -379,7 +481,8 @@ test('Lambdas: arm64, in private or isolated subnets, never public; no Function 
   const ok = new Set([...subnetIds('private'), ...subnetIds('render')]);
   const fns = Object.entries(resources('AWS::Lambda::Function')) as [string, any][];
   const app = fns.filter(([id]) => id.startsWith('Compute'));
-  assert.equal(app.length, 6);
+  // API, media ingest, media ops, notify, scheduled, render, task step
+  assert.equal(app.length, 7);
   for (const [id, fn] of app) {
     assert.deepEqual(fn.Properties.Architectures, ['arm64'], id);
     const ids = fn.Properties.VpcConfig.SubnetIds.map((s: any) => s.Ref);
@@ -538,6 +641,7 @@ test('missing or malformed parameters fail with one message naming each', () => 
         'wafRegion',
         'apiImageUri',
         'tasksImageUri',
+        'mediaImageUri',
         'mediaPublicKeyPem',
         's3PrefixListId',
         'cognitoDomainPrefix',

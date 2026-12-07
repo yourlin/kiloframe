@@ -38,6 +38,7 @@ import { storeAssetText } from './asset-text.ts';
 import { optionalCloudSetting } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
+import { mimeOf } from './blob.ts';
 import { thumbOnSave } from './media.ts';
 import { providerFor, acquireSlot } from './providers/index.ts';
 import { acquireEndpoint, routeFor } from './resources.ts';
@@ -765,23 +766,7 @@ export async function notifyOutcome(t: TaskRow, outcome: 'succeeded' | 'failed' 
 }
 
 // ---------------- Assets ----------------
-const MIME: Record<string, string> = {
-  flac: 'audio/flac',
-  wav: 'audio/wav',
-  mp3: 'audio/mpeg',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  mp4: 'video/mp4',
-  mov: 'video/quicktime',
-  webm: 'video/webm',
-  m4a: 'audio/mp4',
-  ogg: 'audio/ogg',
-  glb: 'model/gltf-binary',
-};
-/** Content type by file extension (never the client-supplied type: an uploaded SVG / HTML must not be served as such). */
-export const mimeOf = (fmt: string) => MIME[fmt.toLowerCase()] ?? 'application/octet-stream';
+export { mimeOf };
 
 export async function createAsset(a: {
   projectId: string;
@@ -797,7 +782,7 @@ export async function createAsset(a: {
   const id = uid();
   const size = a.filePath ? fs.statSync(a.filePath).size : a.text ? Buffer.byteLength(a.text) : 0;
   // Long text goes to a blob of the project; the row keeps a summary (asset-text.ts)
-  const text = a.text != null ? storeAssetText(a.projectId, id, a.text) : null;
+  const text = a.text != null ? await storeAssetText(a.projectId, id, a.text) : null;
   await repo.assets.create({
     id,
     project_id: a.projectId,

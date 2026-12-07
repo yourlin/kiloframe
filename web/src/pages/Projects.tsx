@@ -24,6 +24,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, apiPages, fileUrl, type Asset, type Project } from '../lib/api';
 import { useProject } from '../lib/project';
+import { uploadAsset } from '../lib/upload';
 import { PageHead } from '../components/PageHead';
 import { ProjectCover } from '../components/ProjectCover';
 import { PALETTE as SEMANTIC_PALETTE, paletteFor } from '../theme';
@@ -279,18 +280,10 @@ export default function Projects() {
                     showUploadList={false}
                     customRequest={async ({ file, onSuccess, onError }) => {
                       try {
-                        const fd = new FormData();
-                        fd.append('file', file as Blob);
-                        const res = await fetch(`/api/projects/${editId}/assets/upload`, {
-                          method: 'POST',
-                          body: fd,
-                          credentials: 'same-origin',
-                        });
-                        const j = await res.json();
-                        if (!res.ok) throw new Error(j.error ?? res.statusText);
-                        setCoverAssetId(j.assetId);
+                        const assetId = await uploadAsset(editId!, file as File);
+                        setCoverAssetId(assetId);
                         await refetchImages();
-                        onSuccess?.(j);
+                        onSuccess?.({ assetId });
                       } catch (e) {
                         message.error((e as Error).message);
                         onError?.(e as Error);

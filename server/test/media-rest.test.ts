@@ -83,7 +83,7 @@ test('keys: u/<userId>/ and admin/ map to their own folders; admin/ keys have no
   assert.deepEqual(parseKey('u/owner/characters/c/x.png'), { scope: 'u', owner: 'owner', rest: 'characters/c/x.png' });
   assert.deepEqual(parseKey('admin/deploy-logs/x.log'), { scope: 'admin', owner: '', rest: 'deploy-logs/x.log' });
   for (const bad of ['u/owner', 'u/../x', 'admin', 'admin/../p/p1/x', 'x/y/z']) assert.equal(parseKey(bad), null, bad);
-  const f = blobs.localPath('u/owner/covers/a.png');
+  const f = await blobs.localPath('u/owner/covers/a.png');
   assert.equal(f, path.join(DATA_DIR, 'users', 'owner', 'covers', 'a.png'));
   assert.equal(blobs.keyOf(f), 'u/owner/covers/a.png');
   assert.equal(blobs.keyOf(path.join(DATA_DIR, 'admin', 'deploy-logs', 'a.log')), 'admin/deploy-logs/a.log');
@@ -295,12 +295,12 @@ test('style previews: linked from the shared render cache into the user space, n
   fs.mkdirSync(cache, { recursive: true });
   const hash = 'a'.repeat(64);
   fs.writeFileSync(path.join(cache, `${hash}.mp4`), 'demo');
-  const url = stylePreviewUrl('owner', path.join(cache, `${hash}.mp4`));
+  const url = await stylePreviewUrl('owner', path.join(cache, `${hash}.mp4`));
   assert.equal(url, `/media/u/owner/style-previews/${hash}.mp4`);
   assert.equal((await getAs(url, 'owner')).body, 'demo');
   assert.equal((await getAs(url, 'owner')).headers['content-type'], 'video/mp4');
   await onlyOwnerAndAdmin(url);
-  assert.equal(stylePreviewUrl('other', path.join(cache, `${hash}.mp4`)), `/media/u/other/style-previews/${hash}.mp4`);
+  assert.equal(await stylePreviewUrl('other', path.join(cache, `${hash}.mp4`)), `/media/u/other/style-previews/${hash}.mp4`);
   // Nothing maps onto the shared cache
   assert.equal(blobs.keyOf(path.join(cache, `${hash}.mp4`)), null);
 });
@@ -310,12 +310,12 @@ test('motion preview stills: linked into the project media, only its owner and a
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'still-0.png');
   fs.writeFileSync(file, 'png');
-  const url = stillMediaUrl('p1', file)!;
+  const url = (await stillMediaUrl('p1', file))!;
   assert.equal(url, `/media/p/p1/motion-stills/${'b'.repeat(16)}/still-0.png`);
   assert.equal((await getAs(url, 'owner')).body, 'png');
   await onlyOwnerAndAdmin(url);
-  assert.equal(stillMediaUrl('p1', path.join(dir, 'notes.txt')), null, 'only still-N.png');
-  assert.equal(stillMediaUrl('p1', path.join(dir, 'still-9.png')), null, 'only existing files');
+  assert.equal(await stillMediaUrl('p1', path.join(dir, 'notes.txt')), null, 'only still-N.png');
+  assert.equal(await stillMediaUrl('p1', path.join(dir, 'still-9.png')), null, 'only existing files');
 });
 
 test('long text assets: the list has a 200-character summary and the media URL of the whole text; short and older ones stay inline', async () => {
@@ -324,7 +324,7 @@ test('long text assets: the list has a 200-character summary and the media URL o
   const short = await createAsset({ projectId: 'p1', kind: 'text', name: 'Short', text: 'a short one' });
   const row = (await repo.assets.get(id))!;
   assert.equal([...row.text_content!].length, TEXT_SUMMARY_CHARS);
-  assert.equal(assetText(row), long, 'server code reads the whole text');
+  assert.equal(await assetText(row), long, 'server code reads the whole text');
   assert.equal(JSON.parse(row.meta_json).source, 'test', 'the caller meta is kept');
   const list = (await getAs('/api/projects/p1/assets?kind=text', 'owner')).json().assets as {
     id: string;
@@ -348,7 +348,7 @@ test('long text assets: the list has a 200-character summary and the media URL o
   assert.deepEqual([old.text, old.textUrl], [long, null]);
   // Deleting the asset removes its text blob
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/assets/${id}`, headers: await as('owner') })).statusCode, 200);
-  assert.equal(blobs.exists(`p/p1/texts/${id}/text.txt`), false);
+  assert.equal(await blobs.exists(`p/p1/texts/${id}/text.txt`), false);
 });
 
 test('deploy logs: admin-only blobs; a failed job carries logUrl; logs from before were moved', async () => {

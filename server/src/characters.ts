@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.ts';
 import { repo, json, now, uid, type CharacterRow as Row } from './repo/index.ts';
-import { blobs, userKey } from './blob.ts';
+import { blobs, localBlobs, readablePath, removeStored, userKey } from './blob.ts';
 import { ll, userIdLang, type Lang } from './lang.ts';
 
 export type CharImageRole = 'main' | 'turnaround' | 'expressions' | 'other';
@@ -24,7 +24,8 @@ export interface CharImage {
 /** Before blob keys, character files lived in data/characters/<id>/ (moved by migrateCharacterFiles) */
 const LEGACY_DIR = path.join(DATA_DIR, 'characters');
 const charKey = (r: Pick<Row, 'id' | 'user_id'>, file?: string) => userKey(r.user_id, 'characters', r.id, ...(file ? [file] : []));
-const charDir = (r: Pick<Row, 'id' | 'user_id'>) => blobs.localPath(charKey(r));
+/** The character's folder on this disk (local files, the S3 store's cache) */
+const charDir = (r: Pick<Row, 'id' | 'user_id'>) => localBlobs.pathOf(charKey(r));
 /** Media URL of a character file, or null if it is not in the store (not migrated) */
 const fileUrl = (file: string) => {
   const key = blobs.keyOf(file);
@@ -37,7 +38,8 @@ export const characterView = (r: Row) => ({
   appearance: r.appearance,
   persona: r.persona,
   voice: r.voice,
-  hasVoiceSample: !!(r.voice_sample && fs.existsSync(r.voice_sample)),
+  // In the cloud the sample is an S3 object (its cached copy may not be on this instance)
+  hasVoiceSample: !!(r.voice_sample && ((blobs !== localBlobs && blobs.keyOf(r.voice_sample)) || fs.existsSync(r.voice_sample))),
   voiceText: r.voice_text ?? '',
   images: json<CharImage[]>(r.images_json, []).map(({ file, ...x }) => ({ ...x, url: fileUrl(file) })),
   createdAt: r.created_at,
@@ -102,7 +104,7 @@ async function changeImages(userId: string, id: string, change: (images: CharIma
     const after = change(before, r);
     if (await repo.characters.setImages(r.id, r.images_json, JSON.stringify(after), now())) {
       const kept = new Set(after.map((x) => x.file));
-      for (const old of before) if (!kept.has(old.file)) fs.rmSync(old.file, { force: true });
+      for (const old of before) if (!kept.has(old.file)) await removeStored(old.file);
       return characterView(await characterRow(userId, r.id));
     }
   }
@@ -120,15 +122,15 @@ export async function addCharacterImage(
   const r = await characterRow(userId, id);
   const imgId = uid();
   const key = charKey(r, `${imgId}${path.extname(src) || '.png'}`);
-  blobs.putFile(key, src);
-  const file = blobs.localPath(key);
+  await blobs.putFile(key, await readablePath(src));
+  const file = await blobs.localPath(key);
   try {
     return await changeImages(userId, id, (images) => [
       ...(role === 'main' ? images.filter((x) => x.role !== 'main') : images),
       { id: imgId, role, file, ...size },
     ]);
   } catch (e) {
-    fs.rmSync(file, { force: true });
+    await removeStored(file);
     throw e;
   }
 }
@@ -139,6 +141,7 @@ export function removeCharacterImage(userId: string, id: string, imageId: string
 
 export async function deleteCharacter(userId: string, id: string) {
   const r = await characterRow(userId, id);
+  for (const f of [...json<CharImage[]>(r.images_json, []).map((x) => x.file), r.voice_sample]) if (f) await removeStored(f);
   fs.rmSync(charDir(r), { recursive: true, force: true });
   await repo.characters.delete(r.id);
 }
@@ -160,12 +163,12 @@ export type { Row as CharacterRow };
  * (optional; auto-detected and written back on the first voice-over) */
 export async function setVoiceSample(userId: string, id: string, src: string | null, text = '') {
   const r = await characterRow(userId, id);
-  if (r.voice_sample) fs.rmSync(r.voice_sample, { force: true });
+  if (r.voice_sample) await removeStored(r.voice_sample);
   let file: string | null = null;
   if (src) {
     const key = charKey(r, `voice-${uid()}${path.extname(src) || '.wav'}`);
-    blobs.putFile(key, src);
-    file = blobs.localPath(key);
+    await blobs.putFile(key, await readablePath(src));
+    file = await blobs.localPath(key);
   }
   await repo.characters.update(r.id, { voice_sample: file, voice_text: text.slice(0, 500), updated_at: now() });
   return characterView(await characterRow(userId, r.id));

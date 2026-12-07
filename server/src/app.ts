@@ -13,6 +13,7 @@ import { registerRoutes } from './routes.ts';
 import { registerExtraRoutes } from './routes-extra.ts';
 import { registerWorkflowCoverRoutes } from './workflow-covers.ts';
 import { registerUiRoutes } from './routes-ui.ts';
+import { registerUploadRoutes } from './uploads.ts';
 import { refreshSettings } from './settings.ts';
 import { bus } from './events.ts';
 import type { Mode } from './mode.ts';
@@ -113,6 +114,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   await registerExtraRoutes(app);
   registerUiRoutes(app);
   registerWorkflowCoverRoutes(app);
+  registerUploadRoutes(app);
   // Code-generated animation (./motion, not part of the public sample): optional, non-literal specifier
   const MOTION_ROUTES = './motion/routes.ts';
   if (fs.existsSync(path.join(import.meta.dirname, 'motion', 'routes.ts'))) (await import(MOTION_ROUTES)).registerMotionRoutes(app);

@@ -4,7 +4,9 @@ import { repo, now, uid } from './repo/index.ts';
 import { requireUser, type User } from './auth.ts';
 import { projectFor } from './routes-ui.ts';
 import { findTemplate } from './usertemplates.ts';
-import { blobs, userKey } from './blob.ts';
+import fs from 'node:fs';
+import { blobs, readablePath, userKey } from './blob.ts';
+import { finishedUpload } from './uploads.ts';
 
 const fail = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -63,31 +65,43 @@ export async function persistCover(user: User, kind: string, id: string, coverUr
   return { coverUrl: url };
 }
 
+/** Store an uploaded cover image in the owner's blob space (readable by the owner and admins, like the workflow); the row keeps the key */
+async function storeCover(ownerId: string, data: Buffer) {
+  const mime = imageMime(data);
+  const imageId = uid();
+  const key = userKey(ownerId, 'covers', `${imageId}.${EXT[mime]}`);
+  await blobs.put(key, data);
+  await repo.coverUploads.create({
+    id: imageId,
+    user_id: ownerId,
+    mime,
+    data: new Uint8Array(0),
+    blob_key: key,
+    created_at: now(),
+  });
+  return blobs.url(key);
+}
+
 export function registerWorkflowCoverRoutes(app: FastifyInstance) {
   app.put('/api/workflow-covers/:kind/:id', { preHandler: requireUser }, async (req) => {
     const { kind, id } = req.params as { kind: string; id: string };
     const target = await coverTarget(req.user!, kind, id);
     let url: string | null;
+    const body = (req.isMultipart() ? {} : (req.body ?? {})) as { coverUrl?: unknown; uploadId?: unknown };
     if (req.isMultipart()) {
       const file = await req.file({ limits: { fileSize: MAX_BYTES, files: 1 } });
       if (!file) throw fail(400, 'Image required');
       const data = await file.toBuffer();
       if (file.file.truncated || data.length > MAX_BYTES) throw fail(413, 'Image exceeds 5 MB');
-      const mime = imageMime(data);
-      const imageId = uid();
-      // Stored in the owner's blob space (readable by the owner and admins, like the workflow); the row keeps the key
-      const key = userKey(target.ownerId, 'covers', `${imageId}.${EXT[mime]}`);
-      blobs.put(key, data);
-      await repo.coverUploads.create({
-        id: imageId,
-        user_id: target.ownerId,
-        mime,
-        data: new Uint8Array(0),
-        blob_key: key,
-        created_at: now(),
-      });
-      url = blobs.url(key);
-    } else url = await validateCoverUrl(req.user!, (req.body as { coverUrl?: unknown })?.coverUrl);
+      url = await storeCover(target.ownerId, data);
+    } else if (body.uploadId !== undefined) {
+      // Cloud: the image was PUT to S3 after POST /api/uploads (purpose cover); it is checked and stored like a multipart one
+      const up = await finishedUpload(req.user!, String(body.uploadId), { purpose: 'cover', cover: { kind, id } });
+      const data = fs.readFileSync(await readablePath(up.file));
+      await blobs.delete(up.key);
+      if (data.length > MAX_BYTES) throw fail(413, 'Image exceeds 5 MB');
+      url = await storeCover(target.ownerId, data);
+    } else url = await validateCoverUrl(req.user!, body.coverUrl);
     return persistCover(req.user!, kind, id, url);
   });
   // Kept for covers uploaded before they became blobs (their image is in the row); newer uploads are /media URLs
