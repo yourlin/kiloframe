@@ -1,15 +1,25 @@
 import type * as acp from '@agentclientprotocol/sdk';
-import { randomUUID } from 'node:crypto';
-import { repo, now, uid, json, inProject } from '../repo/index.ts';
-import { emit } from '../events.ts';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+import { repo, now, uid, json, inProject, turnActive } from '../repo/index.ts';
+import { bus, emit } from '../events.ts';
 import { getSettings } from '../settings.ts';
-import { resolveAgent, runTurn, workspaceDir, isStudioTool, pickOption, revokeToolToken } from './manager.ts';
+import {
+  resolveAgent,
+  runTurn,
+  workspaceDir,
+  isStudioTool,
+  pickOption,
+  revokeToolToken,
+  type TurnSink,
+  type PermissionDecider,
+} from './manager.ts';
 import { createAgentRunner, type AgentRunner, type TurnSession } from './runner.ts';
 import { estimateCost, estimateGraph, projectBudget } from '../cost.ts';
 import { reusable } from '../reuse.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
 import { directorOf } from '../directors.ts';
 import { chatPreamble } from './prompts.ts';
+import { chatFunction, cloudChats, gate, newRequestId, type Gate, type Payload, type RawAnswer, type AskOptions } from './chat-gate.ts';
 
 import type { ChatRow, MessageRow } from '../repo/index.ts';
 export type { ChatRow, MessageRow };
@@ -30,12 +40,11 @@ interface Live {
   busy: boolean;
   idleTimer?: NodeJS.Timeout;
   turnAbort?: AbortController;
-  pendingPermissions: Map<string, { resolve: (r: acp.RequestPermissionResponse) => void; req: acp.RequestPermissionRequest }>;
 }
 const live = new Map<string, Live>();
 const starting = new Map<string, Promise<Live>>();
 
-function emitChat(chat: ChatRow, type: string, data: unknown) {
+export function emitChat(chat: ChatRow, type: string, data: unknown) {
   emit({ type, userId: chat.user_id, projectId: chat.project_id, data });
 }
 
@@ -48,67 +57,63 @@ export async function addMessage(chatId: string, role: string, content: string, 
   return m.id;
 }
 
+/**
+ * The studio's approval logic for the agent's permission requests, the same on this machine and in the chat worker:
+ * costly tools always ask the user (with a cost estimate) unless the approved budget covers them; in manual mode free
+ * Studio tools ask too; otherwise Studio tools are allowed when the setting says so and anything else asks.
+ */
+export function studioDecider(chat: ChatRow, g: Gate = gate()): PermissionDecider {
+  return async (req) => {
+    const fresh = (await repo.chats.get(chat.id)) ?? chat;
+    // The budget request is itself the approval dialog (shown by the Studio): never ask about calling it
+    if (isStudioTool(req) && /request_budget/.test(String(req.toolCall?.title ?? '')))
+      return pickOption(req, ['allow_once', 'allow_always']);
+    const costly = isStudioTool(req) ? costlyTool(req) : null;
+    // Costly tools (generating images / videos / songs, running a workflow) must be approved by the user in a dialog every time, in both auto and manual mode;
+    // in manual mode even free Studio tools (building the canvas, applying templates...) are approved one by one
+    const manual = !!costly || (fresh.collab_mode === 'manual' && isStudioTool(req));
+    if (isStudioTool(req) && getSettings().autoApproveStudioTools && !manual) return pickOption(req, ['allow_once', 'allow_always']);
+    // forward to the browser and wait for the user's decision
+    const requestId = newRequestId();
+    const estimate = costly ? await estimateTool(costly, (req.toolCall as any)?.rawInput ?? {}, fresh.project_id) : null;
+    // Covered by the budget the user approved for this plan: no dialog
+    if (costly && (await g.spend(chat.id, estimate?.usd ?? 0))) {
+      await g.markApproved(chat.id, costly);
+      return pickOption(req, ['allow_once', 'allow_always']);
+    }
+    const budget = costly ? await projectBudget(fresh.project_id) : null;
+    const r = await g.ask(chat, {
+      chatId: chat.id,
+      requestId,
+      toolCall: req.toolCall,
+      // Manual mode only offers "allow once / reject": no permanent allow
+      options: manual ? req.options.filter((o) => !/always/.test(o.kind)) : req.options,
+      estimate,
+      budget,
+      manual,
+    });
+    const optionId = 'answer' in r ? r.answer?.optionId : null;
+    if (!optionId) return { outcome: { outcome: 'cancelled' } };
+    // The user approved a costly tool in the agent's permission dialog: remember it so the server gate (requireCostApproval) doesn't ask again
+    const opt = req.options.find((o) => o.optionId === optionId);
+    if (costly && opt && /allow/.test(opt.kind)) await g.markApproved(chat.id, costly);
+    return { outcome: { outcome: 'selected', optionId } };
+  };
+}
+
 async function ensureLive(chat: ChatRow): Promise<Live> {
   const existing = live.get(chat.id);
   if (existing && !existing.proc.closed) return existing;
   if (starting.has(chat.id)) return starting.get(chat.id)!;
   const p = (async () => {
     const agent = resolveAgent(chat.agent_id ?? undefined);
-    const pendingPermissions: Live['pendingPermissions'] = new Map();
-    const decide = async (req: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> => {
-      // Manual mode: costly tools (generation / running a workflow) need the user's approval every time, with a cost estimate attached
-      const fresh = (await repo.chats.get(chat.id)) ?? chat;
-      // The budget request is itself the approval dialog (shown by the Studio): never ask about calling it
-      if (isStudioTool(req) && /request_budget/.test(String(req.toolCall?.title ?? '')))
-        return pickOption(req, ['allow_once', 'allow_always']);
-      const costly = isStudioTool(req) ? costlyTool(req) : null;
-      // Costly tools (generating images / videos / songs, running a workflow) must be approved by the user in a dialog every time, in both auto and manual mode;
-      // in manual mode even free Studio tools (building the canvas, applying templates...) are approved one by one
-      const manual = !!costly || (fresh.collab_mode === 'manual' && isStudioTool(req));
-      if (isStudioTool(req) && getSettings().autoApproveStudioTools && !manual) return pickOption(req, ['allow_once', 'allow_always']);
-      // forward to the browser and wait for the user's decision
-      const requestId = randomUUID();
-      const estimate = costly ? await estimateTool(costly, (req.toolCall as any)?.rawInput ?? {}, fresh.project_id) : null;
-      // Covered by the budget the user approved for this plan: no dialog
-      if (costly && spendGrant(chat.id, estimate?.usd ?? 0)) {
-        approvedCostly.set(chat.id, { tool: costly, at: Date.now() });
-        return pickOption(req, ['allow_once', 'allow_always']);
-      }
-      const budget = costly ? await projectBudget(fresh.project_id) : null;
-      const payload = {
-        chatId: chat.id,
-        requestId,
-        toolCall: req.toolCall,
-        // Manual mode only offers "allow once / reject": no permanent allow
-        options: manual ? req.options.filter((o) => !/always/.test(o.kind)) : req.options,
-        estimate,
-        budget,
-        manual,
-      };
-      showPermission(chat, payload);
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          pendingPermissions.delete(requestId);
-          shownPermissions.delete(requestId);
-          resolve({ outcome: { outcome: 'cancelled' } });
-        }, PERMISSION_TIMEOUT);
-        pendingPermissions.set(requestId, {
-          req,
-          resolve: (r) => {
-            clearTimeout(timer);
-            pendingPermissions.delete(requestId);
-            shownPermissions.delete(requestId);
-            // The user approved a costly tool in the agent's permission dialog: remember it so the server gate (requireCostApproval) doesn't ask again
-            if (costly && r.outcome.outcome === 'selected') {
-              const opt = req.options.find((o) => o.optionId === (r.outcome as { optionId: string }).optionId);
-              if (opt && /allow/.test(opt.kind)) approvedCostly.set(chat.id, { tool: costly, at: Date.now() });
-            }
-            resolve(r);
-          },
-        });
-      });
-    };
-    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id, projectId: chat.project_id });
+    const proc = createAgentRunner({
+      agent,
+      cwd: workspaceDir(chat.project_id),
+      decide: studioDecider(chat),
+      chatId: chat.id,
+      projectId: chat.project_id,
+    });
     await proc.start();
     const { session, token } = await proc.newSession({
       userId: chat.user_id,
@@ -116,7 +121,7 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
       chatId: chat.id,
       workflowId: chat.workflow_id ?? undefined,
     });
-    const l: Live = { proc, session, token, busy: false, pendingPermissions };
+    const l: Live = { proc, session, token, busy: false };
     live.set(chat.id, l);
     return l;
   })();
@@ -132,11 +137,16 @@ function scheduleIdle(chatId: string) {
   const l = live.get(chatId);
   if (!l) return;
   clearTimeout(l.idleTimer);
-  l.idleTimer = setTimeout(() => closeLive(chatId), 20 * 60_000);
+  l.idleTimer = setTimeout(() => void closeLive(chatId), 20 * 60_000);
   l.idleTimer.unref();
 }
 
-export function closeLive(chatId: string) {
+/** Stop the chat's agent (the next message starts a new one). Cloud: the container's agent, and its turn if one runs */
+export async function closeLive(chatId: string) {
+  if (cloudChats()) {
+    const { closeCloudAgent } = await import('./chat-turn.ts');
+    return closeCloudAgent(chatId);
+  }
   const l = live.get(chatId);
   if (!l) return;
   live.delete(chatId);
@@ -145,20 +155,30 @@ export function closeLive(chatId: string) {
   l.proc.kill();
 }
 
-export function resolvePermission(chatId: string, requestId: string, optionId: string | null, extra: Omit<Answer, 'ok'> = {}) {
-  const own = serverPending.get(requestId);
-  if (own && own.chatId === chatId) {
-    own.resolve({ ok: optionId === 'allow', ...extra });
-    return true;
-  }
-  const l = live.get(chatId);
-  const p = l?.pendingPermissions.get(requestId);
-  if (!p) return false;
-  p.resolve(optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } });
-  return true;
+/** The user's answer to a dialog; false when no such dialog waits */
+export function resolvePermission(chatId: string, requestId: string, optionId: string | null, extra: Omit<RawAnswer, 'optionId'> = {}) {
+  return gate().answer(chatId, requestId, { optionId, ...extra });
 }
 
-export function chatStatus(chatId: string) {
+export async function chatStatus(chatId: string) {
+  const g = gate();
+  const pending = await g.pending(chatId);
+  const grant = await grantOf(chatId);
+  if (cloudChats()) {
+    const t = await repo.chatTurns.get(chatId);
+    const busy = turnActive(t, now());
+    return {
+      connected: !!t?.session_id,
+      busy,
+      agent: t?.agent_name ?? undefined,
+      agentInfo: t?.agent_info_json ? json<acp.InitializeResponse['agentInfo']>(t.agent_info_json, undefined) : undefined,
+      pending,
+      grant,
+      // The reply so far, for a page loaded during the turn (the events before it are not replayed)
+      draft: busy && t?.draft_json ? json<unknown>(t.draft_json, undefined) : undefined,
+      turn: t ? { id: t.id, status: t.status, error: t.error } : undefined,
+    };
+  }
   const l = live.get(chatId);
   return {
     connected: !!l && !l.proc.closed,
@@ -166,12 +186,18 @@ export function chatStatus(chatId: string) {
     agent: l?.proc.agent.name,
     agentInfo: l?.proc.init?.agentInfo,
     // Dialogs still waiting for the user (re-shown after a page reload)
-    pending: [...shownPermissions.values()].filter((p) => p.chatId === chatId).map((p) => p.payload),
-    grant: grantOf(chatId),
+    pending,
+    grant,
   };
 }
 
 export async function cancelTurn(chatId: string) {
+  if (cloudChats()) {
+    const t = await repo.chatTurns.get(chatId);
+    if (!t || !turnActive(t, now())) return false;
+    // The worker polls the flag, stops the agent through the relay channel and ends the turn
+    return repo.chatTurns.update(chatId, t.id, { cancel_requested: 1, updated_at: now() }, ['queued', 'running', 'waiting_approval']);
+  }
   const l = live.get(chatId);
   if (!l?.busy) return false;
   await l.proc.cancel(l.session.sessionId);
@@ -179,19 +205,186 @@ export async function cancelTurn(chatId: string) {
   return true;
 }
 
-/** Send a user message; streams the assistant reply via SSE and persists it when the turn ends. */
+// ---------------- One turn: the reply draft and the prompt (shared by this machine and the chat worker) ----------------
+
+export interface Draft {
+  id: string;
+  chatId: string;
+  role: 'assistant';
+  content: string;
+  meta: { thoughts: string; tools: any[]; plan: any[]; streaming: boolean; error: string | undefined };
+  createdAt: number;
+}
+
+export const newDraft = (chatId: string): Draft => ({
+  id: uid(),
+  chatId,
+  role: 'assistant',
+  content: '',
+  meta: { thoughts: '', tools: [], plan: [], streaming: true, error: undefined },
+  createdAt: now(),
+});
+
+/** Agent updates into the draft; `push(force)` publishes it (forced for tool and plan changes) */
+export function draftSink(draft: Draft, push: (force?: boolean) => void): TurnSink {
+  return {
+    text: (c) => {
+      draft.content += c;
+      push();
+    },
+    thought: (c) => {
+      draft.meta.thoughts += c;
+      push();
+    },
+    tool: (u) => {
+      const i = draft.meta.tools.findIndex((t) => t.id === u.id);
+      const prev = i >= 0 ? draft.meta.tools[i] : {};
+      const merged = { ...prev, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined)) };
+      // When the call started and ended, for the performance view (how long each tool took)
+      merged.startedAt ??= Date.now();
+      if (!merged.endedAt && (merged.status === 'completed' || merged.status === 'failed')) merged.endedAt = Date.now();
+      if (merged.content) merged.content = JSON.stringify(merged.content).slice(0, 4000);
+      // nosemgrep: no-stringify-keys -- i is an array index; JSON.stringify only shapes the value
+      if (i >= 0) draft.meta.tools[i] = merged;
+      else draft.meta.tools.push(merged);
+      push(true);
+    },
+    plan: (entries) => {
+      draft.meta.plan = entries;
+      push(true);
+    },
+  };
+}
+
+/** Store the finished reply */
+export async function saveDraft(draft: Draft) {
+  draft.meta.streaming = false;
+  await repo.messages.add({
+    id: draft.id,
+    chat_id: draft.chatId,
+    role: 'assistant',
+    content: draft.content,
+    meta_json: JSON.stringify(draft.meta),
+    created_at: draft.createdAt,
+  });
+  await repo.chats.update(draft.chatId, { updated_at: now() });
+}
+
+/**
+ * The prompt of a turn. Every turn carries the reply language, the collaboration mode and the director persona (the
+ * user may switch mid-conversation); a new agent also gets the studio instructions and the recent conversation.
+ */
+export async function turnPrompt(chat: ChatRow, text: string, lang: string, newAgent: boolean) {
+  let prompt = text;
+  const fresh = (await repo.chats.get(chat.id)) ?? chat;
+  // Restate the reply language every turn: instructions and tool results may be in another language, and saying it only on the first turn lets the model drift
+  const langNote = lang.startsWith('zh')
+    ? '<studio-language>整轮都用简体中文回复用户（包括调用工具之后）。</studio-language>'
+    : '<studio-language>Reply to the user in English for the whole turn, including after tool calls.</studio-language>';
+  const notes = `${langNote}\n${turnNotes(fresh)}`;
+  if (notes) prompt = `${notes}\n${prompt}`;
+  if (newAgent) {
+    const project = await repo.projects.get(chat.project_id);
+    const history = (await repo.messages.recent(chat.id, ['user', 'assistant'], 13)).reverse().slice(0, -1);
+    prompt =
+      `<studio-instructions>\n${chatPreamble({ lang, workflowId: chat.workflow_id, projectName: project?.name ?? '' })}\n</studio-instructions>\n` +
+      (history.length
+        ? `<previous-conversation>\n${history.map((m) => `${m.role}: ${m.content.slice(0, 2000)}`).join('\n')}\n</previous-conversation>\n`
+        : '') +
+      `${notes ? `${notes}\n` : ''}\nUser message:\n${text}`;
+  }
+  return prompt;
+}
+
+/** A new chat is named after its first message */
+export async function nameChat(chat: ChatRow, text: string) {
+  if (chat.title === 'New chat' || chat.title === '新对话') await repo.chats.update(chat.id, { title: text.slice(0, 40) });
+}
+
+export const busyText = (lang: string) => (lang.startsWith('zh') ? 'Agent 正在处理上一条消息' : 'agent is busy with the previous message');
+
+// ---------------- Starting a turn ----------------
+
+/** The Lambda call that hands a cloud turn to the chat worker: the SDK client, or a fake in tests */
+export interface LambdaLike {
+  send(cmd: InvokeCommand): Promise<{ StatusCode?: number; FunctionError?: string }>;
+}
+let lambda: LambdaLike | undefined;
+/** For tests */
+export function setChatLambda(c: LambdaLike | undefined) {
+  lambda = c;
+}
+/** An asynchronous invocation (InvocationType Event): Lambda queues it and answers 202 at once */
+async function invokeWorker(e: { chatId: string; turnId: string }) {
+  const r = await (lambda ??= new LambdaClient({})).send(
+    new InvokeCommand({ FunctionName: chatFunction()!, InvocationType: 'Event', Payload: Buffer.from(JSON.stringify(e)) }),
+  );
+  if (r.StatusCode !== 202) throw new Error(`chat worker not started (HTTP ${r.StatusCode ?? '?'})`);
+}
+
+/** A cloud turn's hard limit: the worker Lambda's own (15 minutes), plus a margin before it counts as dead */
+export const CLOUD_TURN_LIMIT_MS = 15 * 60_000;
+const DEAD_AFTER_MS = CLOUD_TURN_LIMIT_MS + 60_000;
+
+/**
+ * Start an agent turn with the user's message. This machine: the turn runs in this process (sendMessage, not awaited).
+ * Cloud: the message and a queued turn are stored (one active turn per chat, by a conditional write) and the chat
+ * worker is invoked asynchronously; this returns at once and the browser follows the turn through events.
+ */
+export async function startTurn(chat: ChatRow, text: string, lang: string): Promise<{ ok: true; turnId?: string } | { busy: true }> {
+  if (!cloudChats()) {
+    if ((await chatStatus(chat.id)).busy) return { busy: true };
+    sendMessage(chat, text, lang).catch((e) => console.error(`[chat] ${chat.id}: ${(e as Error).message}`));
+    return { ok: true };
+  }
+  const at = now();
+  const turnId = uid();
+  const message: MessageRow = { id: uid(), chat_id: chat.id, role: 'user', content: text, meta_json: '{}', created_at: at };
+  const claimed = await repo.chatTurns.claim(
+    {
+      chat_id: chat.id,
+      id: turnId,
+      status: 'queued',
+      message_id: message.id,
+      message_at: message.created_at,
+      lang,
+      cancel_requested: 0,
+      draft_json: null,
+      error: null,
+      created_at: at,
+      updated_at: at,
+      deadline_at: at + DEAD_AFTER_MS,
+    },
+    at,
+  );
+  if (!claimed) return { busy: true };
+  await repo.messages.add(message);
+  await repo.chats.update(chat.id, { updated_at: at });
+  emitChat(chat, 'chat.message', messageView(message));
+  emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'connecting' });
+  try {
+    await invokeWorker({ chatId: chat.id, turnId });
+  } catch (e) {
+    const draft = newDraft(chat.id);
+    draft.meta.error = (e as Error).message;
+    await saveDraft(draft);
+    await repo.chatTurns.update(chat.id, turnId, { status: 'failed', error: draft.meta.error, updated_at: now() });
+    emitChat(chat, 'chat.message', draft);
+    emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'idle' });
+  }
+  await bus.flush();
+  return { ok: true, turnId };
+}
+
+/** Send a user message; streams the assistant reply via SSE and persists it when the turn ends (this machine). */
 export async function sendMessage(chat: ChatRow, text: string, lang: string) {
+  if (cloudChats()) {
+    await startTurn(chat, text, lang);
+    return;
+  }
   const isFirstTurnForProcess = !live.has(chat.id);
   await addMessage(chat.id, 'user', text);
-  const assistantId = uid();
-  const draft = {
-    id: assistantId,
-    chatId: chat.id,
-    role: 'assistant',
-    content: '',
-    meta: { thoughts: '', tools: [] as any[], plan: [] as any[], streaming: true, error: undefined as string | undefined },
-    createdAt: now(),
-  };
+  const draft = newDraft(chat.id);
   let lastEmit = 0;
   const push = (force = false) => {
     if (!force && Date.now() - lastEmit < 80) return;
@@ -200,16 +393,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
   };
   push(true);
   const finalize = async () => {
-    draft.meta.streaming = false;
-    await repo.messages.add({
-      id: assistantId,
-      chat_id: chat.id,
-      role: 'assistant',
-      content: draft.content,
-      meta_json: JSON.stringify(draft.meta),
-      created_at: draft.createdAt,
-    });
-    await repo.chats.update(chat.id, { updated_at: now() });
+    await saveDraft(draft);
     push(true);
   };
   let l: Live;
@@ -225,7 +409,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     return;
   }
   if (l.busy) {
-    draft.meta.error = lang.startsWith('zh') ? 'Agent 正在处理上一条消息' : 'agent is busy with the previous message';
+    draft.meta.error = busyText(lang);
     await finalize();
     return;
   }
@@ -234,64 +418,14 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
   clearTimeout(l.idleTimer);
   emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'thinking', agent: l.proc.agent.name });
 
-  let prompt = text;
-  // Every turn carries the collaboration mode and director persona (the user may switch mid-conversation)
-  const fresh = (await repo.chats.get(chat.id)) ?? chat;
-  // Restate the reply language every turn: instructions and tool results may be in another language, and saying it only on the first turn lets the model drift
-  const langNote = lang.startsWith('zh')
-    ? '<studio-language>整轮都用简体中文回复用户（包括调用工具之后）。</studio-language>'
-    : '<studio-language>Reply to the user in English for the whole turn, including after tool calls.</studio-language>';
-  const notes = `${langNote}\n${turnNotes(fresh)}`;
-  if (notes) prompt = `${notes}\n${prompt}`;
-  if (isFirstTurnForProcess) {
-    const project = await repo.projects.get(chat.project_id);
-    const history = (await repo.messages.recent(chat.id, ['user', 'assistant'], 13)).reverse().slice(0, -1);
-    prompt =
-      `<studio-instructions>\n${chatPreamble({ lang, workflowId: chat.workflow_id, projectName: project?.name ?? '' })}\n</studio-instructions>\n` +
-      (history.length
-        ? `<previous-conversation>\n${history.map((m) => `${m.role}: ${m.content.slice(0, 2000)}`).join('\n')}\n</previous-conversation>\n`
-        : '') +
-      `${notes ? `${notes}\n` : ''}\nUser message:\n${text}`;
-  }
+  const prompt = await turnPrompt(chat, text, lang, isFirstTurnForProcess);
   try {
-    await runTurn(
-      l.session,
-      prompt,
-      {
-        text: (c) => {
-          draft.content += c;
-          push();
-        },
-        thought: (c) => {
-          draft.meta.thoughts += c;
-          push();
-        },
-        tool: (u) => {
-          const i = draft.meta.tools.findIndex((t) => t.id === u.id);
-          const prev = i >= 0 ? draft.meta.tools[i] : {};
-          const merged = { ...prev, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined)) };
-          // When the call started and ended, for the performance view (how long each tool took)
-          merged.startedAt ??= Date.now();
-          if (!merged.endedAt && (merged.status === 'completed' || merged.status === 'failed')) merged.endedAt = Date.now();
-          if (merged.content) merged.content = JSON.stringify(merged.content).slice(0, 4000);
-          // nosemgrep: no-stringify-keys -- i is an array index; JSON.stringify only shapes the value
-          if (i >= 0) draft.meta.tools[i] = merged;
-          else draft.meta.tools.push(merged);
-          push(true);
-        },
-        plan: (entries) => {
-          draft.meta.plan = entries;
-          push(true);
-        },
-      },
-      getSettings().agentTimeoutSeconds * 1000,
-      l.turnAbort.signal,
-    );
+    await runTurn(l.session, prompt, draftSink(draft, push), getSettings().agentTimeoutSeconds * 1000, l.turnAbort.signal);
   } catch (e) {
     draft.meta.error = withAgentReason((e as Error).message, l.proc.stderr);
     // Timed out: stop the agent too, or it keeps working (and calling tools) where no one sees it
     if ((e as Error).message === 'agent turn timed out' && !l.proc.closed) await l.proc.cancel(l.session.sessionId);
-    if (l.proc.closed) closeLive(chat.id);
+    if (l.proc.closed) void closeLive(chat.id);
   } finally {
     l.busy = false;
     await finalize().catch((e) => console.error(`[chat] reply of ${chat.id} not saved: ${(e as Error).message}`));
@@ -299,7 +433,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     scheduleIdle(chat.id);
     void sendQueuedRevisions(chat.id);
   }
-  if (chat.title === 'New chat' || chat.title === '新对话') await repo.chats.update(chat.id, { title: text.slice(0, 40) });
+  await nameChat(chat, text);
 }
 
 /**
@@ -309,7 +443,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
  * meanwhile; repo.revisions.take hands each change to one caller only.
  */
 export async function sendQueuedRevisions(chatId: string) {
-  if (live.get(chatId)?.busy) return;
+  if ((await chatStatus(chatId)).busy) return;
   const q = await repo.revisions.take(chatId).catch(() => []);
   if (!q.length) return;
   const chat = await repo.chats.get(chatId).catch(() => undefined);
@@ -321,7 +455,15 @@ export async function sendQueuedRevisions(chatId: string) {
         ? `（你上一轮修改期间，用户又提了 ${q.length} 条修改：一起处理，有冲突时以后面的为准）\n\n`
         : `(While you were on the last change the user sent ${q.length} more: handle them together; later ones win on conflicts)\n\n`
       : '';
-  setTimeout(() => void sendMessage(chat, head + q.map((x) => x.msg).join('\n\n---\n\n'), q[0].lang).catch(() => {}), 300);
+  const msg = head + q.map((x) => x.msg).join('\n\n---\n\n');
+  // Cloud: start the turn now (a timer may never fire in a Lambda frozen after its response); a turn that started in
+  // between gets the changes back in the queue
+  if (cloudChats()) {
+    if ('busy' in (await startTurn(chat, msg, q[0].lang)))
+      for (const x of q) await repo.revisions.push(x, Number.MAX_SAFE_INTEGER).catch(() => {});
+    return;
+  }
+  setTimeout(() => void sendMessage(chat, msg, q[0].lang).catch(() => {}), 300);
 }
 
 // ---------------- Collaboration mode / cost estimate / director persona ----------------
@@ -331,9 +473,8 @@ export type CostlyTool = (typeof COSTLY_TOOLS)[number];
 /**
  * Server-side cost gate: when the agent calls a costly tool, the Studio itself confirms the user approved it, without relying on
  * the agent sending a permission request (when the user's local Claude Code runs in auto / bypass mode, the agent calls tools without asking).
- * If the same tool was just approved in the agent's permission dialog (within 1 minute) it passes; otherwise a dialog asks the user, and no answer within 5 minutes counts as rejection.
+ * If the same tool was just approved in the agent's permission dialog (within 1 minute) it passes; otherwise a dialog asks the user, and no answer within 30 minutes counts as rejection.
  */
-const approvedCostly = new Map<string, { tool: CostlyTool; at: number }>();
 export interface Answer {
   ok: boolean;
   /** Plan dialog: the items as the user left them (removed / recounted) */
@@ -345,32 +486,18 @@ export interface Answer {
   /** Plan dialog: song lyrics the user rewrote (item index -> lyrics) */
   lyrics?: { index: number; lyrics: string }[];
 }
-const serverPending = new Map<string, { chatId: string; resolve: (a: Answer) => void }>();
-/** Long enough to come back after a reload; the dialog is re-shown from chatStatus().pending */
-const PERMISSION_TIMEOUT = 30 * 60_000;
-/** Dialogs currently waiting for the user, kept so a reloaded page can show them again */
-const shownPermissions = new Map<string, { chatId: string; payload: Record<string, unknown> }>();
-function showPermission(chat: ChatRow, payload: Record<string, unknown> & { requestId: string }) {
-  shownPermissions.set(payload.requestId, { chatId: chat.id, payload });
-  emitChat(chat, 'chat.permission', payload);
+/** Still waiting for the user: call again with `resume` (cloud tool calls, bound by the request timeout) */
+export interface Later {
+  later: string;
 }
 
 // ---- Budget grants: the user approves the whole plan's cost once; costly calls within it run without asking again ----
-interface Grant {
-  limitUsd: number;
-  spentUsd: number;
-  items: { label: string; usd: number }[];
-  /** Lyrics of the approved songs, as the user saw / edited them: compose_song sings these */
-  songs: string[];
-  expiresAt: number;
-}
-const grants = new Map<string, Grant>();
 /** Estimates are rough: the grant allows 20% (at least $0.20) over the approved total */
 const GRANT_MARGIN = (usd: number) => Math.max(usd * 1.2, usd + 0.2);
 const GRANT_TTL = 3 * 3600_000;
-function grantOf(chatId: string) {
-  const g = grants.get(chatId);
-  if (!g || g.expiresAt < Date.now()) return null;
+async function grantOf(chatId: string) {
+  const g = await gate().grant(chatId);
+  if (!g) return null;
   return { limitUsd: round2(g.limitUsd), spentUsd: round2(g.spentUsd), remainingUsd: round2(g.limitUsd - g.spentUsd), items: g.items };
 }
 const round2 = (x: number) => Math.round(x * 100) / 100;
@@ -380,9 +507,9 @@ const normLyrics = (s: string) => s.replace(/\s+/g, '').toLowerCase();
  * lyrics; with a single approved song any other lyrics are replaced by it (the user approved what they read).
  * Returns { lyrics } to use, or { error } when it cannot tell which approved song is meant.
  */
-export function approvedLyrics(chatId: string, lyrics: string): { lyrics: string; replaced?: boolean } | { error: string } {
-  const g = grants.get(chatId);
-  if (!g || g.expiresAt < Date.now() || !g.songs.length) return { lyrics };
+export async function approvedLyrics(chatId: string, lyrics: string): Promise<{ lyrics: string; replaced?: boolean } | { error: string }> {
+  const g = await gate().grant(chatId);
+  if (!g || !g.songs.length) return { lyrics };
   const n = normLyrics(lyrics);
   const hit = g.songs.find((x) => normLyrics(x) === n);
   if (hit) return { lyrics: hit };
@@ -391,12 +518,16 @@ export function approvedLyrics(chatId: string, lyrics: string): { lyrics: string
     error: 'These lyrics are not among the ones the user approved. Pass one of the approved lyrics exactly as returned by request_budget.',
   };
 }
-/** Charge a call against the chat's grant; false when there is none or it would go over */
-function spendGrant(chatId: string, usd: number) {
-  const g = grants.get(chatId);
-  if (!g || g.expiresAt < Date.now() || g.spentUsd + usd > g.limitUsd + 1e-9) return false;
-  g.spentUsd += usd;
-  return true;
+
+/** Show a Studio dialog (not the agent's) and wait: its answer as an Answer, or Later */
+async function askStudio(chat: ChatRow, payload: Payload, o: AskOptions): Promise<{ ans: Answer; payload: Payload } | Later> {
+  const r = await gate().ask(chat, payload, o);
+  if ('later' in r) return r;
+  const a = r.answer;
+  return {
+    payload: r.payload,
+    ans: a ? { ok: a.optionId === 'allow', edits: a.edits, feedback: a.feedback, canvas: a.canvas, lyrics: a.lyrics } : { ok: false },
+  };
 }
 
 export interface PlanItem {
@@ -405,72 +536,65 @@ export interface PlanItem {
   count?: number;
   args?: Record<string, unknown>;
 }
+/** One item of a plan dialog */
+interface PlanRow {
+  label: string;
+  tool: CostlyTool;
+  count: number;
+  usd: number;
+  estimate: Awaited<ReturnType<typeof estimateTool>>;
+  song?: { title: string; style: string; lyrics: string };
+}
 /**
  * The agent lists every paid step of its plan up front; the user sees one dialog with each item and the total and approves
- * them all at once. Later costly calls in this chat run silently while they fit in the grant.
+ * them all at once. Later costly calls in this chat run silently while they fit in the grant. With `sliceMs` it may
+ * return Later (still waiting): call again with `resume`.
  */
-export async function requestBudget(chatId: string, items: PlanItem[], note?: string) {
+export async function requestBudget(
+  chatId: string,
+  items: PlanItem[],
+  note?: string,
+  o: AskOptions = {},
+): Promise<Record<string, unknown> | Later> {
   const chat = await repo.chats.get(chatId);
   if (!chat) return { approved: false };
-  // Songs: the user reads (and may rewrite) the lyrics before anything is generated, so they must be in the plan
-  const noLyrics = items.filter((it) => it.tool === 'compose_song' && !(typeof it.args?.lyrics === 'string' && it.args.lyrics.trim()));
-  if (noLyrics.length)
-    return {
-      approved: false,
-      message:
-        'Each compose_song item must carry the song in args: lyrics (the full lyrics with [Verse]/[Chorus] headers, or "[Instrumental]" for no vocals), style and title. ' +
-        'The user reads the lyrics in the approval dialog before anything is generated. Write them, then call request_budget again.',
-    };
-  const rows: {
-    label: string;
-    tool: CostlyTool;
-    count: number;
-    usd: number;
-    estimate: Awaited<ReturnType<typeof estimateTool>>;
-    song?: { title: string; style: string; lyrics: string };
-  }[] = [];
-  for (const it of items.slice(0, 40)) {
-    const n = Math.max(1, Math.min(50, Math.trunc(Number(it.count) || 1)));
-    const e = (COSTLY_TOOLS as readonly string[]).includes(it.tool) ? await estimateTool(it.tool, it.args ?? {}, chat.project_id) : null;
-    const a = it.args ?? {};
-    const song =
-      it.tool === 'compose_song'
-        ? {
-            title: typeof a.title === 'string' ? a.title.slice(0, 120) : '',
-            style: typeof a.style === 'string' ? a.style.slice(0, 600) : '',
-            lyrics: String(a.lyrics).slice(0, 8000),
-          }
-        : undefined;
-    rows.push({
-      label: String(it.label || it.tool).slice(0, 120),
-      tool: it.tool,
-      count: n,
-      usd: round2((e?.usd ?? 0) * n),
-      estimate: e,
-      song,
-    });
-  }
-  const budget = await projectBudget(chat.project_id);
-  const total = round2(rows.reduce((a, r) => a + r.usd, 0));
-  const requestId = randomUUID();
-  const ans = await new Promise<Answer>((resolve) => {
-    const timer = setTimeout(() => {
-      serverPending.delete(requestId);
-      shownPermissions.delete(requestId);
-      resolve({ ok: false });
-    }, PERMISSION_TIMEOUT);
-    serverPending.set(requestId, {
-      chatId,
-      resolve: (v) => {
-        clearTimeout(timer);
-        serverPending.delete(requestId);
-        shownPermissions.delete(requestId);
-        resolve(v);
-      },
-    });
-    showPermission(chat, {
-      chatId,
-      requestId,
+  let payload: Payload = { chatId, requestId: o.resume ?? newRequestId() };
+  if (!o.resume) {
+    // Songs: the user reads (and may rewrite) the lyrics before anything is generated, so they must be in the plan
+    const noLyrics = items.filter((it) => it.tool === 'compose_song' && !(typeof it.args?.lyrics === 'string' && it.args.lyrics.trim()));
+    if (noLyrics.length)
+      return {
+        approved: false,
+        message:
+          'Each compose_song item must carry the song in args: lyrics (the full lyrics with [Verse]/[Chorus] headers, or "[Instrumental]" for no vocals), style and title. ' +
+          'The user reads the lyrics in the approval dialog before anything is generated. Write them, then call request_budget again.',
+      };
+    const rows: PlanRow[] = [];
+    for (const it of items.slice(0, 40)) {
+      const n = Math.max(1, Math.min(50, Math.trunc(Number(it.count) || 1)));
+      const e = (COSTLY_TOOLS as readonly string[]).includes(it.tool) ? await estimateTool(it.tool, it.args ?? {}, chat.project_id) : null;
+      const a = it.args ?? {};
+      const song =
+        it.tool === 'compose_song'
+          ? {
+              title: typeof a.title === 'string' ? a.title.slice(0, 120) : '',
+              style: typeof a.style === 'string' ? a.style.slice(0, 600) : '',
+              lyrics: String(a.lyrics).slice(0, 8000),
+            }
+          : undefined;
+      rows.push({
+        label: String(it.label || it.tool).slice(0, 120),
+        tool: it.tool,
+        count: n,
+        usd: round2((e?.usd ?? 0) * n),
+        estimate: e,
+        song,
+      });
+    }
+    const budget = await projectBudget(chat.project_id);
+    const total = round2(rows.reduce((a, r) => a + r.usd, 0));
+    payload = {
+      ...payload,
       plan: { items: rows, totalUsd: total, limitUsd: round2(GRANT_MARGIN(total)), note: note?.slice(0, 600) ?? '' },
       options: [
         { optionId: 'allow', name: 'Approve all', kind: 'allow_once' },
@@ -478,8 +602,13 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
       ],
       budget,
       manual: true,
-    });
-  });
+    };
+  }
+  const asked = await askStudio(chat, payload, o);
+  if ('later' in asked) return asked;
+  const { ans } = asked;
+  // The rows as the dialog showed them (when resumed, the ones stored with it)
+  const rows = ((asked.payload.plan as { items?: PlanRow[] } | undefined)?.items ?? []).slice();
   if (ans.canvas)
     return {
       approved: false,
@@ -516,9 +645,9 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
       .filter((r) => r.count > 0);
   }
   const approvedTotal = round2(final.reduce((a, r) => a + r.usd, 0));
-  const prev = grantOf(chatId);
+  const prev = await grantOf(chatId);
   const limit = GRANT_MARGIN(approvedTotal) + (prev?.remainingUsd ?? 0);
-  grants.set(chatId, {
+  await gate().setGrant(chatId, {
     limitUsd: limit,
     spentUsd: 0,
     items: final.map((r) => ({ label: r.label, usd: r.usd })),
@@ -546,46 +675,42 @@ export async function requestBudget(chatId: string, items: PlanItem[], note?: st
   };
 }
 
-export async function requireCostApproval(chatId: string, tool: CostlyTool, args: Record<string, unknown>): Promise<boolean> {
-  const prior = approvedCostly.get(chatId);
-  if (prior && prior.tool === tool && Date.now() - prior.at < 60_000) {
-    approvedCostly.delete(chatId);
-    return true;
-  }
+/** With `sliceMs` it may return Later (still waiting): call again with `resume` */
+export async function requireCostApproval(
+  chatId: string,
+  tool: CostlyTool,
+  args: Record<string, unknown>,
+  o: AskOptions = {},
+): Promise<boolean | Later> {
+  const g = gate();
   const chat = await repo.chats.get(chatId);
   if (!chat) return false;
-  const estimate = await estimateTool(tool, args as Record<string, any>, chat.project_id);
-  const budget = await projectBudget(chat.project_id);
-  if (spendGrant(chatId, estimate?.usd ?? 0)) return true;
-  const requestId = randomUUID();
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => {
-      serverPending.delete(requestId);
-      shownPermissions.delete(requestId);
-      resolve(false);
-    }, PERMISSION_TIMEOUT);
-    serverPending.set(requestId, {
-      chatId,
-      resolve: (a) => {
-        clearTimeout(timer);
-        serverPending.delete(requestId);
-        shownPermissions.delete(requestId);
-        resolve(a.ok);
+  if (!o.resume) {
+    if (await g.takeApproved(chatId, tool)) return true;
+    const estimate = await estimateTool(tool, args as Record<string, any>, chat.project_id);
+    const budget = await projectBudget(chat.project_id);
+    if (await g.spend(chatId, estimate?.usd ?? 0)) return true;
+    const requestId = newRequestId();
+    const asked = await askStudio(
+      chat,
+      {
+        chatId,
+        requestId,
+        toolCall: { toolCallId: requestId, title: tool, kind: 'execute', rawInput: args },
+        options: [
+          { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ],
+        estimate,
+        budget,
+        manual: true,
       },
-    });
-    showPermission(chat, {
-      chatId,
-      requestId,
-      toolCall: { toolCallId: requestId, title: tool, kind: 'execute', rawInput: args },
-      options: [
-        { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
-        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-      ],
-      estimate,
-      budget,
-      manual: true,
-    });
-  });
+      o,
+    );
+    return 'later' in asked ? asked : asked.ans.ok;
+  }
+  const asked = await askStudio(chat, { chatId, requestId: o.resume }, o);
+  return 'later' in asked ? asked : asked.ans.ok;
 }
 function costlyTool(req: acp.RequestPermissionRequest): CostlyTool | null {
   // Match the tool name (title), not the arguments: a plan or prompt may mention other tools by name

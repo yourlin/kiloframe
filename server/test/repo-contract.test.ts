@@ -915,6 +915,96 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.deepEqual(await r.revisions.list(c), []);
   });
 
+  test(`${name}: chat turns: one active turn per chat, conditional changes, the agent session carried over`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const c = await seedChat(r, p, u);
+    const turn = (tid: string, at: number) => ({
+      chat_id: c,
+      id: tid,
+      status: 'queued' as const,
+      message_id: id('m'),
+      message_at: at,
+      lang: 'en',
+      cancel_requested: 0,
+      draft_json: null,
+      error: null,
+      created_at: at,
+      updated_at: at,
+      deadline_at: at + 1000,
+    });
+    assert.equal(await r.chatTurns.get(c), undefined);
+    // Two sends at once: one turn
+    const claims = await Promise.all([r.chatTurns.claim(turn('t1', T0), T0), r.chatTurns.claim(turn('t2', T0), T0)]);
+    assert.deepEqual(claims.sort(), [false, true]);
+    const first = (await r.chatTurns.get(c))!;
+    assert.equal(first.status, 'queued');
+    assert.equal(await r.chatTurns.claim(turn('t3', T0 + 1), T0 + 1), false, 'still active');
+    // Only from the expected status, only on this turn
+    assert.equal(await r.chatTurns.update(c, first.id, { status: 'running' }, ['queued']), true);
+    assert.equal(await r.chatTurns.update(c, first.id, { status: 'running' }, ['queued']), false);
+    assert.equal(await r.chatTurns.update(c, 'other', { status: 'done' }), false);
+    await r.chatTurns.update(c, first.id, { session_id: 'acp-1', agent_name: 'Claude', draft_json: 'x'.repeat(10) });
+    assert.equal((await r.chatTurns.get(c))!.draft_json, 'x'.repeat(10));
+    // A turn past its deadline has lost its worker: a new one may start
+    assert.equal(await r.chatTurns.claim(turn('t4', T0 + 2000), T0 + 2000), true);
+    const next = (await r.chatTurns.get(c))!;
+    assert.equal(next.id, 't4');
+    assert.equal(next.session_id, 'acp-1', 'the agent session is kept');
+    assert.equal(next.agent_name, 'Claude');
+    assert.equal(next.draft_json, null);
+    await r.chatTurns.update(c, 't4', { status: 'done' });
+    assert.equal(await r.chatTurns.claim(turn('t5', T0 + 2001), T0 + 2001), true, 'after done');
+    await r.chatTurns.clearSession(c);
+    assert.equal((await r.chatTurns.get(c))!.session_id, null);
+    await r.chats.delete(c);
+    assert.equal(await r.chatTurns.get(c), undefined);
+  });
+
+  test(`${name}: chat dialogs are answered once and listed oldest first; grants are charged within their limit`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const c = await seedChat(r, p, u);
+    const ap = (aid: string, at: number) => ({
+      chat_id: c,
+      id: aid,
+      turn_id: 't',
+      payload_json: JSON.stringify({ requestId: aid }),
+      answer_json: null,
+      created_at: at,
+      expires_at: at + 60_000,
+    });
+    await r.chatApprovals.put(ap('b', T0 + 2));
+    await r.chatApprovals.put(ap('a', T0 + 1));
+    assert.deepEqual(
+      (await r.chatApprovals.list(c)).map((x) => x.id),
+      ['a', 'b'],
+    );
+    assert.equal((await r.chatApprovals.get(c, 'a'))!.answer_json, null);
+    const answers = await Promise.all([r.chatApprovals.answer(c, 'a', '{"optionId":"allow"}'), r.chatApprovals.answer(c, 'a', '{}')]);
+    assert.deepEqual(answers.sort(), [false, true], 'one answer');
+    assert.equal(await r.chatApprovals.answer(c, 'missing', '{}'), false);
+    await r.chatApprovals.delete(c, 'a');
+    assert.equal(await r.chatApprovals.get(c, 'a'), undefined);
+
+    assert.equal(await r.chatGrants.spend(c, 1, T0), false, 'no grant');
+    await r.chatGrants.put({ chat_id: c, limit_usd: 1, spent_usd: 0, items_json: '[]', songs_json: '["la"]', expires_at: T0 + 100 });
+    const spends = await Promise.all([r.chatGrants.spend(c, 0.6, T0), r.chatGrants.spend(c, 0.6, T0)]);
+    assert.deepEqual(spends.sort(), [false, true], 'never over the limit');
+    assert.equal((await r.chatGrants.get(c))!.spent_usd, 0.6);
+    assert.equal(await r.chatGrants.spend(c, 0.1, T0 + 101), false, 'expired');
+    assert.deepEqual(JSON.parse((await r.chatGrants.get(c))!.songs_json), ['la']);
+
+    await r.chatGrants.markApproved(c, 'create_image', T0);
+    assert.equal(await r.chatGrants.takeApproved(c, 'create_video', T0), false, 'another tool');
+    assert.equal(await r.chatGrants.takeApproved(c, 'create_image', T0 + 1), false, 'too old');
+    const takes = await Promise.all([r.chatGrants.takeApproved(c, 'create_image', T0), r.chatGrants.takeApproved(c, 'create_image', T0)]);
+    assert.deepEqual(takes.sort(), [false, true]);
+    await r.chats.delete(c);
+    assert.equal(await r.chatGrants.get(c), undefined);
+    assert.deepEqual(await r.chatApprovals.list(c), []);
+  });
+
   test(`${name}: agent control messages are taken once, oldest first, per runtime session`, async () => {
     const s1 = id('rs');
     const s2 = id('rs');

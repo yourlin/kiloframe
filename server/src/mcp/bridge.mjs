@@ -13,12 +13,26 @@ if (!TOKEN) {
 }
 
 async function call(tool, args) {
-  const res = await fetch(`${API}/api/agent-tools/${tool}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify(args ?? {}),
-  });
-  const text = await res.text();
+  let res;
+  let pending;
+  // 202 {pending}: the user has not answered the approval dialog yet and the studio's request limit came first (cloud).
+  // Call again with the dialog's id to keep waiting on the same dialog; the studio ends the wait when the turn ends.
+  for (;;) {
+    res = await fetch(`${API}/api/agent-tools/${tool}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${TOKEN}`,
+        ...(pending ? { 'x-kiloframe-approval': pending } : {}),
+      },
+      body: JSON.stringify(args ?? {}),
+    });
+    if (res.status !== 202) break;
+    const body = await res.json().catch(() => ({}));
+    if (typeof body?.pending !== 'string') break;
+    pending = body.pending;
+  }
+  const text = await res.text().catch(() => '');
   if (!res.ok) return { isError: true, content: [{ type: 'text', text: `error ${res.status}: ${text}` }] };
   return { content: [{ type: 'text', text }] };
 }

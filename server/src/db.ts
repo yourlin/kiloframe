@@ -146,6 +146,23 @@ const MIGRATIONS: string[] = [
      id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
      msg TEXT NOT NULL, text TEXT NOT NULL, lang TEXT NOT NULL, created_at INTEGER NOT NULL);
    CREATE INDEX chat_revisions_chat ON chat_revisions (chat_id, created_at);`,
+  // Agent turns of cloud chats run in a worker, not in the process that took the message: the turn, the dialogs waiting
+  // for the user and the approved budget are shared state. Only the cloud chat runner writes them; the tables are here
+  // so both repositories have the same contract
+  `CREATE TABLE chat_turns (
+     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, id TEXT NOT NULL, status TEXT NOT NULL,
+     message_id TEXT NOT NULL, message_at INTEGER NOT NULL, lang TEXT NOT NULL, cancel_requested INTEGER NOT NULL DEFAULT 0, draft_json TEXT, error TEXT,
+     session_id TEXT, agent_name TEXT, agent_info_json TEXT,
+     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deadline_at INTEGER NOT NULL);
+   CREATE TABLE chat_approvals (
+     chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, id TEXT NOT NULL, turn_id TEXT,
+     payload_json TEXT NOT NULL, answer_json TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+     PRIMARY KEY (chat_id, id));
+   CREATE TABLE chat_grants (
+     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, limit_usd REAL NOT NULL, spent_usd REAL NOT NULL,
+     items_json TEXT NOT NULL, songs_json TEXT NOT NULL, expires_at INTEGER NOT NULL);
+   CREATE TABLE chat_cost_approved (
+     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, tool TEXT NOT NULL, at INTEGER NOT NULL);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */

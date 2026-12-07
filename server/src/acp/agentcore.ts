@@ -193,6 +193,26 @@ export class AgentCoreRunner implements AgentRunner {
     });
   }
 
+  /**
+   * The agent an earlier turn started on this runtime session (maybe from another process: the chat worker runs each
+   * turn in a new invocation). A prompt to a session the container no longer has fails with "agent not started" and
+   * marks this runner closed: start a new agent then.
+   */
+  attach(sessionId: string): TurnSession {
+    return new AgentCoreSession(sessionId, this);
+  }
+
+  /** Drop the open request streams but leave the agent running (the chat worker's invocation is over) */
+  detach() {
+    for (const a of this.aborts) a.abort();
+  }
+
+  /** Stop the agent in the container and wait for the answer (kill() does not wait) */
+  async close() {
+    this.closed = true;
+    await this.request({ type: 'close' }, true).catch((e) => this.note(`close failed: ${(e as Error).message}`));
+  }
+
   kill() {
     if (this.closed) return;
     this.closed = true;
