@@ -135,7 +135,9 @@ import {
   type CostlyTool,
   type ChatRow,
 } from './acp/chat.ts';
-import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
+import { scopeFromToolToken, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
+import { availableAgents, defaultAgentId, effectiveAgent } from './acp/agents.ts';
+import { testAgent } from './acp/oneshot.ts';
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
@@ -157,6 +159,10 @@ import { fetchPageText } from './webpage.ts';
 import { assetMediaUrls, thumbUrlOf, ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
+
+/** Settings as shown on Settings → Agents: in the cloud only the agent the AgentCore container runs */
+const withAvailableAgents = <T extends object>(s: T): T =>
+  MODE === 'cloud' ? { ...s, agents: availableAgents(), defaultAgentId: defaultAgentId() } : s;
 
 const projectView = async (p: ProjectRow) => {
   // Cover image: only returned if it still exists and is an image asset of this project
@@ -633,8 +639,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       ),
       notifications: notificationStatus(),
       browserNotifications: s.notifications.browser,
-      agents: s.agents.filter((a) => a.enabled).map((a) => ({ id: a.id, name: a.name })),
-      defaultAgentId: s.defaultAgentId,
+      agents: availableAgents(s).map((a) => ({ id: a.id, name: a.name })),
+      defaultAgentId: defaultAgentId(s),
       eventTransport: EVENT_TRANSPORT,
     };
   });
@@ -642,7 +648,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.get('/api/events/poll', { preHandler: requireUser }, pollHandler);
 
   // ---------------- settings (admin) ----------------
-  app.get('/api/settings', { preHandler: requireAdmin }, async () => ({ settings: publicSettings() }));
+  app.get('/api/settings', { preHandler: requireAdmin }, async () => ({ settings: withAvailableAgents(publicSettings()) }));
   app.put('/api/settings', { preHandler: requireAdmin }, async (req, reply) => {
     // Manually entered AWS keys must be temporary credentials (with a session token); long-lived keys are refused.
     if (longLivedKeysIn((req.body ?? {}) as any))
@@ -655,7 +661,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       });
     await updateSettings((req.body ?? {}) as any);
     emit({ type: 'settings', data: {} });
-    return { settings: publicSettings() };
+    return { settings: withAvailableAgents(publicSettings()) };
   });
   app.post('/api/settings/test-endpoint', { preHandler: requireAdmin }, async () => {
     const s = getSettings();
@@ -704,23 +710,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.post('/api/settings/test-agent', { preHandler: requireAdmin }, async (req) => {
     const { agentId } = (req.body ?? {}) as { agentId?: string };
-    const agent = getSettings().agents.find((a) => a.id === agentId);
+    // The configured agent as it is (also a disabled one); in the cloud only the agent of the AgentCore container
+    const agent = (MODE === 'cloud' ? availableAgents() : getSettings().agents).find((a) => a.id === agentId);
     if (!agent) return { ok: false, error: 'agent not found' };
-    const p = new AgentProcess(agent, workspaceDir('_agent-test'), async (r) => pickOption(r, ['reject_once']));
-    try {
-      await p.start();
-      return {
-        ok: true,
-        agentInfo: p.init.agentInfo ?? null,
-        protocolVersion: p.init.protocolVersion,
-        authMethods: p.init.authMethods ?? [],
-        capabilities: p.init.agentCapabilities ?? {},
-      };
-    } catch (e) {
-      return { ok: false, error: (e as Error).message };
-    } finally {
-      p.kill();
-    }
+    return testAgent(agent);
   });
 
   // ---------------- projects ----------------
@@ -1091,7 +1084,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         user_id: req.user!.id,
         workflow_id: t.workflow_id,
         title: ul(req.user, `修改：${t.title}`, `Changes: ${t.title}`).slice(0, 80),
-        agent_id: getSettings().defaultAgentId,
+        agent_id: defaultAgentId(),
         created_at: now(),
         updated_at: now(),
       });
@@ -1542,7 +1535,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         id: c.id,
         title: c.title,
         workflowId: c.workflow_id,
-        agentId: c.agent_id,
+        // In the cloud a chat that picked another agent runs on Claude: show that
+        agentId: MODE === 'cloud' ? (effectiveAgent(c.agent_id)?.id ?? c.agent_id) : c.agent_id,
         mode: c.collab_mode ?? 'auto',
         director: c.director ?? null,
         updatedAt: c.updated_at,
@@ -1561,7 +1555,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       user_id: req.user!.id,
       workflow_id: workflowId ?? null,
       title: chatTitle,
-      agent_id: agentId || getSettings().defaultAgentId,
+      agent_id: agentId || defaultAgentId(),
       created_at: now(),
       updated_at: now(),
     });

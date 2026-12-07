@@ -5,16 +5,18 @@
 // agent process here, with its own temporary workspace. Every request body is JSON with a `type`; every response is
 // NDJSON (Content-Type application/x-ndjson, one JSON object per line, flushed as it happens):
 //
-//   {type:'start', mcp?:{api, token, motion?}}  → {type:'started', sessionId, init}
-//   {type:'prompt', prompt}                     → {type:'update', notification}* {type:'permission', requestId, request}*
-//                                                 then {type:'stop', stopReason}
+//   {type:'start', mcp?:{api, token, motion?},  → {type:'started', sessionId, init}
+//    workspace?:{projectId}}                       (the project's workspace is restored from S3 first)
+//   {type:'prompt', prompt, relay?:{turnId}}    → {type:'update', notification}* {type:'permission', requestId, request}*
+//                                                 then {type:'stop', stopReason} (after the workspace is saved to S3)
 //   {type:'permission', requestId, response}    → {type:'ok'}   (answers a permission line of the open prompt)
 //   {type:'cancel'}                             → {type:'ok'}   (the open prompt then stops with "cancelled")
 //   {type:'close'}                              → {type:'ok', synced}
 //   any request may instead answer {type:'error', message, exited?, stderr?}
 //
 // Permission requests are not decided here: they go to the studio on the prompt stream, which runs its approval logic
-// and answers with a separate `permission` request on the same session.
+// and answers with a separate `permission` request on the same session, or, for a prompt with `relay`, through the
+// DynamoDB relay channel (control.ts) that this adapter polls while the turn is open; cancels likewise.
 import http from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
@@ -23,7 +25,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
-import type { WorkspaceSync } from './workspace-sync.ts';
+import type { ControlInbox } from './control.ts';
+import { validProjectId, type WorkspaceSync } from './workspace-sync.ts';
 
 export interface AdapterOptions {
   /** The ACP agent to spawn */
@@ -35,8 +38,14 @@ export interface AdapterOptions {
   workRoot?: string;
   /** The MCP bridge script (server/src/mcp/bridge.mjs, copied into the image) */
   bridgePath?: string;
-  /** Copy a session's workspace somewhere when it closes (S3 in the container) */
+  /** Restore / save a project's workspace (S3 in the container) */
   sync?: WorkspaceSync;
+  /** Relay channel for prompts with `relay` (DynamoDB in the container) */
+  control?: ControlInbox;
+  /** How often the relay channel is read while a turn is open (default 1000 ms) */
+  pollMs?: number;
+  /** MCP bridge callback URL; when set it replaces the `api` of a start request (KILOFRAME_AGENT_API_URL) */
+  apiUrl?: string;
   /** Agent initialize timeout */
   initTimeoutMs?: number;
 }
@@ -61,18 +70,34 @@ class Session {
   gone!: Promise<void>;
   turn?: Turn;
   readonly dir: string;
+  /** The project whose workspace this is (restored at start, saved after each turn and at close) */
+  projectId?: string;
 
   constructor(dir: string) {
     this.dir = dir;
   }
 
+  note(s: string) {
+    this.stderr.push(s);
+    if (this.stderr.length > 50) this.stderr.shift();
+  }
+
+  /** Copy the workspace back to S3; a failure is noted, the turn still ends */
+  async saveWorkspace(sync?: WorkspaceSync) {
+    if (!sync || !this.projectId) return false;
+    try {
+      await sync.save(this.projectId, this.dir);
+      return true;
+    } catch (e) {
+      this.note(`workspace save failed: ${(e as Error).message}\n`);
+      return false;
+    }
+  }
+
   async start(o: AdapterOptions, mcp?: { api: string; token: string; motion?: boolean }) {
     fs.mkdirSync(this.dir, { recursive: true });
     this.proc = spawn(o.command, o.args, { cwd: this.dir, env: { ...process.env, ...o.env }, stdio: ['pipe', 'pipe', 'pipe'] });
-    this.proc.stderr!.on('data', (d) => {
-      this.stderr.push(String(d));
-      if (this.stderr.length > 50) this.stderr.shift();
-    });
+    this.proc.stderr!.on('data', (d) => this.note(String(d)));
     const exited = new Promise<never>((_, reject) => {
       this.proc.on('error', (e) => reject(new Error(`failed to start agent "${o.command}": ${e.message}`)));
       this.proc.on('exit', (code) => {
@@ -151,24 +176,47 @@ class Session {
     });
   }
 
-  async prompt(text: string, write: (line: object) => void, closed: AbortSignal) {
+  async prompt(
+    text: string,
+    write: (line: object) => void,
+    closed: AbortSignal,
+    opts: { sync?: WorkspaceSync; relay?: { inbox: ControlInbox; key: string; turnId: string; pollMs: number } } = {},
+  ) {
     const turn: Turn = { write, pending: new Map() };
     this.turn = turn;
     // The studio dropped the stream: stop the turn rather than let it run unseen
     const onClose = () => void this.cancel();
     closed.addEventListener('abort', onClose, { once: true });
+    let open = true;
+    const relay = opts.relay;
+    if (relay)
+      void (async () => {
+        while (open) {
+          try {
+            for (const m of await relay.inbox.take(relay.key)) {
+              if (m.kind === 'permission') this.answer(String(m.body?.requestId ?? m.id), m.body?.response);
+              else if (m.kind === 'cancel' && m.body?.turnId === relay.turnId) void this.cancel();
+            }
+          } catch (e) {
+            this.note(`relay channel read failed: ${(e as Error).message}\n`);
+          }
+          await new Promise((r) => setTimeout(r, relay.pollMs));
+        }
+      })();
     try {
       const done = this.acpSession.prompt(text);
       done.catch(() => {});
       while (true) {
         const msg = await this.acpSession.nextUpdate();
         if (msg.kind === 'stop') {
+          await this.saveWorkspace(opts.sync);
           write({ type: 'stop', stopReason: msg.stopReason });
           return;
         }
         write({ type: 'update', notification: msg.notification });
       }
     } finally {
+      open = false;
       closed.removeEventListener('abort', onClose);
       for (const r of turn.pending.values()) r({ outcome: { outcome: 'cancelled' } });
       if (this.turn === turn) this.turn = undefined;
@@ -177,7 +225,7 @@ class Session {
 
   answer(requestId: string, response: acp.RequestPermissionResponse) {
     const r = this.turn?.pending.get(requestId);
-    if (!r) return false;
+    if (!r || !response?.outcome) return false;
     this.turn!.pending.delete(requestId);
     r(response);
     return true;
@@ -251,16 +299,25 @@ export function createAdapter(o: AdapterOptions) {
     try {
       switch (body?.type) {
         case 'start': {
-          const mcp = body.mcp;
+          const mcp = body.mcp && o.apiUrl ? { ...body.mcp, api: o.apiUrl } : body.mcp;
           if (mcp && !(typeof mcp.token === 'string' && /^https?:\/\//.test(String(mcp.api))))
             throw new Error('mcp needs an http(s) api and a token');
-          s?.kill();
+          const projectId = body.workspace?.projectId;
+          if (projectId !== undefined && !validProjectId(projectId)) throw new Error('workspace needs a valid projectId');
+          if (s) {
+            // An earlier agent on this session (it may have crashed): keep what it wrote before its directory goes
+            s.kill();
+            await s.saveWorkspace(o.sync);
+          }
           // A fresh directory per start: nothing is left over from an earlier agent on this session
           const dir = path.join(workRoot, createHash('sha256').update(key).digest('hex').slice(0, 32));
           fs.rmSync(dir, { recursive: true, force: true });
           const sess = new Session(dir);
+          sess.projectId = projectId;
           sessions.set(key, sess);
           try {
+            fs.mkdirSync(dir, { recursive: true });
+            if (projectId && o.sync) await o.sync.restore(projectId, dir);
             await sess.start(o, mcp);
           } catch (e) {
             sess.kill();
@@ -275,8 +332,14 @@ export function createAdapter(o: AdapterOptions) {
           if (!s || s.exited) throw Object.assign(new Error('agent not started'), { exited: true });
           if (s.turn) throw new Error('agent is busy with the previous message');
           if (typeof body.prompt !== 'string') throw new Error('prompt must be a string');
+          const turnId = body.relay?.turnId;
+          if (body.relay && (typeof turnId !== 'string' || !turnId)) throw new Error('relay needs a turnId');
+          if (body.relay && !o.control) throw new Error('the relay channel is not configured in the agent container (KILOFRAME_TABLE)');
           try {
-            await s.prompt(body.prompt, write, closed.signal);
+            await s.prompt(body.prompt, write, closed.signal, {
+              sync: o.sync,
+              relay: body.relay ? { inbox: o.control!, key, turnId, pollMs: o.pollMs ?? 1000 } : undefined,
+            });
           } catch (e) {
             // A crashed agent closes its pipes before node reports the exit: give it a moment so the error says so
             await Promise.race([s.gone, new Promise((r) => setTimeout(r, 1000))]);
@@ -297,10 +360,7 @@ export function createAdapter(o: AdapterOptions) {
           if (s) {
             s.kill();
             sessions.delete(key);
-            if (o.sync) {
-              await o.sync.save(key, s.dir);
-              synced = true;
-            }
+            synced = await s.saveWorkspace(o.sync);
             fs.rmSync(s.dir, { recursive: true, force: true });
           }
           write({ type: 'ok', synced });
