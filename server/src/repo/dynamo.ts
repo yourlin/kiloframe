@@ -22,6 +22,7 @@
 //   cover upload    COVERUP#<id>               COVERUP                   USER#<uid>#COVERUP / created        -                              -
 //   character       CHAR#<id>                  CHAR                      USER#<uid>#CHAR / created           CHARS / created                -
 //   agent token     AGTOK#<token sha256>       AGTOK                     USER#<uid>#AGTOK / created          PROJECT#<pid>#AGTOK / created  -
+//   agent control   AGENTCTL#<runtime session> <created>#<id>              (relay to the agent container, agentcore/src/control.ts; expiresAt = TTL)
 //   task callback   TASKCB#<inference id>      TASKCB                    -  (expiresAt = TTL)
 //   (semaphore      SEM#<key>                  SLOT#<n>                  semaphore.ts; tool token TOOLTOK#<sha256> / TOKEN, acp/tokens.ts)
 //
@@ -33,6 +34,7 @@
 import { DeleteItemCommand, DynamoDBClient, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo, type TaskQuery } from './repo.ts';
 import type {
+  AgentControlRow,
   AgentTokenRow,
   AssetRow,
   CharacterRow,
@@ -1128,4 +1130,21 @@ export class DynamoRepo implements Repo {
       return true;
     },
   };
+
+  // The container reads these items itself (agentcore/src/control.ts): keep the layout in step with it
+  agentControl: Repo['agentControl'] = {
+    put: async (c) =>
+      this.t.put({
+        ...toItem(c, { PK: `AGENTCTL#${c.session_id}`, SK: `${pad(c.created_at)}#${c.id}` }),
+        expiresAt: { N: String(Math.ceil(c.created_at / 1000) + AGENT_CONTROL_TTL_S) },
+      }),
+    take: async (sessionId) => {
+      const items = await this.t.query({ pk: `AGENTCTL#${sessionId}` });
+      await this.t.deleteAll(items.map((it) => ({ PK: S(it, 'PK')!, SK: S(it, 'SK')! })));
+      return items.map((it) => rowOf<AgentControlRow>(it));
+    },
+  };
 }
+
+/** A control message nobody took (the turn ended first) goes with the table's TTL */
+const AGENT_CONTROL_TTL_S = 3600;

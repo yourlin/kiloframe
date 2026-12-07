@@ -3,7 +3,18 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { all, get, migrate, run, tx } from '../db.ts';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
-import type { AssetRow, ChatRow, FeedbackRow, MessageRow, ProjectRow, TaskCallbackRow, TaskRow, UserRow, WorkflowRow } from './types.ts';
+import type {
+  AgentControlRow,
+  AssetRow,
+  ChatRow,
+  FeedbackRow,
+  MessageRow,
+  ProjectRow,
+  TaskCallbackRow,
+  TaskRow,
+  UserRow,
+  WorkflowRow,
+} from './types.ts';
 import type { NodeRunState } from '@kiloframe/shared';
 
 const COLUMNS: Record<string, readonly string[]> = {
@@ -543,5 +554,23 @@ export class SqliteRepo implements Repo {
     byHash: async (h) => get('SELECT * FROM agent_tokens WHERE token_hash = ?', h),
     markUsed: async (h, at) => void run('UPDATE agent_tokens SET last_used_at = ? WHERE token_hash = ?', at, h),
     revoke: async (id, userId) => run('DELETE FROM agent_tokens WHERE id = ? AND user_id = ?', id, userId).changes > 0,
+  };
+
+  agentControl: Repo['agentControl'] = {
+    put: async (c) =>
+      void run(
+        'INSERT OR REPLACE INTO agent_control (session_id, id, kind, body_json, created_at) VALUES (?, ?, ?, ?, ?)',
+        c.session_id,
+        c.id,
+        c.kind,
+        c.body_json,
+        c.created_at,
+      ),
+    take: async (sessionId) =>
+      tx(() => {
+        const rows = all<AgentControlRow>('SELECT * FROM agent_control WHERE session_id = ? ORDER BY created_at, id', sessionId);
+        run('DELETE FROM agent_control WHERE session_id = ?', sessionId);
+        return rows.map((x) => ({ ...x }));
+      }),
   };
 }

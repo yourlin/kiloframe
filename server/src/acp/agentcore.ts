@@ -2,8 +2,9 @@
 // that spawns it); every call here is one InvokeAgentRuntime request on the chat's runtime session, and the container
 // answers with NDJSON (one JSON object per line). Protocol, as the container implements it (agentcore/src/server.ts):
 //
-//   {type:'start', mcp?:{api, token, motion?}}  → {type:'started', sessionId, init}
-//   {type:'prompt', prompt}                     → {type:'update', notification}* {type:'permission', requestId, request}*
+//   {type:'start', mcp?:{api, token, motion?},  → {type:'started', sessionId, init}
+//    workspace?:{projectId}}                       (the container restores the project's workspace from S3 first)
+//   {type:'prompt', prompt, relay?:{turnId}}    → {type:'update', notification}* {type:'permission', requestId, request}*
 //                                                 then {type:'stop', stopReason}
 //   {type:'permission', requestId, response}    → {type:'ok'}   (answer to a permission line of the open prompt)
 //   {type:'cancel'}                             → {type:'ok'}   (the open prompt then stops with "cancelled")
@@ -11,12 +12,16 @@
 //   any request may instead answer {type:'error', message, exited?, stderr?}
 //
 // Permission requests are decided here, by the studio's approval logic (costly tools still need the user's approval in
-// the studio), and the answer goes back as a separate invocation on the same runtime session.
-import { createHash } from 'node:crypto';
+// the studio). How the answer (and a cancel) reaches the container while the prompt stream is still open:
+//   'invoke'  a separate invocation on the same runtime session
+//   'relay'   an item in the table (repo.agentControl) that the container polls during the turn, because AgentCore does
+//             not document whether one runtime session takes a second request while one is streaming
+import { createHash, randomUUID } from 'node:crypto';
 import type * as acp from '@agentclientprotocol/sdk';
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
 import type { AgentConfig } from '../settings.ts';
 import { agentApiUrl } from '../config.ts';
+import { repo, type Repo } from '../repo/index.ts';
 import { hasMotion, type PermissionDecider } from './manager.ts';
 import type { AgentRunner, TurnSession } from './runner.ts';
 import { issueToolToken, type ToolScope } from './tokens.ts';
@@ -33,7 +38,15 @@ export interface AgentCoreOptions {
   client?: AgentCoreSend;
   /** Bridge callback URL handed to the container (default: agentApiUrl()) */
   apiUrl?: string;
+  /** The project whose workspace the container restores and saves (none: an empty workspace that is not kept) */
+  projectId?: string;
+  /** How permission answers and cancels reach the container during a turn (see the header); default 'invoke' */
+  control?: AgentCoreControl;
+  /** The relay channel (default: repo.agentControl) */
+  relay?: Pick<Repo['agentControl'], 'put'>;
 }
+
+export type AgentCoreControl = 'invoke' | 'relay';
 
 /** Container line types (see the header) */
 type Line =
@@ -92,8 +105,9 @@ class AgentCoreSession implements TurnSession {
 
   async prompt(text: string): Promise<acp.PromptResponse> {
     this.queue.reset();
+    const turnId = this.runner.beginTurn();
     try {
-      for await (const line of this.runner.invoke({ type: 'prompt', prompt: text })) {
+      for await (const line of this.runner.invoke({ type: 'prompt', prompt: text, ...(turnId ? { relay: { turnId } } : {}) })) {
         if (line.type === 'update')
           this.queue.push({ kind: 'session_update', notification: line.notification, update: line.notification.update });
         else if (line.type === 'permission') this.runner.answerPermission(line.requestId, line.request);
@@ -107,6 +121,8 @@ class AgentCoreSession implements TurnSession {
     } catch (e) {
       this.queue.fail(e as Error);
       throw e;
+    } finally {
+      this.runner.endTurn(turnId);
     }
   }
 }
@@ -118,6 +134,8 @@ export class AgentCoreRunner implements AgentRunner {
   readonly runtimeSessionId: string;
   private readonly client: AgentCoreSend;
   private readonly aborts = new Set<AbortController>();
+  /** The open turn's id on the relay channel */
+  private turnId?: string;
 
   constructor(
     readonly agent: AgentConfig,
@@ -135,7 +153,8 @@ export class AgentCoreRunner implements AgentRunner {
   async newSession(scope?: ToolScope): Promise<{ session: TurnSession; token?: string }> {
     const token = scope ? await issueToolToken(scope) : undefined;
     const mcp = token ? { api: this.opts.apiUrl ?? agentApiUrl(), token, ...(hasMotion() ? { motion: true } : {}) } : undefined;
-    for await (const line of this.invoke({ type: 'start', ...(mcp ? { mcp } : {}) })) {
+    const workspace = this.opts.projectId ? { projectId: this.opts.projectId } : undefined;
+    for await (const line of this.invoke({ type: 'start', ...(mcp ? { mcp } : {}), ...(workspace ? { workspace } : {}) })) {
       if (line.type === 'started') {
         this.init = line.init;
         return { session: new AgentCoreSession(line.sessionId, this), token };
@@ -145,7 +164,33 @@ export class AgentCoreRunner implements AgentRunner {
   }
 
   async cancel(_sessionId: string) {
-    await this.request({ type: 'cancel' }).catch(() => {});
+    if (!this.relayed) return void (await this.request({ type: 'cancel' }).catch(() => {}));
+    const turnId = this.turnId;
+    if (turnId) await this.relay('cancel', randomUUID(), { turnId }).catch((e) => this.note(`cancel failed: ${(e as Error).message}`));
+  }
+
+  private get relayed() {
+    return this.opts.control === 'relay';
+  }
+
+  /** A new turn: its id on the relay channel (undefined with 'invoke') */
+  beginTurn() {
+    this.turnId = this.relayed ? randomUUID() : undefined;
+    return this.turnId;
+  }
+
+  endTurn(turnId: string | undefined) {
+    if (this.turnId === turnId) this.turnId = undefined;
+  }
+
+  private relay(kind: 'permission' | 'cancel', id: string, body: unknown) {
+    return (this.opts.relay ?? repo.agentControl).put({
+      session_id: this.runtimeSessionId,
+      id,
+      kind,
+      body_json: JSON.stringify(body),
+      created_at: Date.now(),
+    });
   }
 
   kill() {
@@ -165,7 +210,8 @@ export class AgentCoreRunner implements AgentRunner {
       } catch {
         response = { outcome: { outcome: 'cancelled' } };
       }
-      await this.request({ type: 'permission', requestId, response });
+      if (this.relayed) await this.relay('permission', requestId, { requestId, response });
+      else await this.request({ type: 'permission', requestId, response });
     })().catch((e) => this.note(`permission answer failed: ${(e as Error).message}`));
   }
 

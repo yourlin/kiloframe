@@ -62,7 +62,7 @@ import {
   type ProviderJob,
   type ProviderResult,
 } from './providers/types.ts';
-import { agentComplete } from './acp/manager.ts';
+import { agentComplete } from './acp/oneshot.ts';
 import { ll, tl, userIdLang, taskLang, loadTaskLang } from './lang.ts';
 import { qualityNode, reviewNode, setOnWaitingChange, waitingTasks, RetryUpstreamError, type HumanCtx } from './human.ts';
 import {

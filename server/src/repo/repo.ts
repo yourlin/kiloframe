@@ -5,6 +5,7 @@
 // task, change a task's status only from an expected one, add a cost, alert a budget once, keep one admin) the
 // interface has a method for exactly that step instead of a transaction callback.
 import type {
+  AgentControlRow,
   AgentTokenRow,
   AssetRow,
   CharacterRow,
@@ -345,5 +346,15 @@ export interface Repo {
     markUsed(tokenHash: string, at: number): Promise<void>;
     /** False when there is no such token of this user */
     revoke(id: string, userId: string): Promise<boolean>;
+  };
+
+  /**
+   * Relay channel to the agent container (acp/agentcore.ts): the studio puts, the container takes. The container reads
+   * the DynamoDB items itself (agentcore/src/control.ts), so the item layout there must match DynamoRepo's.
+   */
+  agentControl: {
+    put(row: AgentControlRow): Promise<void>;
+    /** Every message of the session, oldest first; they are removed */
+    take(sessionId: string): Promise<AgentControlRow[]>;
   };
 }
