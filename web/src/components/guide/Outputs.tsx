@@ -4,7 +4,7 @@ import { DownloadOutlined, FileTextOutlined, SoundOutlined } from '@ant-design/i
 import { ThumbPager } from '../task/ThumbPager';
 import { useQueries } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { api, fileUrl, thumbUrl, type Asset, type Task } from '../../lib/api';
+import { api, apiPages, fileUrl, thumbUrl, type Asset, type Task } from '../../lib/api';
 import { registerStrings } from '../../lib/i18n';
 import { SongPlayer } from '../SongPlayer';
 
@@ -68,7 +68,7 @@ export function Outputs({ tasks, current, onPick }: { tasks: Task[]; current?: s
   const lists = useQueries({
     queries: done.map((x) => ({
       queryKey: ['assets', 'task', x.id],
-      queryFn: () => api<{ assets: Asset[] }>(`/api/tasks/${x.id}/assets`).then((r) => r.assets),
+      queryFn: () => apiPages<Asset>(`/api/tasks/${x.id}/assets`, 'assets').then((r) => r.assets),
     })),
   });
   // Per task: its songs and images, but only the final video (a film task also keeps every scene clip)

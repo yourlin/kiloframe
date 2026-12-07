@@ -13,8 +13,9 @@ import { spawn } from 'node:child_process';
 import { repo, json, inProject } from './repo/index.ts';
 import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
 import { MODE } from './mode.ts';
-import { blobs } from './blob.ts';
+import { blobs, localBlobs } from './blob.ts';
 import { parseCues, type Cue } from './videotools.ts';
+import { assetText } from './asset-text.ts';
 import type { TaskRow } from './tasks.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
 
@@ -51,6 +52,7 @@ export function jianyingDraftsDir(): string | null {
 
 interface AssetRow {
   id: string;
+  project_id: string;
   node_id: string | null;
   kind: string;
   name: string;
@@ -148,7 +150,8 @@ export async function draftSpec(
       spec.bgmOffset = Math.max(0, num(p.bgm_offset, 0));
       spec.fadeOut = num(p.fade_out, 1);
       const srt = assets.find((a) => a.kind === 'text' && /\.srt$/i.test(a.name));
-      if (srt?.text_content) spec.subtitles = parseCues(srt.text_content, num(m.seconds, 0));
+      const srtText = srt ? await assetText(srt) : null;
+      if (srtText) spec.subtitles = parseCues(srtText, num(m.seconds, 0));
     }
     // A clip that is gone (cleaned up): fall back to the finished film as one clip
     if (opts.narration && spec.clips.length > 1 && node) {
@@ -362,7 +365,7 @@ export async function zipDir(dir: string, out: string, prefix = '') {
 const EXPORT_TTL_MS = 24 * 3600_000;
 /** Drop a project's draft packages older than a day (local store; in the cloud an S3 lifecycle rule does this) */
 function pruneExports(projectId: string) {
-  const dir = path.dirname(blobs.localPath(`p/${projectId}/exports/x.zip`));
+  const dir = path.dirname(localBlobs.pathOf(`p/${projectId}/exports/x.zip`));
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const file = path.join(dir, f);
     try {
@@ -398,7 +401,7 @@ export async function packageDraft(
     const size = fs.statSync(zip).size;
     const files = walkFiles(dir).length;
     pruneExports(ctx.projectId);
-    blobs.putFile(key, zip, { link: true });
+    await blobs.putFile(key, zip, { link: true });
     return { ...r, dir: path.basename(dir), key, url: blobs.url(key, { download: `${r.name}.zip` }), size, files };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });

@@ -14,23 +14,28 @@
 //   asset           ASSET#<id>                 ASSET                     PROJECT#<pid>#ASSET / created       TASK#<tid>#ASSET / created     -
 //   chat            CHAT#<id>                  CHAT                      PROJECT#<pid>#CHAT / created        WORKFLOW#<wid>#CHAT / created  USER#<uid>#CHAT / created
 //   message         CHAT#<id>                  MSG#<created>#<seq>#<id>  -
+//   queued change   CHAT#<id>                  REVQ#<created>#<seq>#<id> -
 //   notification    NOTIF#<id>                 NOTIF                     USER#<uid>#NOTIF / created          -                              -
 //   feedback        FEEDBACK#<task>#<user>     FEEDBACK                  PROJECT#<pid>#FEEDBACK / created    MODULE#<m>#FEEDBACK / updated  -
 //   rating          RATING#<type>#<target>#<u> RATING                    PROJECT#<pid>#RATING / created      -                              -
 //   user template   UTPL#<id>                  UTPL                      USER#<uid>#UTPL / created           -                              -
+//   template index  UTPLIDX#<uid>              UTPLIDX                   (the user's template ids, names, source canvases: unique names, limit)
 //   template cover  TPLCOVER#<uid>             <template id>             -
 //   cover upload    COVERUP#<id>               COVERUP                   USER#<uid>#COVERUP / created        -                              -
 //   character       CHAR#<id>                  CHAR                      USER#<uid>#CHAR / created           CHARS / created                -
 //   agent token     AGTOK#<token sha256>       AGTOK                     USER#<uid>#AGTOK / created          PROJECT#<pid>#AGTOK / created  -
 //   agent control   AGENTCTL#<runtime session> <created>#<id>              (relay to the agent container, agentcore/src/control.ts; expiresAt = TTL)
+//   task callback   TASKCB#<inference id>      TASKCB                    -  (expiresAt = TTL)
 //   (semaphore      SEM#<key>                  SLOT#<n>                  semaphore.ts; tool token TOOLTOK#<sha256> / TOKEN, acp/tokens.ts)
+//   (events         EVENTS#U#<uid> | EVENTS#PUBLIC  <ms>#<instance>#<seq>  GSI1 EVENTS#ALL, TTL; events.ts)
 //
 // Times in sort keys are zero-padded epoch ms. Counters kept on items instead of COUNT/SUM over rows: a project's
-// spent_usd (ADD with each cost, minus a deleted task's cost) and a user's project_count (first-project check).
+// spent_usd (ADD with each cost, minus a deleted task's cost), a user's project_count (first-project check) and a
+// workflow's version_count (version numbers; workflows from before it are counted once).
 // Other counts (stats, unread, versions) are Query Select=COUNT over one small collection. Lists sorted by updated_at
 // read their collection (per user / project, small) and sort in memory. Cascading deletes query the children and
 // batch-delete them; a child written a moment before may still be missing from an eventually consistent index.
-import { DynamoDBClient, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
+import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo, type TaskQuery } from './repo.ts';
 import type {
   AgentControlRow,
@@ -44,7 +49,9 @@ import type {
   NotificationRow,
   ProjectRow,
   RatingRow,
+  RevisionRow,
   SessionRow,
+  TaskCallbackRow,
   TaskRow,
   TemplateCoverRow,
   UserRow,
@@ -52,7 +59,7 @@ import type {
   WorkflowRow,
   WorkflowVersionRow,
 } from './types.ts';
-import type { TaskStatus } from '@kiloframe/shared';
+import type { NodeRunState, TaskStatus } from '@kiloframe/shared';
 import {
   Expr,
   SPILL_SUFFIX,
@@ -69,13 +76,14 @@ import {
   type Item,
   type SpillStore,
 } from './dynamo-base.ts';
+import { uniqueName } from './util.ts';
 
 export { MemorySpillStore, type DynamoClient, type SpillStore } from './dynamo-base.ts';
 
 export interface DynamoRepoOptions {
   table: string;
   client?: DynamoClient;
-  /** Where fields too big for an item go; without one such a write fails (shortcut: no S3 store yet, add it with the cloud BlobStore) */
+  /** Where fields too big for an item go (cloud: S3SpillStore, spill-s3.ts); without one such a write fails */
   spill?: SpillStore;
 }
 
@@ -87,7 +95,15 @@ const BIG: Record<string, string[]> = {
   ASSET: ['text_content', 'meta_json'],
   MSG: ['content', 'meta_json'],
   UTPL: ['graph_json'],
+  REVQ: ['msg'],
 };
+/** The BIG entry of an item by its sort key */
+const kindOf = (sk: string) => (sk.startsWith('MSG#') ? 'MSG' : sk.startsWith('REVQ#') ? 'REVQ' : sk);
+interface TplEntry {
+  id: string;
+  name: string;
+  src: string | null;
+}
 const SPILL_BUDGET = 350 * 1024;
 const RETRIES = 8;
 
@@ -154,12 +170,42 @@ export class DynamoRepo implements Repo {
     return Promise.all(items.map((it) => this.rowFrom<T>(it) as Promise<T>));
   }
 
-  private async putRow(kind: string, pk: string, sk: string, row: object, keys: Record<string, string | undefined>, condition?: string) {
+  /** The item of a new row (big fields spilled) */
+  private async itemOf(kind: string, pk: string, sk: string, row: object, keys: Record<string, string | undefined>): Promise<Item> {
     const { set, refs } = await this.spillFields(kind, pk, sk, row as Record<string, unknown>);
-    await this.t.put(
-      { ...toItem(set, { PK: pk, SK: sk, ...keys }), ...toItem({}, refs), _v: { N: '0' } },
-      condition ?? 'attribute_not_exists(PK)',
-    );
+    return { ...toItem(set, { PK: pk, SK: sk, ...keys }), ...toItem({}, refs), _v: { N: '0' } };
+  }
+  private async putRow(kind: string, pk: string, sk: string, row: object, keys: Record<string, string | undefined>, condition?: string) {
+    await this.t.put(await this.itemOf(kind, pk, sk, row, keys), condition ?? 'attribute_not_exists(PK)');
+  }
+  /** A new row as a transaction step (fails when the item exists) */
+  private async putStep(
+    kind: string,
+    pk: string,
+    sk: string,
+    row: object,
+    keys: Record<string, string | undefined>,
+  ): Promise<TransactWriteItem> {
+    return {
+      Put: { TableName: this.t.name, Item: await this.itemOf(kind, pk, sk, row, keys), ConditionExpression: 'attribute_not_exists(PK)' },
+    };
+  }
+  /** Spilled fields of items that are gone */
+  private async dropSpill(items: Item[]) {
+    if (!this.t.spill) return;
+    for (const it of items)
+      for (const f of BIG[kindOf(it.SK.S!)] ?? []) await this.t.spill.delete(this.t.spillKey(it.PK.S!, it.SK.S!, f)).catch(() => {});
+  }
+  /** Run a read-then-write step until its conditions hold (another writer changed what it read: read again) */
+  private async retry<T>(what: string, step: () => Promise<T>): Promise<T> {
+    for (let round = 0; round < RETRIES; round++) {
+      try {
+        return await step();
+      } catch (e) {
+        if (!isConditionFailure(e) && !isTransactionConflict(e)) throw e;
+      }
+    }
+    throw new Error(`${what}: too many concurrent changes`);
   }
 
   /** The UpdateItem that sets `patch` (and keys), only on an existing item, plus an optional condition */
@@ -202,12 +248,7 @@ export class DynamoRepo implements Repo {
 
   /** Delete items and their spilled fields (also ones written back inline since: those objects were left behind) */
   private async deleteItems(items: Item[]) {
-    if (this.t.spill)
-      for (const it of items) {
-        const sk = it.SK.S!;
-        for (const f of BIG[sk.startsWith('MSG#') ? 'MSG' : sk] ?? [])
-          await this.t.spill.delete(this.t.spillKey(it.PK.S!, sk, f)).catch(() => {});
-      }
+    await this.dropSpill(items);
     await this.t.deleteAll(items.map((it) => ({ PK: it.PK.S!, SK: it.SK.S! })));
   }
 
@@ -302,7 +343,7 @@ export class DynamoRepo implements Repo {
       const own: Item[] = [];
       for (const kind of ['SESSION', 'NOTIF', 'AGTOK', 'CHAR', 'UTPL', 'COVERUP'])
         own.push(...(await this.t.query({ index: 'GSI1', pk: `USER#${id}#${kind}` })));
-      own.push(...(await this.t.query({ pk: `TPLCOVER#${id}` })));
+      own.push(...(await this.t.query({ pk: `TPLCOVER#${id}` })), toItem({}, { PK: `UTPLIDX#${id}`, SK: 'UTPLIDX' }));
       const name = S(u, 'username');
       if (name) own.push(toItem({}, { PK: `USERNAME#${asciiLower(name)}`, SK: 'USERNAME' }));
       await this.deleteItems([...own, u]);
@@ -340,6 +381,24 @@ export class DynamoRepo implements Repo {
     list: async () => (await this.t.query({ pk: 'SETTINGS' })).map((it) => ({ key: S(it, 'SK')!, value: S(it, 'value') ?? '' })),
     get: async (k) => S(await this.t.get('SETTINGS', k), 'value'),
     put: async (k, value, at) => this.t.put(toItem({ value, updated_at: at }, { PK: 'SETTINGS', SK: k })),
+    putIf: async (k, value, at, expected) => {
+      const e = new Expr();
+      const cond = expected === undefined ? `attribute_not_exists(${e.name('PK')})` : `${e.name('value')} = ${e.value(expected)}`;
+      try {
+        await this.t.client.send(
+          new PutItemCommand({
+            TableName: this.t.name,
+            Item: toItem({ value, updated_at: at }, { PK: 'SETTINGS', SK: k }),
+            ConditionExpression: cond,
+            ...e.parts(),
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (isConditionFailure(err)) return false;
+        throw err;
+      }
+    },
   };
 
   // ---------------- projects ----------------
@@ -466,15 +525,66 @@ export class DynamoRepo implements Repo {
     list: async (wid, limit) =>
       this.rowsFrom<WorkflowVersionRow>(await this.t.query({ index: 'GSI1', pk: `WORKFLOW#${wid}#WFVERSION`, forward: false, limit })),
     count: async (wid) => this.count('GSI1', `WORKFLOW#${wid}#WFVERSION`),
-    create: async (v) =>
-      this.putRow('WFVERSION', `WFVERSION#${v.id}`, 'WFVERSION', v, {
-        GSI1PK: `WORKFLOW#${v.workflow_id}#WFVERSION`,
-        GSI1SK: `${pad(v.created_at)}#${v.id}`,
+    // Through createNumbered too, so the workflow's version_count stays the number of its versions
+    create: async ({ name, ...v }) => void (await this.workflowVersions.createNumbered(v, () => name)),
+    createNumbered: async (v, makeName) =>
+      this.retry('workflowVersions.createNumbered', async () => {
+        const w = await this.t.get(`WORKFLOW#${v.workflow_id}`, 'WORKFLOW');
+        if (!w) throw new Error('workflow not found');
+        const cur = N(w, 'version_count');
+        // A workflow from before the counter: its versions are counted once, the counter starts from there
+        const n = (cur ?? (await this.workflowVersions.count(v.workflow_id))) + 1;
+        const name = makeName(n);
+        const e = new Expr();
+        const vc = e.name('version_count');
+        await this.t.transact([
+          await this.putStep(
+            'WFVERSION',
+            `WFVERSION#${v.id}`,
+            'WFVERSION',
+            { ...v, name },
+            {
+              GSI1PK: `WORKFLOW#${v.workflow_id}#WFVERSION`,
+              GSI1SK: `${pad(v.created_at)}#${v.id}`,
+            },
+          ),
+          {
+            Update: {
+              TableName: this.t.name,
+              Key: key(`WORKFLOW#${v.workflow_id}`, 'WORKFLOW'),
+              UpdateExpression: `SET ${vc} = ${e.value(n)}`,
+              ConditionExpression:
+                cur === undefined ? `attribute_exists(${e.name('PK')}) AND attribute_not_exists(${vc})` : `${vc} = ${e.value(cur)}`,
+              ...e.parts(),
+            },
+          },
+        ]);
+        return name;
       }),
-    delete: async (id, wid) => {
-      const v = await this.t.get(`WFVERSION#${id}`, 'WFVERSION');
-      if (v && S(v, 'workflow_id') === wid) await this.deleteItems([v]);
-    },
+    delete: async (id, wid) =>
+      this.retry('workflowVersions.delete', async () => {
+        const v = await this.t.get(`WFVERSION#${id}`, 'WFVERSION');
+        if (!v || S(v, 'workflow_id') !== wid) return;
+        const w = await this.t.get(`WORKFLOW#${wid}`, 'WORKFLOW');
+        // shortcut: a workflow without the counter yet (from before it) only loses the version; its first numbered
+        // save counts what is left
+        if (N(w, 'version_count') === undefined) return this.deleteItems([v]);
+        const e = new Expr();
+        const vc = e.name('version_count');
+        await this.t.transact([
+          { Delete: { TableName: this.t.name, Key: key(`WFVERSION#${id}`, 'WFVERSION'), ConditionExpression: 'attribute_exists(PK)' } },
+          {
+            Update: {
+              TableName: this.t.name,
+              Key: key(`WORKFLOW#${wid}`, 'WORKFLOW'),
+              UpdateExpression: `ADD ${vc} ${e.value(-1)}`,
+              ConditionExpression: `attribute_exists(${vc})`,
+              ...e.parts(),
+            },
+          },
+        ]);
+        await this.dropSpill([v]);
+      }),
   };
 
   // ---------------- tasks ----------------
@@ -570,6 +680,23 @@ export class DynamoRepo implements Repo {
         }
       }
       return false;
+    },
+    setNodeState: async (id, nodeId, state, opts) => {
+      // node_states_json is one attribute (and may be spilled): read, merge, write back only if no one wrote in between
+      for (let round = 0; round < RETRIES * 4; round++) {
+        const it = await this.taskItem(id);
+        if (!it) return undefined;
+        const row = (await this.rowFrom<TaskRow>(it))!;
+        if (opts?.whileRunning && row.status !== 'running') return undefined;
+        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        const v = N(it, '_v');
+        // _v moves with every write of the item, the status included
+        const unchanged = (e: Expr) => (v === undefined ? `attribute_not_exists(${e.name('_v')})` : `${e.name('_v')} = ${e.value(v)}`);
+        if (await this.update('TASK', `TASK#${id}`, 'TASK', { node_states_json: JSON.stringify(states) }, { condition: unchanged }))
+          return states;
+        await new Promise((r) => setTimeout(r, 10 + Math.random() * 20 * (round + 1)));
+      }
+      throw new Error(`tasks.setNodeState(${id}, ${nodeId}): too many concurrent writers`);
     },
     claimNextQueued: async (t) => {
       for (let round = 0; round < RETRIES; round++) {
@@ -1031,16 +1158,100 @@ export class DynamoRepo implements Repo {
     get: async (id) => this.rowFrom<UserTemplateRow>(await this.t.get(`UTPL#${id}`, 'UTPL')),
     listByUser: async (userId) =>
       byUpdatedDesc(await this.rowsFrom<UserTemplateRow>(await this.t.query({ index: 'GSI1', pk: `USER#${userId}#UTPL` }))),
-    create: async (t) =>
-      this.putRow('UTPL', `UTPL#${t.id}`, 'UTPL', t, { GSI1PK: `USER#${t.user_id}#UTPL`, GSI1SK: `${pad(t.created_at)}#${t.id}` }),
+    create: async (t) => void (await this.tplCreate(t)),
+    createUnique: async (t, o) => this.tplCreate(t, o),
     update: async (id, patch) => void (await this.update('UTPL', `UTPL#${id}`, 'UTPL', patch)),
-    delete: async (id, userId) => {
-      const it = await this.t.get(`UTPL#${id}`, 'UTPL');
-      if (!it || S(it, 'user_id') !== userId) return false;
-      await this.deleteItems([it]);
-      return true;
-    },
+    updateUnique: async (id, patch, o) =>
+      this.retry('userTemplates.updateUnique', async () => {
+        const it = await this.t.get(`UTPL#${id}`, 'UTPL');
+        if (!it) return undefined;
+        const userId = S(it, 'user_id')!;
+        const cur = S(it, 'name') ?? '';
+        const { entries, v } = await this.tplIndex(userId);
+        let name = patch.name;
+        if (name !== undefined) {
+          const taken = new Set(entries.filter((x) => x.id !== id).map((x) => x.name));
+          name = taken.has(name) && o.keepNameOnClash ? cur : uniqueName(taken, name, o.nameMax);
+        }
+        const src =
+          'source_workflow_id' in patch ? (patch.source_workflow_id ?? null) : ((fromAttr(it.source_workflow_id) as string | null) ?? null);
+        const mine: TplEntry = { id, name: name ?? cur, src };
+        const next = [...entries.filter((x) => x.id !== id), mine];
+        await this.t.transact([
+          { Update: await this.updateInput('UTPL', `UTPL#${id}`, 'UTPL', { ...patch, ...(name !== undefined ? { name } : {}) }) },
+          this.tplIndexPut(userId, next, v),
+        ]);
+        return mine.name;
+      }),
+    delete: async (id, userId) =>
+      this.retry('userTemplates.delete', async () => {
+        const it = await this.t.get(`UTPL#${id}`, 'UTPL');
+        if (!it || S(it, 'user_id') !== userId) return false;
+        const { entries, v } = await this.tplIndex(userId);
+        await this.t.transact([
+          { Delete: { TableName: this.t.name, Key: key(`UTPL#${id}`, 'UTPL'), ConditionExpression: 'attribute_exists(PK)' } },
+          this.tplIndexPut(
+            userId,
+            entries.filter((x) => x.id !== id),
+            v,
+          ),
+        ]);
+        await this.dropSpill([it]);
+        return true;
+      }),
   };
+
+  /**
+   * A user's templates as one item (ids, names, source canvases), read consistently and replaced under a version
+   * check with each template write: unique names and the per-user limit hold across instances, which a check over
+   * the eventually consistent user index could not promise.
+   */
+  private async tplIndex(userId: string): Promise<{ entries: TplEntry[]; v: number | undefined }> {
+    const it = await this.t.get(`UTPLIDX#${userId}`, 'UTPLIDX');
+    if (it) return { entries: JSON.parse(S(it, 'entries') ?? '[]') as TplEntry[], v: N(it, '_v') ?? 0 };
+    // shortcut: templates from before the index item are read once from the user's (eventually consistent) index;
+    // the first template write stores the item
+    const rows = await this.rowsFrom<UserTemplateRow>(await this.t.query({ index: 'GSI1', pk: `USER#${userId}#UTPL` }));
+    return { entries: rows.map((r) => ({ id: r.id, name: r.name, src: r.source_workflow_id ?? null })), v: undefined };
+  }
+  private tplIndexPut(userId: string, entries: TplEntry[], v: number | undefined): TransactWriteItem {
+    const e = new Expr();
+    return {
+      Put: {
+        TableName: this.t.name,
+        Item: {
+          ...toItem({ entries: JSON.stringify(entries) }, { PK: `UTPLIDX#${userId}`, SK: 'UTPLIDX' }),
+          _v: { N: String((v ?? 0) + 1) },
+        },
+        ConditionExpression: v === undefined ? `attribute_not_exists(${e.name('PK')})` : `${e.name('_v')} = ${e.value(v)}`,
+        ...e.parts(),
+      },
+    };
+  }
+  /** Create a template and its index entry; with `o` the name is made unique and the limit / same canvas checked */
+  private tplCreate(t: UserTemplateRow, o?: { max: number; nameMax: number }) {
+    return this.retry('userTemplates.create', async () => {
+      const { entries, v } = await this.tplIndex(t.user_id);
+      let name = t.name;
+      if (o) {
+        const same = t.source_workflow_id ? entries.find((x) => x.src === t.source_workflow_id) : undefined;
+        if (same) return { existing: same.id };
+        name = uniqueName(new Set(entries.map((x) => x.name)), t.name, o.nameMax);
+        if (entries.length >= o.max) return 'limit' as const;
+      }
+      await this.t.transact([
+        await this.putStep(
+          'UTPL',
+          `UTPL#${t.id}`,
+          'UTPL',
+          { ...t, name },
+          { GSI1PK: `USER#${t.user_id}#UTPL`, GSI1SK: `${pad(t.created_at)}#${t.id}` },
+        ),
+        this.tplIndexPut(t.user_id, [...entries, { id: t.id, name, src: t.source_workflow_id ?? null }], v),
+      ]);
+      return { id: t.id, name };
+    });
+  }
 
   templateCovers: Repo['templateCovers'] = {
     listByUser: async (userId) =>
@@ -1073,7 +1284,64 @@ export class DynamoRepo implements Repo {
         GSI2SK: `${pad(c.created_at)}#${c.id}`,
       }),
     update: async (id, patch) => void (await this.update('CHAR', `CHAR#${id}`, 'CHAR', patch)),
+    setImages: async (id, expected, images, at) =>
+      this.update(
+        'CHAR',
+        `CHAR#${id}`,
+        'CHAR',
+        { images_json: images, updated_at: at },
+        { condition: (e) => `${e.name('images_json')} = ${e.value(expected)}` },
+      ),
     delete: async (id) => this.t.deleteAll([{ PK: `CHAR#${id}`, SK: 'CHAR' }]),
+  };
+
+  // ---------------- queued film changes (in the chat's partition: they go with it) ----------------
+
+  private revisionItems(chatId: string) {
+    return this.t.query({ pk: `CHAT#${chatId}`, sk: { prefix: 'REVQ#' } });
+  }
+  revisions: Repo['revisions'] = {
+    push: async (r, keep) => {
+      await this.putRow('REVQ', `CHAT#${r.chat_id}`, `REVQ#${pad(r.created_at)}#${nextSeq()}#${r.id}`, r, {});
+      const items = await this.revisionItems(r.chat_id);
+      if (items.length > keep) await this.deleteItems(items.slice(0, items.length - keep));
+    },
+    list: async (chatId) => this.rowsFrom<RevisionRow>(await this.revisionItems(chatId)),
+    take: async (chatId) => {
+      const out: RevisionRow[] = [];
+      for (const it of await this.revisionItems(chatId)) {
+        const row = (await this.rowFrom<RevisionRow>(it))!;
+        try {
+          // Only the caller whose delete removed the item gets the change
+          await this.t.client.send(
+            new DeleteItemCommand({ TableName: this.t.name, Key: key(it.PK.S!, it.SK.S!), ConditionExpression: 'attribute_exists(PK)' }),
+          );
+        } catch (e) {
+          if (isConditionFailure(e)) continue;
+          throw e;
+        }
+        await this.dropSpill([it]);
+        out.push(row);
+      }
+      return out;
+    },
+    clear: async (chatId) => this.deleteItems(await this.revisionItems(chatId)),
+  };
+
+  taskCallbacks: Repo['taskCallbacks'] = {
+    put: async (c) =>
+      this.t.put({
+        ...toItem(c, { PK: `TASKCB#${c.inference_id}`, SK: 'TASKCB' }),
+        expiresAt: { N: String(Math.ceil(c.expires_at / 1000)) },
+      }),
+    take: async (inferenceId, at) => {
+      const r = await this.t.client.send(
+        new DeleteItemCommand({ TableName: this.t.name, Key: key(`TASKCB#${inferenceId}`, 'TASKCB'), ReturnValues: 'ALL_OLD' }),
+      );
+      const row = r.Attributes ? rowOf<TaskCallbackRow>(r.Attributes) : undefined;
+      // TTL deletion lags: an expired row is gone now, but it does not count
+      return row && row.expires_at >= at ? row : undefined;
+    },
   };
 
   agentTokens: Repo['agentTokens'] = {

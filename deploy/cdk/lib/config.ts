@@ -31,10 +31,21 @@ export interface KiloframeConfig {
   certificateArn?: string;
   /** Container image of the API (Fastify behind the Lambda Web Adapter), arm64. */
   apiImageUri: string;
+  /** Container image of the task Lambdas (server/lambda/Dockerfile, target `tasks`), arm64. */
+  tasksImageUri: string;
+  /** Container image of the media Lambdas (media/Dockerfile: server code + ffmpeg), arm64: upload ingest and media ops. */
+  mediaImageUri: string;
   /** Container image of the agent for AgentCore Runtime, arm64. The runtime is only declared when it is set. */
   agentImageUri?: string;
   /** PEM public key of the CloudFront key pair that signs the /media/* cookies. */
   mediaPublicKeyPem: string;
+  /**
+   * Secrets Manager name of the matching PEM private key (the API signs cookies and upload URLs with it). The stack
+   * creates the secret with a placeholder value; put the key in it before the first sign-in (README).
+   */
+  mediaPrivateKeySecretName: string;
+  /** Hours the /media/* signed cookies are valid (the web app renews them before then). */
+  mediaCookieHours: number;
   /** ID of the AWS-managed S3 prefix list in the deployment Region (render subnet egress). */
   s3PrefixListId: string;
   /** Cognito Hosted UI domain prefix (<prefix>.auth.<region>.amazoncognito.com): cloud sign-in goes through it. */
@@ -145,8 +156,12 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     domainName,
     certificateArn,
     apiImageUri: need('apiImageUri'),
+    tasksImageUri: need('tasksImageUri'),
+    mediaImageUri: need('mediaImageUri'),
     agentImageUri: get('agentImageUri'),
     mediaPublicKeyPem,
+    mediaPrivateKeySecretName: get('mediaPrivateKeySecretName') ?? 'kiloframe/media/cloudfront-private-key',
+    mediaCookieHours: int(get, 'mediaCookieHours', 4, 1, 24, errors),
     s3PrefixListId,
     cognitoDomainPrefix,
     cognitoAdminGroup,

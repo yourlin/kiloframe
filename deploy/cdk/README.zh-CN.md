@@ -9,7 +9,7 @@
 - **网络**：VPC，三层子网：公有（只放 NAT）、私有（API、Agent、任务 Lambda、内部 ALB）、隔离（渲染 Lambda，没有 NAT 路由）。S3、DynamoDB 走网关端点；`sagemaker.api`、`sagemaker.runtime`、`bedrock-runtime`、`bedrock-agentcore`、`secretsmanager`、`sqs`、`sts`、`logs`、`monitoring`、`states` 开接口端点（可配置）。
 - **数据**：DynamoDB 单表（`PK`/`SK`，索引 `GSI1`–`GSI3`（`GSI<n>PK`/`GSI<n>SK`），TTL 属性 `expiresAt`，按需计费，PITR），资源策略拒绝不经本 VPC DynamoDB 网关端点的数据访问。主桶（项目媒体）、前端桶、SaaS 参考图外发桶。
 - **入口**：CloudFront：`/*` 前端桶（OAC）；`/api/*` 经 VPC Origin 到内部 ALB（不缓存，转发全部请求头，含 Cookie 和 Authorization）；`/media/*` 主桶（OAC，要求签名 Cookie，响应头加 `nosniff` 和 `CSP: sandbox`）。WAF WebACL（AWS 托管规则 + 按 IP 限速）。Cognito 用户池和 App Client。
-- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda（隔离子网，只能出站到 S3 前缀列表），Step Functions 骨架。
+- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda（隔离子网，只能出站到 S3 前缀列表），任务状态机（Step Functions）和它的步骤 Lambda。
 - **Agent**：设置了 `agentImageUri` 时声明 AgentCore Runtime（aws-cdk-lib 里的 L1 `CfnRuntime`），VPC 网络模式。
 
 Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront 作用域的 WebACL 只能建在 AWS 为 CloudFront 全局资源指定的区域（见 AWS WAF 开发者指南），CDK 会检查。`region` 和 `wafRegion` 相同时 WebACL 放进 `Kiloframe`，不生成 `KiloframeWaf`；给了 `webAclArn` 就不建 WAF。跨区域的值用 `Fn::GetStackOutput` 传，不用自定义资源。
@@ -18,8 +18,8 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 用 CDK context（`-c key=value`）或环境变量 `KILOFRAME_CDK_<大写下划线形式>`（如 `mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`）传入。缺少或格式不对时 synth 失败，并一次列出所有问题。完整说明见 [README.md](README.md#parameters)。
 
-必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
-选填：`webAclArn`、`agentImageUri`、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
+必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
+选填：`webAclArn`、`agentImageUri`、`mediaPrivateKeySecretName`（签名私钥的 Secrets Manager 名字，默认 `kiloframe/media/cloudfront-private-key`，由 stack 创建）、`mediaCookieHours`（签名 Cookie 有效小时数，1–24，默认 4）、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
 
 ## 部署步骤（由你执行）
 
@@ -34,7 +34,12 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
    docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile -t kiloframe-api:<tag> --load .
    ```
 
-   `--provenance=false` 让推上去的是单个镜像清单，Lambda 能直接用。
+   `--provenance=false` 让推上去的是单个镜像清单，Lambda 能直接用。任务 Lambda（状态机的步骤、SageMaker 通知）用同一个
+   Dockerfile 的 `tasks` 目标：代码相同，不带 Web Adapter。推到单独的仓库（`kiloframe-tasks`），作为 `tasksImageUri` 传入：
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile --target tasks -t kiloframe-tasks:<tag> --load .
+   ```
 
 3. **推送**：
 
@@ -45,9 +50,9 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
    ```
 
    每次构建用新 tag（或推送后的 `@sha256:` 摘要）作 `apiImageUri`：Lambda 在函数更新时才解析镜像，沿用旧 tag 不会换上新镜像。
-   有 Agent 镜像的话同样推。
+   有 Agent 镜像的话同样推。媒体镜像也同样构建和推送（`docker buildx build --platform linux/arm64 --provenance=false -f media/Dockerfile -t kiloframe-media:<tag> --load .`，ECR 仓库 `kiloframe-media`），作 `mediaImageUri`。
 
-4. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`；`media.key` 放进 Secrets Manager 给 API 签 Cookie，不要提交到仓库。
+4. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`。第一次部署后把 `media.key` 写进 stack 建好的 secret（输出 `MediaSigningKeySecretArn`，初始是随机占位值）：`aws secretsmanager put-secret-value --secret-id <arn> --secret-string file://media.key`。API 用它签 Cookie 和上传 URL，不要提交到仓库。
 5. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。
 6. **证书**（只在用自定义域名时）：在 CloudFront 所需区域的 ACM 申请或导入并完成验证。
 7. **Bootstrap** 两个区域各一次：`pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`。
@@ -99,6 +104,13 @@ Cognito 会把临时密码发到邮箱；打开 Studio 点「登录」，在 Hos
 - **前端路由**：默认行为上的 CloudFront Function 把没有文件扩展名的路径改写成 `/index.html`。`/api/*` 和 `/media/*` 不受影响；没有用分发级的错误响应，否则它们的 404 也会变成前端页面。
 - 云上模式 API 不挂载前端和 `/media/*`，也不启动后台工作（任务恢复、部署续跑、空闲缩容、SQS 循环、默认管理员账号）；各自由谁接管见 `server/src/app.ts` 的 `startup`。
 
+### 媒体（`/media/*`）
+
+- **读取**：CloudFront 从主桶的 `media/<key>`（OAC）提供 `/media/<key>`，必须带有效的 CloudFront 签名（受信任密钥组）。API 先自己校验权限，再按前缀下发签名 Cookie（自定义策略，RSA-SHA256，`CloudFront-Hash-Algorithm=SHA256`），每个前缀一组、`Path=/media/<前缀>`：取项目列表时发 `u/<userId>/`，前端打开项目时发 `p/<projectId>/`（`POST /api/media/cookies`），管理员另有 `admin/`。多个项目的 Cookie 同时存在，每个请求只带自己前缀那一组。是会话 Cookie，有效期 `mediaCookieHours`，前端在过期前 10 分钟续期。下载在 URL 上加 `response-content-disposition`，这是 `/media/*` 缓存策略唯一转发的查询参数。
+- **上传**：`POST /api/uploads` 登记文件（权限、扩展名白名单、大小上限），返回只对 `/media/<前缀>/uploads/<id>/file.<ext>` 这一个对象有效的签名 URL（固定策略），浏览器 PUT 到这里。OAC 对 PUT 和 GET 一样做 SigV4 签名（S3 源不需要浏览器带 `x-amz-content-sha256`，Lambda URL 源才需要），桶策略允许本分发写入。`/media/*` 上有一个 CloudFront Function：GET、HEAD 放行，PUT 只放行带签名 URL 参数、路径是上传位置的请求；否则读取用的项目 Cookie 覆盖整个项目前缀，持有者能覆盖项目里的文件。其他方法（DELETE、POST 等）一律拒绝。签名 URL 限制不了大小，由入库再检查。
+- **入库**：S3 → EventBridge 的 `Object Created`（`media/{p,u}/*/uploads/*/file.*`）触发 Ingest Lambda：没有登记、扩展名不符、超过大小上限、ffprobe 认不出扩展名对应的格式，都删除。素材上传复制成旁边的 `media.<ext>`（Content-Type 按扩展名；MP4 / MOV 用 `+faststart` 只换封装），生成缩略图、读媒体信息、建素材；前端轮询 `GET /api/uploads/status`。封面、海报和 muser 项目由使用它的接口收尾（传 `{ uploadId }`）。
+- **媒体操作**：API 镜像没有 ffmpeg，媒体信息、缩略图兜底、视频封面、截帧改为同步调用 MediaOps Lambda（同一个镜像，`KILOFRAME_MEDIA_FUNCTION`）。两个媒体 Lambda 都只能写 `media/` 和 `repo/`，只能删上传目录里的对象。
+
 删除 stack 时保留表、主桶、前端桶和用户池；表还开了删除保护。
 
 ## 不需要 AWS 的检查
@@ -111,10 +123,11 @@ pnpm --filter @kiloframe/cdk synth:ci   # 用假参数 synth，不需要凭证
 
 ## 还没做的
 
-- **API Lambda 的过渡状态**：DynamoDB 仓储接入之前，每个 Lambda 实例在 `/tmp/kiloframe` 用自己的 SQLite（实例之间不共享，回收即丢失），工作流任务仍在发起它的实例里执行（阶段 4 交给 Step Functions）。冷启动时 `registerMotionRoutes` 还会把动画字体和 muser 引擎下载到 `/tmp`（约 135 MB，经 NAT）。在请求里直接跑 ffmpeg 的接口（`GET /api/assets/:id/media-info`、`GET /api/assets/:id/thumb`、`POST /api/assets/:id/poster`、`POST /api/projects/:pid/frame`）在 API 镜像里会失败（镜像没有 ffmpeg）。
+- **API Lambda**：数据在 DynamoDB 里，所有实例共享。API 镜像里没有 ffmpeg：上传入库、缩略图、媒体信息、封面、截帧都在媒体 Lambda 里做；云上也不再预取动画字体和 muser。
 
 - **NAT 出站域名白名单**：目前经 NAT 的出站不受限。计划在私有子网和 NAT 之间加 AWS Network Firewall，用 `egressAllowedDomains`（Hugging Face、SaaS 厂商、网页抓取）生成有状态域名列表规则组；需要防火墙子网和按可用区改路由，等能实测时再加。
-- **处理函数**：入库、通知、定时、渲染 Lambda 目前是占位代码（`index.ingest`、`index.notify`、`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。状态机目前是 `Pass → Succeed`。
+- **处理函数**：定时、渲染 Lambda 目前是占位代码（`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。
+- **任务**：状态机（`server/src/sfn/definition.ts`）按拓扑层运行任务的节点，每个节点在步骤 Lambda 里执行（最长 15 分钟）。SageMaker 异步节点提交后就返回，收到 SNS 通知后再取结果，所以 Endpoint 的异步通知要配到输出 `InferenceResultsTopicArn`。需要 ffmpeg、人工审核、长时间渲染或外部服务自己轮询的节点暂时放不进一个步骤（见 `server/src/sfn/step.ts`）。
 - **ALB 监听**是 80 端口 HTTP，只允许 VPC 网段访问（CloudFront VPC Origin 的网卡在 VPC 里）。有私有证书后再加 HTTPS 监听。
 - **媒体 key 布局**：CloudFront 把 `/media/<key>` 原样转给 S3，对应的对象 key 是 `media/<key>`，所以云上 BlobStore 要把 key 存在 `media/` 下。`exports/` 下的对象 1 天后删除；按项目的导出 `media/p/<projectId>/exports/` 要在写入时打标签 `kiloframe:expire=1d` 才会 1 天删除（S3 生命周期前缀匹配不了 key 中间的部分）。
 - **WAF**：通用规则集里的 `SizeRestrictions_BODY` 只计数不拦截，否则大文件经 `/media/*` 上传会被挡。

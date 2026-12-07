@@ -4,7 +4,7 @@
  */
 import type { ModuleKind, WorkflowGraph } from '@kiloframe/shared';
 import { NODE_TYPES, defaultWorkflowCover } from '@kiloframe/shared';
-import { repo, json, now, uid, serialized, type UserTemplateRow as Row } from './repo/index.ts';
+import { repo, json, now, uid, type UserTemplateRow as Row } from './repo/index.ts';
 import { templatesFor, type Template, type WizardField } from './templates.ts';
 import { ll, userIdLang } from './lang.ts';
 
@@ -105,20 +105,21 @@ export class TemplateError extends Error {
  * Create or update one of your own templates. Matches only by id or source canvas (saving the same canvas repeatedly updates that one);
  * a canvas opened from a template is a new canvas, so saving it creates a new template and leaves the original untouched.
  */
-export function saveTemplate(
+export async function saveTemplate(
   userId: string,
   body: { id?: string; name?: string; description?: string; icon?: string; graph: WorkflowGraph; sourceWorkflowId?: string },
 ): Promise<string> {
-  // Unique names and the per-user limit are read, then written: one save per user at a time
-  return serialized(`templates:${userId}`, async () => {
-    const name = String(body.name ?? '')
-      .trim()
-      .slice(0, NAME_MAX);
-    if (!name) throw new TemplateError(400, 'template name is required');
-    if (!body.graph?.nodes?.length) throw new TemplateError(400, 'template needs at least one node');
-    const graph = JSON.stringify(templateGraph(body.graph));
-    const description = String(body.description ?? '').slice(0, DESC_MAX);
-    const icon = String(body.icon ?? '').slice(0, 8);
+  const name = String(body.name ?? '')
+    .trim()
+    .slice(0, NAME_MAX);
+  if (!name) throw new TemplateError(400, 'template name is required');
+  if (!body.graph?.nodes?.length) throw new TemplateError(400, 'template needs at least one node');
+  const graph = JSON.stringify(templateGraph(body.graph));
+  const description = String(body.description ?? '').slice(0, DESC_MAX);
+  const icon = String(body.icon ?? '').slice(0, 8);
+  // Unique names, the per-user limit and "one template per source canvas" are checked by the repository in the same
+  // step as the write (two saves at once, on any instance, cannot both take a name or the last place)
+  for (let round = 0; round < 3; round++) {
     const mine = await repo.userTemplates.listByUser(userId);
     // Only "the same template" (id) or "the same source canvas" updates an existing template; a canvas opened from a template is new,
     // and its name may equal the original's, but a name clash must never overwrite the original -> on a clash, save a copy with an auto-numbered name
@@ -129,43 +130,42 @@ export function saveTemplate(
         : undefined;
     if (body.id && !existing) throw new TemplateError(404, 'template not found');
     if (existing) {
-      await repo.userTemplates.update(existing.id, {
-        name: uniqueName(mine, name, existing.id),
-        description: description || existing.description,
-        icon: icon || existing.icon,
-        graph_json: graph,
-        source_workflow_id: body.sourceWorkflowId ?? existing.source_workflow_id,
-        updated_at: now(),
-      });
+      const stored = await repo.userTemplates.updateUnique(
+        existing.id,
+        {
+          name,
+          description: description || existing.description,
+          icon: icon || existing.icon,
+          graph_json: graph,
+          source_workflow_id: body.sourceWorkflowId ?? existing.source_workflow_id,
+          updated_at: now(),
+        },
+        { nameMax: NAME_MAX },
+      );
+      if (stored === undefined) throw new TemplateError(404, 'template not found');
       return existing.id;
     }
-    const finalName = uniqueName(mine, name);
-    if (mine.length >= MAX_PER_USER) throw new TemplateError(400, `template limit reached (${MAX_PER_USER})`);
-    const id = `u:${uid()}`;
-    await repo.userTemplates.create({
-      id,
-      user_id: userId,
-      name: finalName,
-      description,
-      icon,
-      graph_json: graph,
-      source_workflow_id: body.sourceWorkflowId ?? null,
-      cover_url: null,
-      created_at: now(),
-      updated_at: now(),
-    });
-    return id;
-  });
-}
-
-function uniqueName(mine: Row[], name: string, exceptId?: string) {
-  const taken = (n: string) => mine.some((r) => r.name === n && r.id !== (exceptId ?? ''));
-  if (!taken(name)) return name;
-  for (let i = 2; i < 1000; i++) {
-    const n = `${name.slice(0, NAME_MAX - 6)}（${i}）`;
-    if (!taken(n)) return n;
+    const made = await repo.userTemplates.createUnique(
+      {
+        id: `u:${uid()}`,
+        user_id: userId,
+        name,
+        description,
+        icon,
+        graph_json: graph,
+        source_workflow_id: body.sourceWorkflowId ?? null,
+        cover_url: null,
+        created_at: now(),
+        updated_at: now(),
+      },
+      { max: MAX_PER_USER, nameMax: NAME_MAX },
+    );
+    if (made === 'limit') throw new TemplateError(400, `template limit reached (${MAX_PER_USER})`);
+    if ('id' in made) return made.id;
+    // Another save of the same canvas made its template first: update that one
+    body = { ...body, id: made.existing };
   }
-  return `${name.slice(0, NAME_MAX - 10)}（${Date.now() % 100000}）`;
+  throw new TemplateError(409, 'template changed while saving, try again');
 }
 
 export async function deleteTemplate(userId: string, id: string) {
@@ -188,17 +188,23 @@ export async function autoSaveFromWorkflow(userId: string, workflowId: string, n
 }
 
 /** After any canvas change (auto-save), sync the template saved from this canvas (update existing only, never create). */
-export function syncTemplateFromWorkflow(userId: string, workflowId: string, name: string, graph: WorkflowGraph): Promise<string | null> {
-  return serialized(`templates:${userId}`, async () => {
-    const mine = await repo.userTemplates.listByUser(userId);
-    const r = mine.find((x) => x.source_workflow_id === workflowId);
-    if (!r || !graph.nodes.length) return null;
-    const clash = mine.some((x) => x.name === name && x.id !== r.id);
-    await repo.userTemplates.update(r.id, {
-      name: clash || !name.trim() ? r.name : name.trim().slice(0, NAME_MAX),
+export async function syncTemplateFromWorkflow(
+  userId: string,
+  workflowId: string,
+  name: string,
+  graph: WorkflowGraph,
+): Promise<string | null> {
+  const r = (await repo.userTemplates.listByUser(userId)).find((x) => x.source_workflow_id === workflowId);
+  if (!r || !graph.nodes.length) return null;
+  // A name another template has keeps the old name (no numbered copy on every autosave)
+  const stored = await repo.userTemplates.updateUnique(
+    r.id,
+    {
+      ...(name.trim() ? { name: name.trim().slice(0, NAME_MAX) } : {}),
       graph_json: JSON.stringify(templateGraph(graph)),
       updated_at: now(),
-    });
-    return r.id;
-  });
+    },
+    { nameMax: NAME_MAX, keepNameOnClash: true },
+  );
+  return stored === undefined ? null : r.id;
 }

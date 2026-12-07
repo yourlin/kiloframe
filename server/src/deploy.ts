@@ -38,7 +38,7 @@ import { emit } from './events.ts';
 import { scheduler } from './scheduler.ts';
 import { smClient } from './providers/aws.ts';
 import { repo } from './repo/index.ts';
-import { blobs } from './blob.ts';
+import { localBlobs } from './blob.ts';
 
 /**
  * One-click deploy: runs the deploy scripts under sagemaker/ (Python + boto3) in the background, streams logs,
@@ -88,10 +88,11 @@ const jobs = new Map<string, DeployJob>();
 // ---- Job persistence: after a restart we know which deploys were interrupted and adopt/resume them ----
 const JOBS_FILE = path.join(DATA_DIR, 'deploy-jobs.json');
 // Full logs of failed jobs are kept for 3 days as admin-only blobs (admin/deploy-logs/<jobId>.log), then cleaned up;
-// new jobs never evict them. Admins download them from the job's logUrl (/media/admin/...).
+// new jobs never evict them. Admins download them from the job's logUrl (/media/admin/...). One-click deploys run on this
+// machine only (the cloud API has no Python), so the logs are local files.
 export const FAILED_LOG_RETENTION_MS = 3 * 24 * 3600 * 1000;
 const LOG_PREFIX = 'admin/deploy-logs';
-const LOG_DIR = blobs.localPath(LOG_PREFIX);
+const LOG_DIR = localBlobs.pathOf(LOG_PREFIX);
 // Logs from before they were blobs (data/deploy-logs/): moved once
 const LEGACY_LOG_DIR = path.join(DATA_DIR, 'deploy-logs');
 if (fs.existsSync(LEGACY_LOG_DIR) && !fs.existsSync(LOG_DIR))
@@ -107,7 +108,7 @@ const logKey = (id: string) => (/^[0-9a-f-]{36}$/.test(id) ? `${LOG_PREFIX}/${id
 /** Download URL of a failed job's full log (admins only), or undefined when the job has none */
 export function failedLogUrl(id: string) {
   const key = logKey(id);
-  return key && blobs.exists(key) ? blobs.url(key, { download: `kiloframe-deploy-${id}.log` }) : undefined;
+  return key && localBlobs.statSync(key) ? localBlobs.url(key, { download: `kiloframe-deploy-${id}.log` }) : undefined;
 }
 function writeFailedLog(j: DeployJob) {
   try {
@@ -116,7 +117,7 @@ function writeFailedLog(j: DeployJob) {
       `# error: ${j.error ?? ''}`,
       j.hint ? `# hint: ${j.hint}` : '',
     ];
-    blobs.put(logKey(j.id)!, [...head.filter(Boolean), '', ...j.logs].join('\n'));
+    localBlobs.putSync(logKey(j.id)!, [...head.filter(Boolean), '', ...j.logs].join('\n'));
   } catch {
     /* ignore */
   }

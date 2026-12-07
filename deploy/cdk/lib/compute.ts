@@ -1,13 +1,15 @@
-import { Aws, Duration } from 'aws-cdk-lib';
+import { ArnFormat, Aws, Duration, RemovalPolicy, Size, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as elbv2Targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as events from 'aws-cdk-lib/aws-events';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEvents from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as snsSubs from 'aws-cdk-lib/aws-sns-subscriptions';
@@ -17,6 +19,8 @@ import { Construct } from 'constructs';
 import type { KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 import type { Network } from './network.ts';
+// The state machine is the server's own definition (dependency-free), so the server tests run the same one
+import { workflowDefinition } from '../../../server/src/sfn/definition.ts';
 
 /** Port the Fastify server listens on inside the API image (AWS_LWA_PORT: the adapter and the server both read it). */
 export const API_PORT = 8080;
@@ -35,27 +39,40 @@ export function parseEcrImageUri(uri: string): { account: string; region: string
   return { account: m[1], region: m[2], repository: m[3], tagOrDigest: m[4] ?? m[5] };
 }
 
-function ecrCode(scope: Construct, id: string, uri: string): lambda.Code {
+/** Code from an ECR image; `cmd` overrides the image's CMD (the handler, for Lambda base images) */
+function ecrCode(scope: Construct, id: string, uri: string, cmd?: string[]): lambda.Code {
   const p = parseEcrImageUri(uri);
   const repo = ecr.Repository.fromRepositoryAttributes(scope, id, {
     repositoryName: p.repository,
     repositoryArn: `arn:${Aws.PARTITION}:ecr:${p.region}:${p.account}:repository/${p.repository}`,
   });
-  return lambda.Code.fromEcrImage(repo, { tagOrDigest: p.tagOrDigest });
+  return lambda.Code.fromEcrImage(repo, { tagOrDigest: p.tagOrDigest, cmd });
 }
+
+/** Handlers of the media image (media/Dockerfile, server/lambda/media.mjs) */
+export const MEDIA_HANDLERS = { ingest: 'server/lambda/media.ingest', ops: 'server/lambda/media.ops' };
+/** S3 keys a browser PUTs a direct upload to (server/src/uploads.ts): the only keys the ingest rule fires on */
+export const UPLOAD_KEY_PATTERNS = ['media/p/*/uploads/*/file.*', 'media/u/*/uploads/*/file.*'];
 
 /** Placeholder handler: logs the event. Replaced by real code when each piece is built (stages 1-4b). */
 const placeholder = (handler: string) =>
   lambda.Code.fromInline(`exports.${handler} = async (event) => { console.log(JSON.stringify(event)); return {}; };`);
 
+/** Longest step Lambda run (Lambda's limit): a node that runs longer inside the step fails (see the PR / README) */
+export const STEP_TIMEOUT = Duration.minutes(15);
+
 /**
  * Lambdas (all arm64, all inside the VPC, none with a Function URL), the internal ALB in front of the API Lambda,
- * the Step Functions skeleton, the SNS/SQS path of SageMaker async results, and the scheduled Lambda.
+ * the task state machine with its step Lambda, the SNS/SQS path of SageMaker async results, and the scheduled Lambda.
  */
 export class Compute extends Construct {
   readonly api: lambda.Function;
   readonly ingest: lambda.Function;
+  readonly mediaOps: lambda.Function;
+  /** PEM private key of the /media/* signing key pair (the operator puts it in; see README) */
+  readonly mediaSigningKey: secretsmanager.Secret;
   readonly notify: lambda.Function;
+  readonly step: lambda.Function;
   readonly scheduled: lambda.Function;
   readonly render: lambda.Function;
   readonly alb: elbv2.ApplicationLoadBalancer;
@@ -82,13 +99,55 @@ export class Compute extends Construct {
     const inVpc = { vpc, vpcSubnets: network.privateSubnets, securityGroups: [appSg] };
     const fnBase = { architecture: lambda.Architecture.ARM_64, runtime: lambda.Runtime.NODEJS_24_X, ...inVpc };
 
-    // ---- State machine skeleton: one state per workflow node later (stage 4)
+    // ---- Tasks: one Step Functions execution per run, the nodes layer by layer, each node in the step Lambda
+    // (server/src/sfn). The task Lambdas run the API's code from the `tasks` image target (no Web Adapter).
+    const tasksFn = (id: string, handler: 'step' | 'notify', o: { timeout: Duration; memorySize: number }) =>
+      new lambda.Function(this, id, {
+        ...inVpc,
+        architecture: lambda.Architecture.ARM_64,
+        runtime: lambda.Runtime.FROM_IMAGE,
+        handler: lambda.Handler.FROM_IMAGE,
+        code: ecrCode(this, `${id}Repo`, cfg.tasksImageUri),
+        ...o,
+        environment: { ...env, KILOFRAME_HANDLER: handler, KILOFRAME_DATA_DIR: '/tmp/kiloframe' },
+      });
+    this.step = tasksFn('Step', 'step', { timeout: STEP_TIMEOUT, memorySize: 2048 });
+    // A fixed name, so the step's SendTaskSuccess grant names the machine without a reference back to it (the
+    // machine's definition already refers to the step: a Ref the other way would be a cycle)
+    const workflowName = `${Stack.of(this).stackName}-workflow`;
+    const workflowArn = Stack.of(this).formatArn({
+      service: 'states',
+      resource: 'stateMachine',
+      resourceName: workflowName,
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+    });
     this.stateMachine = new sfn.StateMachine(this, 'Workflow', {
-      definitionBody: sfn.DefinitionBody.fromChainable(
-        new sfn.Pass(this, 'Start', { comment: 'Skeleton: workflow nodes become states in stage 4' }).next(new sfn.Succeed(this, 'Done')),
-      ),
+      stateMachineName: workflowName,
+      definitionBody: sfn.DefinitionBody.fromString(JSON.stringify(workflowDefinition({ stepFunctionArn: this.step.functionArn }))),
       timeout: Duration.hours(24),
     });
+    this.step.grantInvoke(this.stateMachine);
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['states:SendTaskSuccess', 'states:SendTaskFailure'], resources: [workflowArn] }),
+    );
+    data.table.grantReadWriteData(this.step);
+    data.mainBucket.grantReadWrite(this.step);
+    // SageMaker async inference of the generation nodes (resources.ts / providers/sagemaker.ts): submit, the endpoint's
+    // state, scale-from-zero, and the read-only checks behind the capacity / quota messages
+    const endpoints = Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint', resourceName: '*' });
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sagemaker:InvokeEndpointAsync', 'sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
+        resources: [endpoints],
+      }),
+    );
+    this.step.addToRolePolicy(
+      new iam.PolicyStatement({
+        // These have no resource-level permissions
+        actions: ['application-autoscaling:DescribeScalingActivities', 'cloudwatch:GetMetricStatistics', 'servicequotas:ListServiceQuotas'],
+        resources: ['*'],
+      }),
+    );
 
     // ---- API: Fastify in a container image behind the Lambda Web Adapter
     this.api = new lambda.Function(this, 'Api', {
@@ -113,26 +172,73 @@ export class Compute extends Construct {
     data.mainBucket.grantReadWrite(this.api);
     this.stateMachine.grantStartExecution(this.api);
     this.stateMachine.grantRead(this.api);
+    this.stateMachine.grantExecution(this.api, 'states:StopExecution'); // cancel
     data.restrictOutboundWriter(this.api.role!);
 
-    // ---- Upload ingest: S3 Object Created (via EventBridge) under p/ -> validate and record
+    // ---- Media image (server code + ffmpeg): upload ingest and the media ops the API calls (it has no ffmpeg)
+    const mediaBase = {
+      ...inVpc,
+      architecture: lambda.Architecture.ARM_64,
+      runtime: lambda.Runtime.FROM_IMAGE,
+      handler: lambda.Handler.FROM_IMAGE,
+      memorySize: 3008,
+      // The S3 store's cache and ffmpeg's output: a 300 MB upload plus its faststart copy, with room to spare
+      ephemeralStorageSize: Size.gibibytes(4),
+      environment: { ...env, KILOFRAME_DATA_DIR: '/tmp/kiloframe', KILOFRAME_BLOB_CACHE_MB: '2048' },
+    };
+    const mediaImage = (id: string, cmd: string) => ecrCode(this, id, cfg.mediaImageUri, [cmd]);
+    // Upload ingest: S3 Object Created (via EventBridge) of a direct upload's PUT key -> checked, made an asset
     this.ingest = new lambda.Function(this, 'Ingest', {
-      ...fnBase,
-      handler: 'index.ingest',
-      code: placeholder('ingest'),
-      timeout: Duration.seconds(60),
-      environment: env,
+      ...mediaBase,
+      code: mediaImage('MediaRepoIngest', MEDIA_HANDLERS.ingest),
+      timeout: Duration.minutes(15), // a 300 MB faststart rewrite, its thumbnail and the copies to and from S3
     });
-    data.table.grantReadWriteData(this.ingest);
-    data.mainBucket.grantRead(this.ingest);
+    // Media ops: synchronous calls from the API (media info, thumbnail, poster, frame grab); the /api/* origin waits 60 s
+    this.mediaOps = new lambda.Function(this, 'MediaOps', {
+      ...mediaBase,
+      code: mediaImage('MediaRepoOps', MEDIA_HANDLERS.ops),
+      timeout: Duration.seconds(60),
+    });
+    const objects = (...prefixes: string[]) => prefixes.map((p) => data.mainBucket.arnForObjects(p));
+    const uploads = objects('media/p/*/uploads/*', 'media/u/*/uploads/*');
+    for (const fn of [this.ingest, this.mediaOps]) {
+      data.table.grantReadWriteData(fn);
+      // Without ListBucket a missing key is a 403, not the 404 the store reads as "not there"
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:ListBucket'], resources: [data.mainBucket.bucketArn] }));
+      // The repository's spilled fields (repo/...)
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], resources: objects('repo/*') }),
+      );
+      // Uploads: read, store the checked copy and its thumbnail next to it, delete the PUT key
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], resources: uploads }));
+    }
+    // Ops read and write any media object (thumbnails and frames sit next to an asset's file); they delete only uploads
+    this.mediaOps.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject', 's3:PutObjectTagging'], resources: objects('media/*') }),
+    );
     new events.Rule(this, 'UploadRule', {
       eventPattern: {
         source: ['aws.s3'],
         detailType: ['Object Created'],
-        detail: { bucket: { name: [data.mainBucket.bucketName] }, object: { key: [{ prefix: 'p/' }] } },
+        detail: {
+          bucket: { name: [data.mainBucket.bucketName] },
+          object: { key: UPLOAD_KEY_PATTERNS.map((wildcard) => ({ wildcard })) },
+        },
       },
-      targets: [new eventTargets.LambdaFunction(this.ingest)],
+      targets: [new eventTargets.LambdaFunction(this.ingest, { retryAttempts: 2 })],
     });
+
+    // ---- Signed /media/* cookies and upload URLs: the API reads the private key from this secret
+    this.mediaSigningKey = new secretsmanager.Secret(this, 'MediaSigningKey', {
+      secretName: cfg.mediaPrivateKeySecretName,
+      description: 'Kiloframe: PEM private key of the CloudFront key pair that signs /media/* cookies (replace the placeholder)',
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    this.mediaSigningKey.grantRead(this.api);
+    this.mediaOps.grantInvoke(this.api);
+    this.api.addEnvironment('KILOFRAME_MEDIA_FUNCTION', this.mediaOps.functionName);
+    this.api.addEnvironment('KILOFRAME_MEDIA_PRIVATE_KEY_SECRET', cfg.mediaPrivateKeySecretName);
+    this.api.addEnvironment('KILOFRAME_MEDIA_COOKIE_HOURS', String(cfg.mediaCookieHours));
 
     // ---- SageMaker async results: SNS -> SQS -> notify Lambda -> SendTaskSuccess / SendTaskFailure
     this.inferenceTopic = new sns.Topic(this, 'InferenceResults', { enforceSSL: true });
@@ -143,13 +249,7 @@ export class Compute extends Construct {
       deadLetterQueue: { queue: dlq, maxReceiveCount: 5 },
     });
     this.inferenceTopic.addSubscription(new snsSubs.SqsSubscription(queue, { rawMessageDelivery: true }));
-    this.notify = new lambda.Function(this, 'Notify', {
-      ...fnBase,
-      handler: 'index.notify',
-      code: placeholder('notify'),
-      timeout: Duration.seconds(30),
-      environment: env,
-    });
+    this.notify = tasksFn('Notify', 'notify', { timeout: Duration.seconds(30), memorySize: 1024 });
     this.notify.addEventSource(new lambdaEvents.SqsEventSource(queue, { batchSize: 10, reportBatchItemFailures: true }));
     this.stateMachine.grantTaskResponse(this.notify);
     data.table.grantReadWriteData(this.notify);

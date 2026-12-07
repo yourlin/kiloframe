@@ -66,7 +66,7 @@ import {
   type WorkflowGraph,
 } from '@kiloframe/shared';
 import { WorkflowCoverPicker, CoverButton } from '../components/WorkflowCoverPicker';
-import { api, type Workflow } from '../lib/api';
+import { api, apiPages, type Workflow } from '../lib/api';
 import { useTask } from '../lib/hooks';
 import { useStudioEvent } from '../lib/events';
 import { StatusTag } from '../components/TaskProgressCard';
@@ -295,7 +295,7 @@ function Editor() {
   const { data: wfTasks } = useQuery({
     queryKey: ['tasks', wf?.projectId, 'workflow', id],
     enabled: !!wf?.projectId && !!id,
-    queryFn: () => api<{ tasks: Task[] }>(`/api/projects/${wf!.projectId}/tasks?workflowId=${id}&limit=30`).then((r) => r.tasks),
+    queryFn: () => apiPages<Task>(`/api/projects/${wf!.projectId}/tasks?workflowId=${id}&limit=30`, 'tasks').then((r) => r.tasks),
   });
   const shownTaskId = runTaskId ?? wfTasks?.[0]?.id ?? null;
   const { data: runTask } = useTask(shownTaskId);

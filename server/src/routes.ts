@@ -29,18 +29,7 @@ import {
   PROMPT_PRESETS,
   defaultParams,
 } from '@kiloframe/shared';
-import {
-  repo,
-  now,
-  uid,
-  json,
-  inProject,
-  serialized,
-  ACTIVE_STATUSES,
-  type ProjectRow,
-  type WorkflowRow,
-  type AssetRow,
-} from './repo/index.ts';
+import { repo, now, uid, json, inProject, ACTIVE_STATUSES, type ProjectRow, type WorkflowRow, type AssetRow } from './repo/index.ts';
 import {
   requireUser,
   requireAdmin,
@@ -65,10 +54,10 @@ import {
 } from './auth.ts';
 import { CognitoError, OAUTH_COOKIE, cognitoFromEnv, oauthCookieOptions, type CognitoAuth } from './auth-cognito.ts';
 import { ul, userLang, userIdLang, ll } from './lang.ts';
-import { sseHandler, pollHandler, emit, subscribe } from './events.ts';
+import { sseHandler, pollHandler, emit } from './events.ts';
 import { longLivedKeysIn, publicSettings, updateSettings, getSettings, moduleEndpoints } from './settings.ts';
 import { createAsset, createTask, cancelTask, retryTask, taskView, mimeOf } from './tasks.ts';
-import { extractFrame, probeMedia, type FrameAt } from './videotools.ts';
+import type { FrameAt } from './videotools.ts';
 import { deleteDirector, directorOf, listDirectors, saveDirector } from './directors.ts';
 import {
   addCharacterImage,
@@ -131,6 +120,7 @@ import {
   requireCostApproval,
   requestBudget,
   approvedLyrics,
+  sendQueuedRevisions,
   COSTLY_TOOLS,
   type CostlyTool,
   type ChatRow,
@@ -142,8 +132,14 @@ import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
 import { EVENT_TRANSPORT, MODE } from './mode.ts';
+import { mediaOps } from './media-ops.ts';
+import { finishedUpload } from './uploads.ts';
+import { MediaSigner, mediaSigner, publicOrigin } from './media-cookies.ts';
 import { blobs, parseKey, sendLocalFile } from './blob.ts';
 import { submitReview } from './human.ts';
+import { assetTextView } from './asset-text.ts';
+import { pageOf } from './paging.ts';
+import { semaphore } from './semaphore.ts';
 import {
   draftSpec,
   exportDraft,
@@ -156,7 +152,7 @@ import {
   type JyKind,
 } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
-import { assetMediaUrls, thumbUrlOf, ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg } from './media.ts';
+import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 
@@ -188,30 +184,8 @@ async function stopRevision(chatId: string, workflowId: string | null) {
   for (const r of await repo.tasks.listByWorkflow(workflowId))
     if (r.chat_id === chatId && ACTIVE_STATUSES.includes(r.status)) await cancelTask(r.id);
 }
-const reviseQueue = new Map<string, { msg: string; text: string; at: number; lang: string }[]>();
-let reviseFlush = false;
-function startReviseFlush() {
-  if (reviseFlush) return;
-  reviseFlush = true;
-  subscribe(async (e) => {
-    if (e.type !== 'chat.status') return;
-    const d = e.data as { chatId?: string; phase?: string };
-    if (d.phase !== 'idle' || !d.chatId) return;
-    const q = reviseQueue.get(d.chatId);
-    if (!q?.length) return;
-    reviseQueue.delete(d.chatId);
-    const chat = await repo.chats.get(d.chatId).catch(() => undefined);
-    if (!chat) return;
-    const zh = q[0].lang === 'zh';
-    const head =
-      q.length > 1
-        ? zh
-          ? `（你上一轮修改期间，用户又提了 ${q.length} 条修改：一起处理，有冲突时以后面的为准）\n\n`
-          : `(While you were on the last change the user sent ${q.length} more: handle them together; later ones win on conflicts)\n\n`
-        : '';
-    setTimeout(() => void sendMessage(chat, head + q.map((x) => x.msg).join('\n\n---\n\n'), q[0].lang).catch(() => {}), 300);
-  });
-}
+/** At most this many film changes wait for a busy agent per chat (the newest) */
+const REVISE_KEEP = 5;
 
 async function project(user: User, id: string): Promise<ProjectRow> {
   const p = await repo.projects.get(id);
@@ -234,6 +208,15 @@ const workflowView = (w: WorkflowRow) => ({
   updatedAt: w.updated_at,
 });
 
+/** Messages in a list: content past this many characters is cut (meta.contentTruncated) */
+const MESSAGE_VIEW_CHARS = 100_000;
+const messageListView = (m: Parameters<typeof messageView>[0]) => {
+  const v = messageView(m);
+  return v.content.length > MESSAGE_VIEW_CHARS
+    ? { ...v, content: v.content.slice(0, MESSAGE_VIEW_CHARS), meta: { ...(v.meta as object), contentTruncated: true } }
+    : v;
+};
+
 const assetView = (a: AssetRow) => ({
   id: a.id,
   projectId: a.project_id,
@@ -243,7 +226,8 @@ const assetView = (a: AssetRow) => ({
   name: a.name,
   mime: a.mime,
   size: a.size,
-  text: a.text_content,
+  // Long texts: a summary here, the whole text at textUrl (/media)
+  ...assetTextView(a),
   meta: json(a.meta_json, {}),
   favorite: !!a.favorite,
   createdAt: a.created_at,
@@ -642,6 +626,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       agents: availableAgents(s).map((a) => ({ id: a.id, name: a.name })),
       defaultAgentId: defaultAgentId(s),
       eventTransport: EVENT_TRANSPORT,
+      // How the web app uploads: multipart to the API (this machine) or registered PUTs to S3 (cloud, uploads.ts)
+      uploadMode: MODE === 'cloud' ? 'direct' : 'multipart',
     };
   });
   app.get('/api/events', { preHandler: requireUser }, sseHandler);
@@ -717,8 +703,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
 
   // ---------------- projects ----------------
-  app.get('/api/projects', { preHandler: requireUser }, async (req) => {
+  app.get('/api/projects', { preHandler: requireUser }, async (req, reply) => {
     await ensureDefaultProject(req.user!);
+    // Cloud: the user's own /media/u/<id>/ (and admin/) cookies come with the project list; a project's own cookies
+    // come when it is opened (POST /api/media/cookies). Media then fails to load, not the list, if signing fails
+    const signer = mediaSigner();
+    if (signer)
+      await signer.setCookies(reply, publicOrigin(req), MediaSigner.prefixes(req.user!)).catch((e) => req.log.error(e, 'media cookies'));
     const rows =
       req.user!.role === 'admin' && (req.query as any).all === '1'
         ? await repo.projects.listAll()
@@ -776,7 +767,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     // chatAt: the latest message in a chat on it (a work started with the agent that has no run yet still shows in the gallery)
     // chat_ran: a chat on it already made runs (they may sit on another workflow): not a work waiting to start
     const rows = await repo.workflows.listWithChatActivity(p.id);
-    return { workflows: rows.map((w) => ({ ...workflowView(w), chatAt: w.chat_ran ? null : (w.chat_at ?? null) })) };
+    const page = pageOf(
+      rows.map((w) => ({ ...workflowView(w), chatAt: w.chat_ran ? null : (w.chat_at ?? null) })),
+      (req.query as { offset?: unknown }).offset,
+    );
+    return { workflows: page.items, next: page.next };
   });
   app.post('/api/projects/:pid/workflows', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -808,25 +803,16 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const w = (await repo.workflows.get(id))!;
     const film = b.filmAssetId ? String(b.filmAssetId) : null;
     if (film && !inProject(await repo.assets.get(film), p.id)) return reply.code(400).send({ error: 'film asset not found' });
-    // The default name counts the versions so far: one save per workflow at a time, or two get the same number
-    const { vid, name } = await serialized(`versions:${id}`, async () => {
-      const n = (await repo.workflowVersions.count(id)) + 1;
-      const vid = uid();
-      const name =
-        String(b.name ?? '')
-          .trim()
-          .slice(0, 80) || ul(req.user, `版本 ${n}`, `Version ${n}`);
-      await repo.workflowVersions.create({
-        id: vid,
-        workflow_id: id,
-        name,
-        graph_json: w.graph_json,
-        film_asset_id: film,
-        created_by: req.user!.id,
-        created_at: now(),
-      });
-      return { vid, name };
-    });
+    // The default name counts the versions so far; the repository counts and writes in one step, so two saves at once
+    // (on any instance) get two numbers
+    const vid = uid();
+    const given = String(b.name ?? '')
+      .trim()
+      .slice(0, 80);
+    const name = await repo.workflowVersions.createNumbered(
+      { id: vid, workflow_id: id, graph_json: w.graph_json, film_asset_id: film, created_by: req.user!.id, created_at: now() },
+      (n) => given || ul(req.user, `版本 ${n}`, `Version ${n}`),
+    );
     if (film) await repo.assets.update(film, { favorite: 1 }); // a saved version keeps its film in Works
     return { id: vid, name };
   });
@@ -905,7 +891,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/projects/:pid/tasks', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
-    const { status, limit, workflowId, module, withChats } = req.query as Record<string, string>;
+    const { status, limit, workflowId, module, withChats, offset } = req.query as Record<string, string>;
     // withChats, the guided view: runs of this workflow plus what its chats generated directly (songs, images, films the agent built)
     const rows = await repo.tasks.listForProject(p.id, {
       statuses: status ? [status] : undefined,
@@ -914,7 +900,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       withChats: !!withChats,
       limit: Math.min(500, Number(limit) || 200),
     });
-    return { tasks: rows.map(taskView) };
+    const page = pageOf(rows.map(taskView), offset);
+    return { tasks: page.items, next: page.next };
   });
   app.post('/api/projects/:pid/generate', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -942,13 +929,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/tasks/:id/logs', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
-    return {
-      logs: await repo.taskLogs.list((req.params as any).id, 2000),
-    };
+    // Up to 2000 lines of up to 8000 characters each: paged
+    const page = pageOf(await repo.taskLogs.list((req.params as any).id, 2000), (req.query as { offset?: unknown }).offset);
+    return { logs: page.items, next: page.next };
   });
   app.get('/api/tasks/:id/assets', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
-    return { assets: (await repo.assets.listByTask((req.params as any).id)).map(assetView) };
+    const page = pageOf((await repo.assets.listByTask((req.params as any).id)).map(assetView), (req.query as { offset?: unknown }).offset);
+    return { assets: page.items, next: page.next };
   });
   app.post('/api/tasks/:id/cancel', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
@@ -1048,7 +1036,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       chatId: c?.id ?? null,
       ...(c ? { busy: chatStatus(c.id).busy } : { busy: false }),
       history: history.reverse(),
-      queued: c ? (reviseQueue.get(c.id) ?? []).map((x) => ({ text: x.text, at: x.at })) : [],
+      queued: c ? (await repo.revisions.list(c.id)).map((x) => ({ text: x.text, at: x.created_at })) : [],
     };
   });
   app.post('/api/tasks/:id/revise', { preHandler: requireUser }, async (req, reply) => {
@@ -1126,12 +1114,22 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const full = materials ? `${msg}\n\n${materials}` : msg;
     // The agent is still on the previous change: queue this one (sent when it is free), or stop it and go with this one
     if (busy) {
-      startReviseFlush();
-      const q = reviseQueue.get(chat.id) ?? [];
-      q.push({ msg: full, text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''), at: now(), lang: userLang(req.user) });
-      reviseQueue.set(chat.id, q.slice(-5));
+      await repo.revisions.push(
+        {
+          id: uid(),
+          chat_id: chat.id,
+          msg: full,
+          text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''),
+          lang: userLang(req.user),
+          created_at: now(),
+        },
+        REVISE_KEEP,
+      );
+      const queued = (await repo.revisions.list(chat.id)).length;
       if ((req.body as { interrupt?: boolean })?.interrupt) await stopRevision(chat.id, t.workflow_id);
-      return { ok: true, queued: q.length, chatId: chat.id, workflowId: t.workflow_id };
+      // The turn may have ended while this was being written: then nothing else would send it
+      else void sendQueuedRevisions(chat.id);
+      return { ok: true, queued, chatId: chat.id, workflowId: t.workflow_id };
     }
     sendMessage(chat, full, userLang(req.user)).catch((e) => req.log.error(e));
     return { ok: true, chatId: chat.id, workflowId: t.workflow_id };
@@ -1143,7 +1141,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const t = (await repo.tasks.get(id))!;
     const c = (await workChats(t, req.user!.id))[0];
     if (!c) return { ok: false };
-    reviseQueue.delete(c.id);
+    await repo.revisions.clear(c.id);
     await stopRevision(c.id, t.workflow_id);
     return { ok: true };
   });
@@ -1152,7 +1150,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     await projectOf(req.user!, 'tasks', id);
     const t = (await repo.tasks.get(id))!;
     const c = (await workChats(t, req.user!.id))[0];
-    if (c) reviseQueue.delete(c.id);
+    if (c) await repo.revisions.clear(c.id);
     return { ok: true };
   });
   // A version's name (each run of a workflow is a version of the work)
@@ -1270,7 +1268,6 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const offset = Math.max(0, Number(q.offset) || 0);
     return { total: list.length, cats, items: list.slice(offset, offset + 48) };
   });
-  const exporting = new Set<string>();
   app.post('/api/tasks/:id/jianying', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     await projectOf(req.user!, 'tasks', id);
@@ -1286,8 +1283,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     );
     const spec = await draftSpec(t, { look, narration: !!b.narration, muteVoice: !!b.muteVoice });
     if (!spec) return reply.code(400).send({ error: 'no_video' });
-    if (exporting.has(id)) return reply.code(409).send({ error: 'busy' });
-    exporting.add(id);
+    // One export per task at a time, across instances (two writes of one draft package would clash)
+    const release = await semaphore.tryAcquire(`jianying-export:${id}`, 1);
+    if (!release) return reply.code(409).send({ error: 'busy' });
     try {
       const made = pack
         ? { mode: 'package' as const, ...(await packageDraft(spec, { projectId: t.project_id, taskId: t.id }, jy.writeDraft)) }
@@ -1304,7 +1302,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       req.log.warn({ err: e }, 'jianying export failed');
       return reply.code(500).send({ error: (e as Error).message });
     } finally {
-      exporting.delete(id);
+      release();
     }
   });
   app.post('/api/tasks/:id/retry', { preHandler: requireUser }, async (req) => {
@@ -1337,12 +1335,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   // ---------------- assets ----------------
   app.get('/api/projects/:pid/assets', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
-    const { kind, favorite, q } = req.query as Record<string, string>;
-    return {
-      assets: (
-        await repo.assets.listForProject(p.id, { kind: kind || undefined, favorite: favorite === '1', q: q || undefined, limit: 500 })
-      ).map(assetView),
-    };
+    const { kind, favorite, q, offset } = req.query as Record<string, string>;
+    const rows = await repo.assets.listForProject(p.id, {
+      kind: kind || undefined,
+      favorite: favorite === '1',
+      q: q || undefined,
+      limit: 500,
+    });
+    const page = pageOf(rows.map(assetView), offset);
+    return { assets: page.items, next: page.next };
   });
   app.patch('/api/assets/:id', { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
@@ -1365,13 +1366,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.get('/api/assets/:id/media-info', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     await projectOf(req.user!, 'assets', id);
-    const a = (await repo.assets.get(id))!;
-    const meta = json<Record<string, unknown>>(a.meta_json, {});
-    if (meta.mediaInfo) return meta.mediaInfo;
-    if (!a.file_path || !fs.existsSync(a.file_path) || !['video', 'audio'].includes(a.kind))
-      return reply.code(404).send({ error: 'no media' });
-    const info = probeMedia(a.file_path);
-    await repo.assets.mergeMeta(id, { mediaInfo: info });
+    const info = await mediaOps.mediaInfo(id);
+    if (!info) return reply.code(404).send({ error: 'no media' });
     return info;
   });
   // Kept as a fallback: asset JSON carries thumbUrl (/media/...) once the thumbnail exists; this route makes it for older
@@ -1379,10 +1375,12 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.get('/api/assets/:id/thumb', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     await projectOf(req.user!, 'assets', id);
-    const a = (await repo.assets.get(id))!;
     try {
-      const f = await ensureThumb(a);
+      const f = await mediaOps.thumb(id);
       if (!f) return reply.code(404).send({ error: 'no thumbnail for this kind' });
+      // Cloud: the API sends no files; the thumbnail is an S3 object under /media (signed cookies)
+      const key = MODE === 'cloud' ? blobs.keyOf(f) : null;
+      if (key) return reply.header('Cache-Control', 'no-store').redirect(blobs.url(key), 302);
       return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(f));
     } catch (e) {
       return reply
@@ -1403,10 +1401,17 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       }
       const tmp = path.join(path.dirname(a.file_path!), `poster-upload-${Date.now()}`);
       await pipeline(file.file, fs.createWriteStream(tmp));
-      const posterV = await setVideoPoster(a, { uploadPath: tmp });
+      const posterV = await mediaOps.poster(id, { upload: tmp });
       return { posterV, thumbUrl: thumbUrlOf((await repo.assets.get(id))!) };
     }
-    const posterV = await setVideoPoster(a, { time: Number((req.body as any)?.time ?? 0) });
+    const body = (req.body ?? {}) as { time?: unknown; uploadId?: unknown };
+    // Cloud: the image was PUT to S3 after POST /api/uploads (purpose poster); the media Lambda reads it from there
+    if (body.uploadId !== undefined) {
+      const upload = await finishedUpload(req.user!, String(body.uploadId), { purpose: 'poster', assetId: id });
+      const posterV = await mediaOps.poster(id, { upload: upload.file });
+      return { posterV, thumbUrl: thumbUrlOf((await repo.assets.get(id))!) };
+    }
+    const posterV = await mediaOps.poster(id, { time: Number(body.time ?? 0) });
     return { posterV, thumbUrl: thumbUrlOf((await repo.assets.get(id))!) };
   });
   // One-click upscale: asset -> upscale node -> new asset (runs on the image endpoint)
@@ -1448,7 +1453,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const taskId = await createTask({ projectId: p.id, graph, title: upName, source: 'upscale', userId: req.user!.id });
     return { taskId };
   });
-  // Frame grab: video asset -> first / last frame / a given time saved as an image asset (local ffmpeg, completes immediately)
+  // Frame grab: video asset -> first / last frame / a given time saved as an image asset (ffmpeg here, or the media Lambda
+  // in the cloud; completes immediately)
   app.post('/api/projects/:pid/frame', { preHandler: requireUser }, async (req, reply) => {
     const p = await project(req.user!, (req.params as any).pid);
     const b = (req.body ?? {}) as { assetId?: string; at?: string | number };
@@ -1458,23 +1464,13 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         .code(400)
         .send({ error: ul(req.user, '只能对本项目的视频截帧', 'Frames can only be grabbed from videos in this project') });
     const at: FrameAt = b.at === 'first' ? 'first' : b.at === 'last' || b.at === undefined ? 'last' : Math.max(0, Number(b.at) || 0);
-    const out = path.join(path.dirname(v.file_path), `frame-${Date.now()}.png`);
-    const f = await extractFrame(v.file_path, at, out);
     const label =
       at === 'first'
         ? ul(req.user, '首帧', 'first frame')
         : at === 'last'
           ? ul(req.user, '尾帧', 'last frame')
           : `${Number(at).toFixed(1)}s`;
-    const assetId = await createAsset({
-      projectId: p.id,
-      taskId: v.task_id ?? undefined,
-      kind: 'image',
-      name: `${v.name} · ${label}`,
-      filePath: out,
-      mime: 'image/png',
-      meta: { module: 'image', frame: { from: v.id, at: f.at }, width: f.width, height: f.height, format: 'png' },
-    });
+    const { assetId } = await mediaOps.frame(v.id, at, `${v.name} · ${label}`);
     return { assetId };
   });
   // One-click lip sync: video asset + an audio clip (music asset / uploaded voice) -> lip-sync node -> new asset
@@ -1586,10 +1582,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/chats/:id/messages', { preHandler: requireUser }, async (req) => {
     const c = await chatOf(req);
-    return {
-      messages: (await repo.messages.list(c.id)).map(messageView),
-      status: chatStatus(c.id),
-    };
+    // Oldest first, paged; one message is cut at MESSAGE_VIEW_CHARS (a brief may hold 400k characters, 1.2 MB in UTF-8)
+    const page = pageOf((await repo.messages.list(c.id)).map(messageListView), (req.query as { offset?: unknown }).offset);
+    return { messages: page.items, next: page.next, status: chatStatus(c.id) };
   });
   app.post('/api/chats/:id/messages', { preHandler: requireUser }, async (req, reply) => {
     const c = await chatOf(req);
@@ -2106,6 +2101,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
               emit({ type: 'asset', projectId: p.id, userId: p.owner_id, data: { id: aid } });
             },
             scopeKey: scope.chatId ?? `project:${p.id}`,
+            stillUrl: (file: string) => m.stillMediaUrl(p.id, file),
           });
         } catch (e) {
           const code = (e as { statusCode?: number }).statusCode;
@@ -2188,8 +2184,8 @@ async function serveMedia(req: FastifyRequest, reply: FastifyReply) {
   if (!k) return reply.code(404).send({ error: 'not found' });
   if (k.scope === 'p') await project(user, k.owner);
   else if (user.role !== 'admin' && (k.scope === 'admin' || k.owner !== user.id)) return reply.code(404).send({ error: 'not found' });
-  const file = blobs.localPath(key);
-  if (!blobs.exists(key)) return reply.code(404).send({ error: 'not found' });
+  if (!(await blobs.exists(key))) return reply.code(404).send({ error: 'not found' });
+  const file = await blobs.localPath(key);
   const q = (req.query ?? {}) as { download?: unknown };
   const download = typeof q.download === 'string' && q.download ? path.basename(q.download).slice(0, 200) : undefined;
   return sendLocalFile(req, reply, file, { contentType: mimeOf(path.extname(file).slice(1)), download });

@@ -74,6 +74,7 @@ import {
 import { api, fileUrl, taskRunMs, thumbUrl, type Asset, type Task } from '../../lib/api';
 import { useAssets, useTasks } from '../../lib/hooks';
 import { useProject } from '../../lib/project';
+import { uploadPoster } from '../../lib/upload';
 import { taskInput } from '../../lib/taskInput';
 import { pick } from '../../lib/i18n';
 import { taskCanvas } from '../../lib/openOnCanvas';
@@ -328,12 +329,8 @@ function VideoWithPoster({ asset }: { asset: Asset }) {
           accept="image/png,image/jpeg,image/webp"
           showUploadList={false}
           customRequest={async ({ file, onSuccess, onError }) => {
-            const fd = new FormData();
-            fd.append('file', file as Blob);
             try {
-              const res = await fetch(`/api/assets/${asset.id}/poster`, { method: 'POST', body: fd, credentials: 'same-origin' });
-              const j = await res.json();
-              if (!res.ok) throw new Error(j.error ?? res.statusText);
+              const j = await uploadPoster(asset.id, file as File);
               done();
               onSuccess?.(j);
             } catch (e) {

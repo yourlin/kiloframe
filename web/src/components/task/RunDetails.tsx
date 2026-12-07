@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { NODE_TYPE_MAP, topoSort } from '@kiloframe/shared';
-import { api, type Asset, type Task } from '../../lib/api';
+import { api, apiPages, type Asset, type Task } from '../../lib/api';
 import { useStudioEvent } from '../../lib/events';
 import { pick } from '../../lib/i18n';
 import { MediaPreview } from '../MediaPreview';
@@ -58,7 +58,7 @@ export function RunDetails({
   const id = task.id;
   const { data: initial } = useQuery({
     queryKey: ['taskLogs', id],
-    queryFn: () => api<{ logs: LogLine[] }>(`/api/tasks/${id}/logs`).then((r) => r.logs),
+    queryFn: () => apiPages<LogLine>(`/api/tasks/${id}/logs`, 'logs').then((r) => r.logs),
   });
   const [live, setLive] = useState<LogLine[]>([]);
   const [liveFor, setLiveFor] = useState<unknown[]>([id, initial]);

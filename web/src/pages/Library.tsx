@@ -43,9 +43,10 @@ import { useMotionStyles } from '../components/motion/hooks';
 import { Model3DButton, Model3DModal, model3dOf } from '../components/motion/Model3DViewer';
 import { useAssets } from '../lib/hooks';
 import { useProject } from '../lib/project';
+import { uploadAsset } from '../lib/upload';
 import { PageHead } from '../components/PageHead';
 import { CollectionEmpty } from '../components/PageElements';
-import { AudioWave } from '../components/MediaPreview';
+import { AssetText, AudioWave } from '../components/MediaPreview';
 import { MODULE_COLOR, PALETTE } from '../theme';
 import '../i18n/manage';
 import '../components/works/strings';
@@ -131,11 +132,6 @@ function AssetViewer({ a, open, onClose }: { a: Asset; open: boolean; onClose():
   const lyrics = typeof req.lyrics === 'string' ? req.lyrics.trim() : '';
   const style = typeof req.style === 'string' ? req.style.trim() : '';
   const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : '';
-  const text = (s: string) => (
-    <pre className="lib-viewer-text" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>
-      {s}
-    </pre>
-  );
   return (
     <Modal
       open={open}
@@ -175,7 +171,13 @@ function AssetViewer({ a, open, onClose }: { a: Asset; open: boolean; onClose():
           {prompt}
         </Typography.Paragraph>
       )}
-      {!['video', 'audio', 'image'].includes(a.kind) && <div style={{ maxHeight: '65vh', overflow: 'auto' }}>{text(a.text ?? '')}</div>}
+      {!['video', 'audio', 'image'].includes(a.kind) && (
+        <div style={{ maxHeight: '65vh', overflow: 'auto' }}>
+          <pre className="lib-viewer-text" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>
+            <AssetText asset={a} />
+          </pre>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -286,10 +288,8 @@ export default function Library() {
   const assets = models ? found.filter((a) => model3dOf(a)) : found;
 
   async function upload(file: File) {
-    const form = new FormData();
-    form.append('file', file);
     try {
-      await api(`/api/projects/${projectId}/assets/upload`, { form });
+      await uploadAsset(projectId!, file);
       message.success(t('ui.mg.uploaded'));
       qc.invalidateQueries({ queryKey: ['assets'] });
     } catch (e) {

@@ -305,6 +305,44 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.tasks.get(late), undefined);
   });
 
+  test(`${name}: tasks: node states from parallel writers are all kept; whileRunning writes stop with the task`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const t = await seedTask(r, p, { status: 'running', module: 'sfn' });
+    const nodes = ['a', 'b', 'c', 'd', 'e'];
+    await Promise.all(nodes.map((nid) => r.tasks.setNodeState(t, nid, { status: 'running', progress: 0.5 })));
+    const both = await Promise.all([
+      r.tasks.setNodeState(t, 'a', { status: 'succeeded', outputs: { text: 'A' } }, { whileRunning: true }),
+      r.tasks.setNodeState(t, 'b', { status: 'failed', error: 'x' }, { whileRunning: true }),
+    ]);
+    assert.ok(both.every(Boolean));
+    const states = JSON.parse((await r.tasks.get(t))!.node_states_json);
+    assert.deepEqual(Object.keys(states).sort(), nodes);
+    assert.deepEqual(states.a, { status: 'succeeded', outputs: { text: 'A' } });
+    assert.equal(states.b.status, 'failed');
+    assert.equal(states.c.status, 'running');
+    assert.equal(await r.tasks.transition(t, ['running'], { status: 'cancelled', finished_at: T0 }), true);
+    assert.equal(await r.tasks.setNodeState(t, 'c', { status: 'succeeded' }, { whileRunning: true }), undefined, 'the task left running');
+    assert.equal((await r.tasks.setNodeState(t, 'c', { status: 'cancelled' }))?.c.status, 'cancelled');
+    assert.equal(await r.tasks.setNodeState(id('gone'), 'a', { status: 'pending' }), undefined);
+  });
+
+  test(`${name}: task callbacks: one taker per token, replaced by a newer one, expired ones do not count`, async () => {
+    const inf = id('inf');
+    const row = { inference_id: inf, task_id: 't', node_id: 'n', token: 'tok-1', created_at: T0, expires_at: T0 + 1000 };
+    await r.taskCallbacks.put(row);
+    await r.taskCallbacks.put({ ...row, token: 'tok-2' });
+    const takers = await Promise.all([r.taskCallbacks.take(inf, T0 + 1), r.taskCallbacks.take(inf, T0 + 1)]);
+    assert.deepEqual(
+      takers.filter(Boolean).map((x) => x!.token),
+      ['tok-2'],
+    );
+    assert.deepEqual({ ...takers.find(Boolean) }, { ...row, token: 'tok-2' });
+    await r.taskCallbacks.put(row);
+    assert.equal(await r.taskCallbacks.take(inf, T0 + 2000), undefined, 'expired');
+    assert.equal(await r.taskCallbacks.take(id('none'), T0), undefined);
+  });
+
   test(`${name}: tasks: lists, filters, workflow moves, logs`, async () => {
     const u = await seedUser(r);
     const p = await seedProject(r, u);
@@ -693,7 +731,7 @@ function contract(name: string, make: () => Promise<Repo>) {
     const t2 = `u:${id('t')}`;
     await r.userTemplates.create(tpl(t1, 1));
     await r.userTemplates.create(tpl(t2, 2));
-    await r.userTemplates.update(t1, { updated_at: T0 + 9, source_workflow_id: 'w9' });
+    await r.userTemplates.updateUnique(t1, { updated_at: T0 + 9, source_workflow_id: 'w9' }, { nameMax: 60 });
     assert.deepEqual(
       (await r.userTemplates.listByUser(u)).map((x) => x.id),
       [t1, t2],
@@ -758,6 +796,123 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.agentTokens.revoke(k1, v), false);
     assert.equal(await r.agentTokens.revoke(k1, u), true);
     assert.equal(await r.agentTokens.byHash(`hash-${k1}`), undefined);
+  });
+
+  test(`${name}: version numbers are counted with the write: saves at once get different numbers, deletes count down`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const w = await seedWorkflow(r, p);
+    const save = (i: number) =>
+      r.workflowVersions.createNumbered(
+        { id: id('v'), workflow_id: w, graph_json: '{}', film_asset_id: null, created_by: u, created_at: T0 + i },
+        (k) => `Version ${k}`,
+      );
+    const names = await Promise.all([1, 2, 3, 4].map(save));
+    assert.deepEqual([...names].sort(), ['Version 1', 'Version 2', 'Version 3', 'Version 4']);
+    const newest = (await r.workflowVersions.list(w, 1))[0];
+    await r.workflowVersions.delete(newest.id, w);
+    assert.equal(await save(9), `Version 4`, 'n = versions so far + 1');
+    assert.equal(
+      await r.workflowVersions.createNumbered(
+        { id: id('v'), workflow_id: w, graph_json: '{}', film_asset_id: null, created_by: u, created_at: T0 + 10 },
+        () => 'Final',
+      ),
+      'Final',
+    );
+    assert.equal(await r.workflowVersions.count(w), 5);
+  });
+
+  test(`${name}: templates: unique names, the per-user limit and one per canvas hold for saves at once`, async () => {
+    const u = await seedUser(r);
+    const tpl = (name: string, src: string | null = null) => ({
+      id: `u:${id('t')}`,
+      user_id: u,
+      name,
+      description: '',
+      icon: '',
+      graph_json: '{}',
+      source_workflow_id: src,
+      cover_url: null,
+      created_at: T0,
+      updated_at: T0,
+    });
+    const o = { max: 4, nameMax: 60 };
+    const made = await Promise.all([1, 2, 3].map(() => r.userTemplates.createUnique(tpl('Film'), o)));
+    assert.deepEqual(made.map((m) => (typeof m === 'object' && 'name' in m ? m.name : m)).sort(), ['Film', 'Film（2）', 'Film（3）']);
+    const canvas = await Promise.all([1, 2].map(() => r.userTemplates.createUnique(tpl('From canvas', 'wf-1'), o)));
+    assert.equal(canvas.filter((m) => typeof m === 'object' && 'id' in m).length, 1, 'one template per source canvas');
+    const winner = canvas.find((m) => typeof m === 'object' && 'id' in m) as { id: string };
+    assert.ok(canvas.some((m) => typeof m === 'object' && 'existing' in m && m.existing === winner.id));
+    assert.equal(await r.userTemplates.createUnique(tpl('Fifth'), o), 'limit');
+    assert.equal((await r.userTemplates.listByUser(u)).length, 4);
+
+    const first = made[0] as { id: string };
+    assert.equal(await r.userTemplates.updateUnique(first.id, { name: 'From canvas' }, { nameMax: 60 }), 'From canvas（2）');
+    assert.equal(
+      await r.userTemplates.updateUnique(first.id, { name: 'Film（2）' }, { nameMax: 60, keepNameOnClash: true }),
+      'From canvas（2）',
+      'a taken name keeps the old one',
+    );
+    assert.equal(await r.userTemplates.updateUnique('u:none', { name: 'x' }, { nameMax: 60 }), undefined);
+    assert.equal(await r.userTemplates.delete(first.id, u), true);
+    const again = await r.userTemplates.createUnique(tpl('From canvas'), o);
+    assert.ok(typeof again === 'object' && 'name' in again && again.name === 'From canvas（2）', 'a deleted name is free again');
+  });
+
+  test(`${name}: character images change only from the list that was read`, async () => {
+    const u = await seedUser(r);
+    const c = id('ch');
+    await r.characters.create({
+      id: c,
+      user_id: u,
+      name: 'C',
+      appearance: '',
+      persona: '',
+      voice: null,
+      images_json: '[]',
+      voice_sample: null,
+      voice_text: '',
+      created_at: T0,
+      updated_at: T0,
+    });
+    const both = await Promise.all([
+      r.characters.setImages(c, '[]', '[{"id":"a"}]', T0 + 1),
+      r.characters.setImages(c, '[]', '[{"id":"b"}]', T0 + 1),
+    ]);
+    assert.deepEqual([...both].sort(), [false, true], 'the second change saw a stale list');
+    const cur = (await r.characters.get(c))!.images_json;
+    assert.equal(await r.characters.setImages(c, cur, '[]', T0 + 2), true);
+    assert.equal((await r.characters.get(c))!.updated_at, T0 + 2);
+  });
+
+  test(`${name}: settings putIf writes only over the value that was read`, async () => {
+    const k = id('key');
+    assert.equal(await r.settings.putIf(k, '1', T0, undefined), true);
+    assert.equal(await r.settings.putIf(k, '2', T0, undefined), false, 'already there');
+    assert.equal(await r.settings.putIf(k, '2', T0, '0'), false, 'another value was stored');
+    assert.equal(await r.settings.putIf(k, '2', T0, '1'), true);
+    assert.equal(await r.settings.get(k), '2');
+  });
+
+  test(`${name}: queued film changes: newest kept, each taken once, gone with the chat`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const c = await seedChat(r, p, u);
+    const rev = (n: number) => ({ id: id('rv'), chat_id: c, msg: `m${n}`, text: `t${n}`, lang: 'en', created_at: T0 + n });
+    for (let i = 1; i <= 7; i++) await r.revisions.push(rev(i), 5);
+    assert.deepEqual(
+      (await r.revisions.list(c)).map((x) => x.msg),
+      ['m3', 'm4', 'm5', 'm6', 'm7'],
+    );
+    const [a, b] = await Promise.all([r.revisions.take(c), r.revisions.take(c)]);
+    assert.deepEqual([...a, ...b].map((x) => x.msg).sort(), ['m3', 'm4', 'm5', 'm6', 'm7'], 'each change to one caller');
+    assert.deepEqual(await r.revisions.take(c), []);
+    await r.revisions.push(rev(8), 5);
+    await r.revisions.clear(c);
+    assert.deepEqual(await r.revisions.list(c), []);
+    await r.revisions.push(rev(9), 5);
+    await r.chats.delete(c);
+    assert.deepEqual(await r.revisions.list(c), []);
   });
 
   test(`${name}: agent control messages are taken once, oldest first, per runtime session`, async () => {

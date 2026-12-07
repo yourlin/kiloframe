@@ -14,5 +14,7 @@ exec node_modules/.bin/cdk synth --quiet --no-notices --no-version-reporting --o
   -c account=$fake_account -c region=$fake_region -c wafRegion=xx-test-2 \
   -c availabilityZones=${fake_region}a,${fake_region}b \
   -c apiImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-api:ci \
+  -c tasksImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-tasks:ci \
+  -c mediaImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-media:ci \
   -c agentImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-agent:ci \
   -c s3PrefixListId=pl-0123456789abcdef0 -c cognitoDomainPrefix=kiloframe-ci "$@"

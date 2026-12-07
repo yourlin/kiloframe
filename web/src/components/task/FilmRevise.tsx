@@ -20,7 +20,7 @@ import { StepBar } from '../guide/GuideProgress';
 import { useToolLabel } from '../guide/StepSummary';
 import '../guide/strings';
 import { useNow } from './taskUtil';
-import { api, fileUrl } from '../../lib/api';
+import { api, apiPages, fileUrl } from '../../lib/api';
 import { useTasks } from '../../lib/hooks';
 import { registerStrings } from '../../lib/i18n';
 import { viewPath, wizardView } from '../../lib/viewPref';
@@ -217,7 +217,8 @@ export function useFilmRevise(task: Task, assets: Asset[]) {
   const cid = chatId ?? found?.chatId ?? null;
   const { data: chat } = useQuery({
     queryKey: ['revise-msgs', cid],
-    queryFn: () => api<{ status: { busy: boolean; pending?: PermissionReq[] }; messages: ChatMessage[] }>(`/api/chats/${cid}/messages`),
+    queryFn: () =>
+      apiPages<ChatMessage, { status: { busy: boolean; pending?: PermissionReq[] } }>(`/api/chats/${cid}/messages`, 'messages'),
     enabled: !!cid,
     refetchInterval: (q) => (q.state.data?.status.busy ? 2500 : 15000),
   });

@@ -64,6 +64,9 @@ export class KiloframeStack extends Stack {
     out('StateMachineArn', this.compute.stateMachine.stateMachineArn);
     out('InferenceResultsTopicArn', this.compute.inferenceTopic.topicArn);
     out('RenderFunctionName', this.compute.render.functionName);
+    out('IngestFunctionName', this.compute.ingest.functionName);
+    out('MediaOpsFunctionName', this.compute.mediaOps.functionName);
+    out('MediaSigningKeySecretArn', this.compute.mediaSigningKey.secretArn);
     if (this.agent) out('AgentRuntimeArn', this.agent.runtime.attrAgentRuntimeArn);
   }
 

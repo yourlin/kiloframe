@@ -3,7 +3,7 @@ import { CheckOutlined, DownOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
-import { api, type Workflow } from '../../lib/api';
+import { api, apiPages, type Workflow } from '../../lib/api';
 import './strings';
 
 /**
@@ -25,7 +25,7 @@ export function CanvasSwitcher({
   const { message } = AntApp.useApp();
   const { data: list = [] } = useQuery({
     queryKey: ['workflows', projectId],
-    queryFn: () => api<{ workflows: Workflow[] }>(`/api/projects/${projectId}/workflows`).then((r) => r.workflows),
+    queryFn: () => apiPages<Workflow>(`/api/projects/${projectId}/workflows`, 'workflows').then((r) => r.workflows),
   });
   const go = async (id: string) => {
     if (id === current) return;
