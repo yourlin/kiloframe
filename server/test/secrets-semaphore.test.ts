@@ -263,3 +263,19 @@ test('dynamo semaphore: the holder renews its lease', async () => {
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(f.calls.length, n); // no renewals after release
 });
+
+test('tryAcquire takes a free place at once or answers null, both implementations', async () => {
+  const f = fakeDynamo();
+  f.setNow(1000);
+  for (const sem of [new MemorySemaphore(), new DynamoSemaphore({ table: 'kf', client: f.client, now: f.now })]) {
+    const first = await sem.tryAcquire('export:t1', 1);
+    assert.ok(first);
+    assert.equal(await sem.tryAcquire('export:t1', 1), null, 'taken: no waiting');
+    assert.ok(await sem.tryAcquire('export:t2', 1), 'another key is free');
+    first();
+    await tick();
+    const again = await sem.tryAcquire('export:t1', 1);
+    assert.ok(again, 'free again after release');
+    again();
+  }
+});

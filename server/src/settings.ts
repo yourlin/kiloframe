@@ -188,16 +188,20 @@ export async function refreshSettings(maxAgeMs: number) {
 }
 let pendingWrites = 0;
 let writes: Promise<void> = Promise.resolve();
+/** Run a write after the earlier ones of this process (a later change never lands under an earlier one) */
+function queued(fn: () => Promise<void>): Promise<void> {
+  pendingWrites++;
+  const write = writes.then(fn);
+  writes = write.catch(() => {}).finally(() => pendingWrites--);
+  return write;
+}
 /** Into memory now, then to the repository in call order (a later change never lands under an earlier one) */
 function persist(entries: (readonly [string, string])[]) {
   for (const [k, v] of entries) rows.set(k, v);
-  pendingWrites++;
   const at = now();
-  const write = writes.then(async () => {
+  return queued(async () => {
     for (const [k, v] of entries) await repo.settings.put(k, v, at);
   });
-  writes = write.catch(() => {}).finally(() => pendingWrites--);
-  return write;
 }
 /** A stored row outside AppSettings (a key a feature owns, e.g. motionAudioPlugins), as raw JSON text */
 export const settingRow = (key: string): string | undefined => rows.get(key);
@@ -274,15 +278,45 @@ export function publicSettings() {
   return s;
 }
 
+/**
+ * Apply a patch (deep-merged into the current settings) and store the rows it changes. Each row is written only if
+ * it still holds what this instance had read (repo.settings.putIf): in the cloud another instance may have changed it
+ * within the last 5 s (refreshSettings), and an unconditional write would put back its old value, e.g. drop the
+ * endpoint a deploy just added to `modules` while an admin saved another module. On such a conflict the settings are
+ * read again and the patch merged into them again, so both changes stay. Rows equal to what is stored are not
+ * written. Into memory first, as before, so the caller reads its own change at once.
+ */
 export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  const current = getSettings();
   const p = structuredClone(patch) as any;
-  for (const sp of SECRET_PATHS) {
-    const v = getPath(p, sp);
-    if (typeof v === 'string' && v.startsWith(MASK)) setPath(p, sp, getPath(current, sp));
-  }
-  const next = deepMerge(current, p);
-  await persist(Object.entries(next).map(([k, v]) => [k, JSON.stringify(v)] as const));
+  const merged = () => {
+    const current = getSettings();
+    const q = structuredClone(p);
+    for (const sp of SECRET_PATHS) {
+      const v = getPath(q, sp);
+      if (typeof v === 'string' && v.startsWith(MASK)) setPath(q, sp, getPath(current, sp));
+    }
+    return deepMerge(current, q);
+  };
+  const changesOf = (s: AppSettings) =>
+    Object.entries(s)
+      .map(([k, v]) => ({ k, v: JSON.stringify(v), prev: rows.get(k) }))
+      .filter((c) => c.v !== c.prev);
+  let next = merged();
+  let changes = changesOf(next);
+  for (const c of changes) rows.set(c.k, c.v);
+  await queued(async () => {
+    for (let round = 0; changes.length; round++) {
+      const at = now();
+      const lost: string[] = [];
+      for (const c of changes) if (!(await repo.settings.putIf(c.k, c.v, at, c.prev))) lost.push(c.k);
+      if (!lost.length) return;
+      if (round >= 4) throw new Error(`settings ${lost.join(', ')} kept changing elsewhere; this change was not saved`);
+      await loadSettings(); // what the other writer stored
+      next = merged();
+      changes = changesOf(next);
+      for (const c of changes) rows.set(c.k, c.v);
+    }
+  });
   return next;
 }
 

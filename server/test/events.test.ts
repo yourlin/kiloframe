@@ -131,37 +131,39 @@ test('SSE and polling share the visibility rule', async () => {
   assert.deepEqual(got, ['t.bob', 't.all']);
 });
 
+const V = { userId: 'u', isAdmin: true };
+
 test('memory store: a cursor older than the kept events (count or age) reads as reset', async () => {
   let t = 0;
   const store = new MemoryEventStore(3, 1000, () => t);
-  const start = (await store.read(undefined)).cursor;
+  const start = (await store.read(V, undefined)).cursor;
   for (let i = 1; i <= 3; i++) store.append({ type: 'x', data: i });
-  let r = await store.read(start);
+  let r = await store.read(V, start);
   assert.deepEqual([r.reset, r.events.map((e) => e.data)], [false, [1, 2, 3]]);
   // a 4th event pushes out the 1st: `start` now misses one
   store.append({ type: 'x', data: 4 });
-  r = await store.read(start);
+  r = await store.read(V, start);
   assert.equal(r.reset, true);
   const one = r.cursor;
   // events 2-4 expire; the reader at 4 only needs 5, which is kept
   t = 5000;
   store.append({ type: 'x', data: 5 });
-  r = await store.read(one);
+  r = await store.read(V, one);
   assert.deepEqual([r.reset, r.events.map((e) => e.data)], [false, [5]]);
   const five = r.cursor;
   // everything expired: a reader that is up to date is fine, one that missed 5 is reset
   t = 7000;
-  assert.equal((await store.read(five)).reset, false);
-  assert.equal((await store.read(one)).reset, true);
+  assert.equal((await store.read(V, five)).reset, false);
+  assert.equal((await store.read(V, one)).reset, true);
 });
 
 test('memory store: expiry drops events a lagging cursor never read', async () => {
   let t = 0;
   const store = new MemoryEventStore(100, 1000, () => t);
-  const c = (await store.read(undefined)).cursor;
+  const c = (await store.read(V, undefined)).cursor;
   store.append({ type: 'x', data: 1 });
   t = 2000;
-  const r = await store.read(c);
+  const r = await store.read(V, c);
   assert.equal(r.reset, true);
 });
 

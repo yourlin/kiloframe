@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from '../auth.ts';
-import { DATA_DIR } from '../config.ts';
 import { blobs, userKey } from '../blob.ts';
 import { MODE } from '../mode.ts';
 import { renderScene } from './render.ts';
@@ -268,22 +267,6 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     );
     return { url: stylePreviewUrl(req.user!.id, r.file), cached: r.cached, seconds: r.seconds };
   });
-
-  // Scene preview stills (motion_preview) for the guided view: only still-N.png files inside the stills cache
-  app.get('/api/motion/still', { preHandler: requireUser }, async (req, reply) => {
-    const q = String((req.query as { path?: string }).path ?? '');
-    // Remotion stills sit in the render cache, HTML / review stills in tmp/motion-stills
-    const roots = [path.join(DATA_DIR, 'tmp', 'motion-stills'), path.join(DATA_DIR, 'motion-cache')]
-      .filter((d) => fs.existsSync(d))
-      .map((d) => fs.realpathSync(d));
-    let f: string;
-    try {
-      f = fs.realpathSync(q);
-    } catch {
-      return reply.code(404).send({ error: 'not found' });
-    }
-    if (!roots.some((r) => f.startsWith(r + path.sep)) || !/^still-\d+\.png$/.test(path.basename(f)))
-      return reply.code(404).send({ error: 'not found' });
-    return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(f));
-  });
+  // Scene preview stills (motion_preview) are served from the project's media (p/<projectId>/motion-stills/, the
+  // url in the tool's reply); the old /api/motion/still route read the shared cache by path for any signed-in user
 }

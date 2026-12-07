@@ -14,7 +14,7 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fileUrl, thumbUrl, type Asset, type Task, type Workflow } from '../lib/api';
+import { api, apiPages, fileUrl, thumbUrl, type Asset, type Task, type Workflow } from '../lib/api';
 import { registerStrings } from '../lib/i18n';
 import { PageHead } from '../components/PageHead';
 import { HoverVideo } from '../components/HoverVideo';
@@ -202,13 +202,13 @@ export default function Storyboard() {
   const { data: tasks = [] } = useQuery({
     queryKey: ['tasks', pid, `workflowId=${id}&storyboard`],
     enabled: !!pid,
-    queryFn: () => api<{ tasks: Task[] }>(`/api/projects/${pid}/tasks?workflowId=${id}&limit=40`).then((r) => r.tasks),
+    queryFn: () => apiPages<Task>(`/api/projects/${pid}/tasks?workflowId=${id}&limit=40`, 'tasks').then((r) => r.tasks),
     refetchInterval: (q) => (q.state.data?.some((x) => x.status === 'running' || x.status === 'queued') ? 4000 : false),
   });
   const { data: assets = [] } = useQuery({
     queryKey: ['assets', pid, 'storyboard'],
     enabled: !!pid,
-    queryFn: () => api<{ assets: Asset[] }>(`/api/projects/${pid}/assets`).then((r) => r.assets),
+    queryFn: () => apiPages<Asset>(`/api/projects/${pid}/assets`, 'assets').then((r) => r.assets),
     refetchInterval: tasks.some((x) => x.status === 'running' || x.status === 'queued') ? 6000 : false,
   });
   const { data: ratings } = useRatings(pid);

@@ -14,6 +14,7 @@ import { registerExtraRoutes } from './routes-extra.ts';
 import { registerWorkflowCoverRoutes } from './workflow-covers.ts';
 import { registerUiRoutes } from './routes-ui.ts';
 import { refreshSettings } from './settings.ts';
+import { bus } from './events.ts';
 import type { Mode } from './mode.ts';
 
 /** Liveness route for the ALB target group and the Lambda Web Adapter readiness check (cloud mode only) */
@@ -88,10 +89,15 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // Cloud: instances share the settings; a change made on another one arrives within a few seconds
-  if (mode === 'cloud')
+  if (mode === 'cloud') {
     app.addHook('onRequest', async (req) => {
       if (req.url.split('?')[0] !== HEALTH_PATH) await refreshSettings(5000);
     });
+    // The events a request emitted are stored before its response goes out: the Lambda may be frozen right after it
+    app.addHook('onSend', async () => {
+      await bus.flush().catch(() => {});
+    });
+  }
 
   app.setErrorHandler((err: any, req, reply) => {
     const code = err.statusCode ?? 500;

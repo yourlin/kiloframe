@@ -17,6 +17,7 @@ import type {
   ProjectRow,
   RatingRow,
   RatingTarget,
+  RevisionRow,
   SessionRow,
   SettingRow,
   TaskCallbackRow,
@@ -123,6 +124,8 @@ export interface Repo {
     list(): Promise<SettingRow[]>;
     get(key: string): Promise<string | undefined>;
     put(key: string, value: string, at: number): Promise<void>;
+    /** Write only when the stored value is still `expected` (undefined: no row yet); false when another writer was first */
+    putIf(key: string, value: string, at: number, expected: string | undefined): Promise<boolean>;
   };
 
   projects: {
@@ -162,6 +165,11 @@ export interface Repo {
     list(workflowId: string, limit: number): Promise<WorkflowVersionRow[]>;
     count(workflowId: string): Promise<number>;
     create(row: WorkflowVersionRow): Promise<void>;
+    /**
+     * Create a version named `name(n)`, n = the workflow's versions so far + 1, counted in the same step as the write:
+     * two saves at once get two numbers. The stored name
+     */
+    createNumbered(row: Omit<WorkflowVersionRow, 'name'>, name: (n: number) => string): Promise<string>;
     delete(id: string, workflowId: string): Promise<void>;
   };
 
@@ -313,7 +321,26 @@ export interface Repo {
     /** Newest change first */
     listByUser(userId: string): Promise<UserTemplateRow[]>;
     create(row: UserTemplateRow): Promise<void>;
-    update(id: string, patch: Patch<UserTemplateRow, 'user_id' | 'created_at'>): Promise<void>;
+    /**
+     * Create `row`, its name made unique among the user's templates (uniqueName), as one step with the checks: 'limit'
+     * when the user has `max` templates already, { existing } when one saved from the same canvas
+     * (source_workflow_id) exists. The id and stored name otherwise
+     */
+    createUnique(
+      row: UserTemplateRow,
+      o: { max: number; nameMax: number },
+    ): Promise<{ id: string; name: string } | 'limit' | { existing: string }>;
+    /** Fields other than the name and the source canvas (those change with updateUnique) */
+    update(id: string, patch: Patch<UserTemplateRow, 'user_id' | 'created_at' | 'name' | 'source_workflow_id'>): Promise<void>;
+    /**
+     * Update a template; a new name is made unique among the user's other templates, or with keepNameOnClash a name
+     * taken by another one leaves the old name. The stored name; undefined when the template is gone
+     */
+    updateUnique(
+      id: string,
+      patch: Patch<UserTemplateRow, 'user_id' | 'created_at'>,
+      o: { nameMax: number; keepNameOnClash?: boolean },
+    ): Promise<string | undefined>;
     /** False when it is not this user's */
     delete(id: string, userId: string): Promise<boolean>;
   };
@@ -335,7 +362,19 @@ export interface Repo {
     listAll(): Promise<CharacterRow[]>;
     create(row: CharacterRow): Promise<void>;
     update(id: string, patch: Patch<CharacterRow, 'user_id' | 'created_at'>): Promise<void>;
+    /** Replace images_json only when it still is `expected`; false when another change came first (read again, retry) */
+    setImages(id: string, expected: string, images: string, at: number): Promise<boolean>;
     delete(id: string): Promise<void>;
+  };
+
+  revisions: {
+    /** Queue a change for the chat, keeping only its newest `keep` */
+    push(row: RevisionRow, keep: number): Promise<void>;
+    /** Oldest first */
+    list(chatId: string): Promise<RevisionRow[]>;
+    /** Remove and return the queued changes, oldest first: each one goes to exactly one caller */
+    take(chatId: string): Promise<RevisionRow[]>;
+    clear(chatId: string): Promise<void>;
   };
 
   agentTokens: {

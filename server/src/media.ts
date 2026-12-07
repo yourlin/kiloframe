@@ -16,6 +16,7 @@ import { ll, userIdLang } from './lang.ts';
 
 const projectLang = async (projectId: string) => userIdLang((await repo.projects.get(projectId))?.owner_id);
 import { getSettings } from './settings.ts';
+import { removeAssetText } from './asset-text.ts';
 import { s3Client } from './providers/aws.ts';
 
 export interface AssetFileRow {
@@ -178,6 +179,7 @@ export async function purgeAsset(a: AssetFileRow) {
       /* Deleting locally is enough; S3 lifecycle rules clean up the copy */
     }
   }
+  removeAssetText(a);
   await repo.assets.delete(a.id);
   return { freed, s3Deleted };
 }

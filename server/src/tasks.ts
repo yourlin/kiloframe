@@ -34,6 +34,7 @@ import {
 } from '@kiloframe/shared';
 import { repo, now, uid, json, inProject } from './repo/index.ts';
 import { emit } from './events.ts';
+import { storeAssetText } from './asset-text.ts';
 import { optionalCloudSetting } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
@@ -795,6 +796,8 @@ export async function createAsset(a: {
 }): Promise<string> {
   const id = uid();
   const size = a.filePath ? fs.statSync(a.filePath).size : a.text ? Buffer.byteLength(a.text) : 0;
+  // Long text goes to a blob of the project; the row keeps a summary (asset-text.ts)
+  const text = a.text != null ? storeAssetText(a.projectId, id, a.text) : null;
   await repo.assets.create({
     id,
     project_id: a.projectId,
@@ -805,8 +808,8 @@ export async function createAsset(a: {
     file_path: a.filePath ?? null,
     mime: a.mime ?? null,
     size,
-    text_content: a.text ?? null,
-    meta_json: JSON.stringify(a.meta ?? {}),
+    text_content: text ? text.text_content : null,
+    meta_json: JSON.stringify(text && Object.keys(text.meta).length ? { ...(a.meta as object), ...text.meta } : (a.meta ?? {})),
     favorite: 0,
     created_at: now(),
   });

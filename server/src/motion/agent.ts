@@ -5,6 +5,7 @@ import { defaultParams, SAFE_ZONES, safeInsets, type WorkflowGraph } from '@kilo
 import { renderStills, SceneScanError, splitFiles, type MotionEngine } from './render.ts';
 import { RUNTIME_SRC } from './runtime.ts';
 import { DATA_DIR } from '../config.ts';
+import { blobs } from '../blob.ts';
 import { extractFrame, probeVideo } from '../videotools.ts';
 import { ffmpeg } from '../media.ts';
 import { BGM_MOODS, checkProject, parseArrangement, projectSeconds } from './music.ts';
@@ -61,6 +62,8 @@ export interface MotionToolHost {
   updateAsset?(assetId: string, a: { name: string; filePath: string; meta: unknown }): MaybeAsync<void>;
   /** Who is making things (chat, else project): 3D check budgets count per scope */
   scopeKey?: string;
+  /** Media URL of a preview still for the browser, the file copied into this project's blob space (p/<projectId>/) */
+  stillUrl?(file: string): MaybeAsync<string | null>;
 }
 /** What routes.ts should do with the result: answer directly, or save (and optionally run) a workflow */
 export type MotionToolResult =
@@ -70,6 +73,20 @@ export type MotionToolResult =
       run: boolean;
       reply: Record<string, unknown>;
     };
+
+/**
+ * Media URL of a preview still (still-N.png from renderStills) for one project. The stills and the render cache are
+ * shared by every user, so the frame is hard-linked (else copied) into the project's blob space
+ * (p/<projectId>/motion-stills/<render>/still-N.png) and served from there; no URL reaches the shared folders.
+ */
+export function stillMediaUrl(projectId: string, file: string): string | null {
+  const base = path.basename(file);
+  const dir = path.basename(path.dirname(file));
+  if (!/^still-\d+\.png$/.test(base) || !/^[\w.-]+$/.test(dir) || !fs.existsSync(file)) return null;
+  const key = `p/${projectId}/motion-stills/${dir}/${base}`;
+  if (!blobs.exists(key)) blobs.putFile(key, file, { link: true });
+  return blobs.url(key);
+}
 
 /** Narration -> one caption per line: split at sentence punctuation, long sentences at commas (≤16 characters a line) */
 export function captionLines(text: string, max = 16): string {
@@ -291,10 +308,17 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
         );
         // With a safe zone: each still also comes with the app UI shaded in, to check nothing important sits under it
         const shaded = safe ? await Promise.all(files.map((f) => shadeSafeZone(f, safe).catch(() => null))) : [];
+        // `file` is for the agent (it opens the PNG); `url` for the studio's guided view, under the project's media
+        const urls = await Promise.all(files.map(async (f) => (host.stillUrl ? await host.stillUrl(f) : null)));
         return {
           reply: {
             ok: true,
-            stills: files.map((f, i) => ({ at: times[i], file: f, ...(shaded[i] ? { with_safe_zone: shaded[i] } : {}) })),
+            stills: files.map((f, i) => ({
+              at: times[i],
+              file: f,
+              ...(urls[i] ? { url: urls[i] } : {}),
+              ...(shaded[i] ? { with_safe_zone: shaded[i] } : {}),
+            })),
             ...(safe
               ? {
                   safe_zone: {

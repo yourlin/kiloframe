@@ -51,7 +51,20 @@ export class MemorySpillStore implements SpillStore {
 }
 
 /** Key and index attributes, and internal counters: never part of a row */
-const KEY_ATTRS = new Set(['PK', 'SK', 'GSI1PK', 'GSI1SK', 'GSI2PK', 'GSI2SK', 'GSI3PK', 'GSI3SK', 'expiresAt', '_v', '_spill']);
+const KEY_ATTRS = new Set([
+  'PK',
+  'SK',
+  'GSI1PK',
+  'GSI1SK',
+  'GSI2PK',
+  'GSI2SK',
+  'GSI3PK',
+  'GSI3SK',
+  'expiresAt',
+  '_v',
+  '_spill',
+  'version_count',
+]);
 export const SPILL_SUFFIX = '__ref';
 
 /** Zero-padded epoch ms, so string order is time order */
