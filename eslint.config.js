@@ -11,6 +11,7 @@ export default tseslint.config(
     ignores: [
       '**/node_modules/**',
       '**/dist/**',
+      '**/cdk.out/**',
       'data/**',
       'sagemaker/**',
       'server/prompts/**',
@@ -32,7 +33,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['server/**/*.{ts,mjs,js}', 'scripts/**/*.{js,mjs}', 'shared/**/*.ts', '*.js'],
+    files: ['server/**/*.{ts,mjs,js}', 'scripts/**/*.{js,mjs}', 'shared/**/*.ts', 'deploy/cdk/**/*.ts', '*.js'],
     languageOptions: { globals: { ...globals.node } },
   },
   {

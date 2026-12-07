@@ -2,6 +2,7 @@ packages:
   - server
   - web
   - shared
+  - deploy/cdk
 
 # Security patches for transitive dependencies (pnpm audit)
 overrides:

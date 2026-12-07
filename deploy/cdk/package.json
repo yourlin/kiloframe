@@ -1,0 +1,23 @@
+{
+  "name": "@kiloframe/cdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "synth:ci": "bash scripts/synth-ci.sh",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.278.0",
+    "constructs": "10.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "aws-cdk": "2.1149.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3"
+  }
+}

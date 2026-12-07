@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 .vite/
 coverage/
+cdk.out/
 
 # ---- Local data (SQLite, generated media, agent workspaces) ----
 data/
