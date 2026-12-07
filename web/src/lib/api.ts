@@ -27,6 +27,9 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return data as T;
 }
 
+/** Who signs users in (GET /api/auth/config, no session needed): the studio's own accounts, or Cognito (cloud) */
+export type AuthConfig = { kind: 'local' } | { kind: 'cognito'; loginUrl: string };
+
 export interface User {
   id: string;
   username: string;

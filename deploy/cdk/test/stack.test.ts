@@ -29,6 +29,7 @@ const params = (extra: Record<string, string> = {}): Lookup => {
     agentImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-agent:test`,
     mediaPublicKeyPem: PEM,
     s3PrefixListId: 'pl-0123456789abcdef0',
+    cognitoDomainPrefix: 'kiloframe-test',
     opsRoleArn: OPS_ROLE,
     ...extra,
   };
@@ -388,9 +389,13 @@ test('Lambdas: arm64, in private or isolated subnets, never public; no Function 
       assert.ok(ok.has(s), `${id} in unknown subnet ${s}`);
     }
   }
-  // Only CDK's own deploy-time custom resource provider runs outside the VPC
+  // Only CDK's own deploy-time custom resource providers run outside the VPC: Custom* and the AwsCustomResource
+  // singleton (AWS679f53fac002430cb0da5b7982bd2287...) that reads the Cognito client secret
   for (const [id, fn] of fns.filter(([id]) => !id.startsWith('Compute'))) {
-    assert.ok(id.startsWith('Custom') && !fn.Properties.VpcConfig, `unexpected function ${id}`);
+    assert.ok(
+      (id.startsWith('Custom') || id.startsWith('AWS679f53fac002430cb0da5b7982bd2287')) && !fn.Properties.VpcConfig,
+      `unexpected function ${id}`,
+    );
   }
   // API runs the container image
   const api = app.find(([id]) => id.startsWith('ComputeApi'))![1];
@@ -471,14 +476,94 @@ test('missing or malformed parameters fail with one message naming each', () => 
   assert.throws(
     () => loadConfig(() => undefined),
     (e: Error) =>
-      ['account', 'region', 'wafRegion', 'apiImageUri', 'tasksImageUri', 'mediaPublicKeyPem', 's3PrefixListId'].every((k) =>
-        e.message.includes(k),
-      ),
+      [
+        'account',
+        'region',
+        'wafRegion',
+        'apiImageUri',
+        'tasksImageUri',
+        'mediaPublicKeyPem',
+        's3PrefixListId',
+        'cognitoDomainPrefix',
+      ].every((k) => e.message.includes(k)),
   );
   assert.throws(() => loadConfig(params({ interfaceEndpoints: 'sts,ec2' })), /unknown interface endpoint "ec2"/);
   assert.throws(() => loadConfig(params({ domainName: 'example.com' })), /domainName and certificateArn/);
   assert.throws(() => loadConfig(params({ mediaPublicKeyPem: 'nope' })), /PEM public key/);
   assert.throws(() => synth({ apiImageUri: 'nginx:latest' }), /not an ECR image URI/);
+});
+
+test('Cognito sign-in: code grant client, Hosted UI domain, admin group, secret for the API only, API settings', () => {
+  const pool = { Ref: refOf('EdgeUserPool', 'AWS::Cognito::UserPool') };
+  const clientId = refOf('EdgeUserPoolWebClient', 'AWS::Cognito::UserPoolClient');
+  const dist = refOf('EdgeDistribution', 'AWS::CloudFront::Distribution');
+  const host = { 'Fn::GetAtt': [dist, 'DomainName'] };
+  t.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+    UserPoolId: pool,
+    GenerateSecret: true,
+    AllowedOAuthFlows: ['code'],
+    AllowedOAuthFlowsUserPoolClient: true,
+    AllowedOAuthScopes: Match.arrayWith(['openid', 'email', 'profile']),
+    CallbackURLs: [{ 'Fn::Join': ['', ['https://', host, '/api/auth/callback']] }],
+    LogoutURLs: [{ 'Fn::Join': ['', ['https://', host, '/']] }],
+    SupportedIdentityProviders: ['COGNITO'],
+  });
+  t.hasResourceProperties('AWS::Cognito::UserPoolDomain', { Domain: 'kiloframe-test', UserPoolId: pool });
+  t.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'kiloframe-admin', UserPoolId: pool });
+
+  // The client secret goes into Secrets Manager (from the custom resource that reads it), never into an env variable
+  const secretId = refOf('EdgeWebClientSecret', 'AWS::SecretsManager::Secret');
+  const secret = resources('AWS::SecretsManager::Secret')[secretId] as any;
+  assert.ok(secret.Properties.SecretString['Fn::GetAtt'], 'secret value comes from the client');
+
+  // The task Lambdas run images too: pick the API by its ID
+  const api = apiFunction(t);
+  const env = api.Properties.Environment.Variables;
+  assert.deepEqual(env.KILOFRAME_COGNITO_USER_POOL_ID, pool);
+  assert.deepEqual(env.KILOFRAME_COGNITO_CLIENT_ID, { Ref: clientId });
+  assert.deepEqual(env.KILOFRAME_COGNITO_CLIENT_SECRET_ARN, { Ref: secretId });
+  assert.equal(env.KILOFRAME_COGNITO_ADMIN_GROUP, 'kiloframe-admin');
+  assert.deepEqual(env.KILOFRAME_COGNITO_REDIRECT_URI, { 'Fn::Join': ['', ['https://', host, '/api/auth/callback']] });
+  assert.deepEqual(env.KILOFRAME_COGNITO_LOGOUT_URI, { 'Fn::Join': ['', ['https://', host, '/']] });
+  assert.deepEqual(env.KILOFRAME_COGNITO_DOMAIN, {
+    'Fn::Join': [
+      '',
+      ['https://', { Ref: refOf('EdgeUserPoolHostedUi', 'AWS::Cognito::UserPoolDomain') }, `.auth.${REGION}.amazoncognito.com`],
+    ],
+  });
+  // The custom resource that reads the secret feeds the Secret only, no environment variable
+  const reader = Object.keys(t.findResources('Custom::DescribeCognitoUserPoolClient'));
+  assert.equal(reader.length, 1);
+  assert.deepEqual(secret.Properties.SecretString['Fn::GetAtt'][0], reader[0]);
+  for (const [k, v] of Object.entries(env)) assert.ok(!JSON.stringify(v).includes(reader[0]), k);
+
+  // Only the API role may read the secret
+  const readers = Object.values(resources('AWS::IAM::Policy')).filter((p: any) =>
+    statements(p.Properties.PolicyDocument).some(
+      (s) => [s.Action].flat().includes('secretsmanager:GetSecretValue') && JSON.stringify(s.Resource).includes(secretId),
+    ),
+  ) as any[];
+  assert.equal(readers.length, 1);
+  assert.ok(JSON.stringify(readers[0].Properties.Roles).includes('ComputeApi'));
+
+  // Custom URLs and group: the first of each list is what the API sends
+  const custom = synth({
+    cognitoCallbackUrls: 'https://studio.example.com/api/auth/callback,http://localhost:5173/api/auth/callback',
+    cognitoLogoutUrls: 'https://studio.example.com/',
+    cognitoAdminGroup: 'studio-admins',
+  }).t;
+  custom.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'studio-admins' });
+  custom.hasResourceProperties('AWS::Lambda::Function', {
+    Environment: {
+      Variables: Match.objectLike({
+        KILOFRAME_COGNITO_REDIRECT_URI: 'https://studio.example.com/api/auth/callback',
+        KILOFRAME_COGNITO_LOGOUT_URI: 'https://studio.example.com/',
+        KILOFRAME_COGNITO_ADMIN_GROUP: 'studio-admins',
+      }),
+    },
+  });
+  assert.throws(() => loadConfig(params({ cognitoDomainPrefix: 'My_Prefix' })), /cognitoDomainPrefix/);
+  assert.throws(() => loadConfig(params({ cognitoDomainPrefix: 'kf-cognito' })), /cognitoDomainPrefix/);
 });
 
 // Real Region names look like <area>-<direction>-<n>; none may appear in the sources, docs or templates

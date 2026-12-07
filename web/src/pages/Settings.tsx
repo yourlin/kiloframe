@@ -45,7 +45,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api } from '../lib/api';
-import { useMe, useSystem } from '../lib/hooks';
+import { useCognitoAccounts, useMe, useSystem } from '../lib/hooks';
 import { PageHead } from '../components/PageHead';
 import { useAppearance } from '../lib/AppearanceProvider';
 import { ChangePasswordModal } from '../components/ChangePasswordModal';
@@ -183,6 +183,7 @@ function AccountTab() {
   const { data: me } = useMe();
   const [name, setName] = useState(me?.displayName ?? '');
   const [pw, setPw] = useState(false);
+  const cognitoAccounts = useCognitoAccounts();
   const [syncedName, setSyncedName] = useState(me?.displayName);
   if (syncedName !== me?.displayName) {
     setSyncedName(me?.displayName);
@@ -216,8 +217,14 @@ function AccountTab() {
           </Button>
         </Space.Compact>
       </div>
-      <Button onClick={() => setPw(true)}>{t('ui.auth.changePassword')}</Button>
-      <ChangePasswordModal open={pw} onClose={() => setPw(false)} />
+      {cognitoAccounts ? (
+        <Typography.Text type="secondary">{t('ui.auth.passwordInCognito')}</Typography.Text>
+      ) : (
+        <>
+          <Button onClick={() => setPw(true)}>{t('ui.auth.changePassword')}</Button>
+          <ChangePasswordModal open={pw} onClose={() => setPw(false)} />
+        </>
+      )}
     </div>
   );
 }

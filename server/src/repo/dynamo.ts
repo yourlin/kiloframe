@@ -293,6 +293,7 @@ export class DynamoRepo implements Repo {
       }
       throw new Error('users.setRoleDisabled: too many concurrent changes');
     },
+    setRole: async (id, role) => void (await this.update('USER', `USER#${id}`, 'USER', { role })),
     delete: async (id) => {
       const u = await this.t.get(`USER#${id}`, 'USER');
       if (!u) return;

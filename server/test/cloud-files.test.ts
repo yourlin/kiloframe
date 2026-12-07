@@ -16,6 +16,15 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-cloudfiles-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // the cloud semaphore's table name (no call is made)
+// Cloud sign-in settings the routes need at registration (nothing here signs in through Cognito; no call is made)
+Object.assign(process.env, {
+  KILOFRAME_COGNITO_USER_POOL_ID: 'xx-test-1_Pool',
+  KILOFRAME_COGNITO_CLIENT_ID: 'client',
+  KILOFRAME_COGNITO_DOMAIN: 'https://kf-test.auth.xx-test-1.amazoncognito.com',
+  KILOFRAME_COGNITO_REDIRECT_URI: 'https://studio.example.com/api/auth/callback',
+  KILOFRAME_COGNITO_LOGOUT_URI: 'https://studio.example.com/',
+  KILOFRAME_COGNITO_CLIENT_SECRET_ARN: 'arn:aws:secretsmanager:xx-test-1:111111111111:secret:client',
+});
 // A JianYing drafts folder that exists: still not used in the cloud
 const drafts = path.join(TEST_DATA, 'jianying-drafts');
 fs.mkdirSync(drafts);
