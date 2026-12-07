@@ -16,5 +16,6 @@ exec node_modules/.bin/cdk synth --quiet --no-notices --no-version-reporting --o
   -c apiImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-api:ci \
   -c tasksImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-tasks:ci \
   -c mediaImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-media:ci \
+  -c renderImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-render:ci \
   -c agentImageUri=$fake_account.dkr.ecr.$fake_region.amazonaws.com/kiloframe-agent:ci \
   -c s3PrefixListId=pl-0123456789abcdef0 -c cognitoDomainPrefix=kiloframe-ci "$@"

@@ -8,13 +8,13 @@ directory names an account, Region, domain or certificate: every value is a para
 
 ## What it creates
 
-| Part    | Resources                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambdas, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`. With `egressAllowedDomains`, a Network Firewall domain allowlist in front of NAT |
-| Data    | DynamoDB single table (`PK`/`SK`, indexes `GSI1`–`GSI3` on `GSI<n>PK`/`GSI<n>SK`, TTL `expiresAt`, on demand, PITR); its resource policy denies data access that does not come through the VPC's DynamoDB gateway endpoint. Main bucket (project media), frontend bucket, outbound bucket for SaaS reference images                                                                                                             |
-| Entry   | CloudFront: `/*` frontend bucket (OAC), `/api/*` VPC origin to the internal ALB (no caching, every viewer header incl. Cookie and Authorization), `/media/*` main bucket (OAC, signed cookies, `nosniff` + `CSP: sandbox`). WAF WebACL (AWS managed rules + per-IP rate limit). Cognito user pool and app client                                                                                                                |
-| Compute | API Lambda (container image, arm64, Lambda Web Adapter), media Lambdas from one image with ffmpeg (upload ingest on S3 → EventBridge, media ops the API calls), notify Lambda (SNS → SQS, for SageMaker async results), scheduled Lambda (EventBridge Scheduler), render Lambda (isolated subnet, egress to the S3 prefix list only), task state machine (Step Functions) with its step Lambda                                  |
-| Agent   | AgentCore Runtime (`AWS::BedrockAgentCore::Runtime`, the L1 `CfnRuntime` in aws-cdk-lib) in VPC network mode, when `agentImageUri` is set; with it, the chat worker Lambda (`tasks` image, handler `chat`, 15 minutes, private subnets): the API stores a chat message and invokes it asynchronously, and it runs the agent turn (InvokeAgentRuntime, the table)                                                                |
+| Part    | Resources                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambda and Fargate render tasks, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`, `ecr.api`, `ecr.dkr`. With `egressAllowedDomains`, a Network Firewall domain allowlist in front of NAT                                         |
+| Data    | DynamoDB single table (`PK`/`SK`, indexes `GSI1`–`GSI3` on `GSI<n>PK`/`GSI<n>SK`, TTL `expiresAt`, on demand, PITR); its resource policy denies data access that does not come through the VPC's DynamoDB gateway endpoint. Main bucket (project media), frontend bucket, outbound bucket for SaaS reference images                                                                                                                                                                                                   |
+| Entry   | CloudFront: `/*` frontend bucket (OAC), `/api/*` VPC origin to the internal ALB (no caching, every viewer header incl. Cookie and Authorization), `/media/*` main bucket (OAC, signed cookies, `nosniff` + `CSP: sandbox`). WAF WebACL (AWS managed rules + per-IP rate limit). Cognito user pool and app client                                                                                                                                                                                                      |
+| Compute | API Lambda (container image, arm64, Lambda Web Adapter), media Lambdas from one image with ffmpeg (upload ingest on S3 → EventBridge, media ops the API calls), notify Lambda (SNS → SQS, for SageMaker async results), scheduled Lambda (EventBridge Scheduler), render Lambda and Fargate render task (ECS cluster) from the render image (isolated subnets, egress to the S3 prefix list and the ECR / logs endpoints only, a role limited to `render/`), task state machine (Step Functions) with its step Lambda |
+| Agent   | AgentCore Runtime (`AWS::BedrockAgentCore::Runtime`, the L1 `CfnRuntime` in aws-cdk-lib) in VPC network mode, when `agentImageUri` is set; with it, the chat worker Lambda (`tasks` image, handler `chat`, 15 minutes, private subnets): the API stores a chat message and invokes it asynchronously, and it runs the agent turn (InvokeAgentRuntime, the table)                                                                                                                                                      |
 
 Stacks: `Kiloframe` (everything) and `KiloframeWaf` (the WebACL). A CloudFront-scope WebACL can only be created in the
 Region AWS designates for CloudFront global resources (see the AWS WAF developer guide); CDK checks this. When `region`
@@ -27,31 +27,32 @@ Pass each as CDK context (`-c key=value`) or as the environment variable `KILOFR
 (`mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`). Missing or malformed values fail synth with one message
 that lists them all.
 
-| Key                                        | Required           | Meaning                                                                                                                                                                                       |
-| ------------------------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `account`                                  | yes                | 12-digit account ID (falls back to `CDK_DEFAULT_ACCOUNT`)                                                                                                                                     |
-| `region`                                   | yes                | Deployment Region (falls back to `CDK_DEFAULT_REGION`)                                                                                                                                        |
-| `wafRegion`                                | unless `webAclArn` | Region of the CloudFront-scope WebACL (see above)                                                                                                                                             |
-| `webAclArn`                                | no                 | Existing CloudFront-scope WebACL to attach instead of creating one                                                                                                                            |
-| `apiImageUri`                              | yes                | ECR image of the API, `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>` or `@sha256:...`, arm64                                                                                         |
-| `tasksImageUri`                            | yes                | ECR image of the task Lambdas (step, notify): `server/lambda/Dockerfile` target `tasks`, arm64, same URI forms                                                                                |
-| `mediaImageUri`                            | yes                | ECR image of the media Lambdas ([`media/Dockerfile`](../../media/Dockerfile): server code + ffmpeg), same format, arm64                                                                       |
-| `mediaPrivateKeySecretName`                | no                 | Secrets Manager name of the signing private key, default `kiloframe/media/cloudfront-private-key` (the stack creates it)                                                                      |
-| `mediaCookieHours`                         | no                 | Hours a `/media/*` signed cookie is valid, 1–24, default 4 (the web app renews it before then)                                                                                                |
-| `agentImageUri`                            | no                 | ECR image of the agent for AgentCore Runtime, arm64; no runtime is declared without it                                                                                                        |
-| `mediaPublicKeyPem`                        | yes                | PEM public key of the key pair that signs the `/media/*` cookies (literal `\n` is accepted)                                                                                                   |
-| `s3PrefixListId`                           | yes                | ID of the AWS-managed S3 prefix list of the deployment Region (render security group)                                                                                                         |
-| `domainName` + `certificateArn`            | no, together       | Custom domain of the distribution and an ACM certificate CloudFront accepts (it must be issued in the same Region as the WebACL)                                                              |
-| `cognitoDomainPrefix`                      | yes                | Cognito Hosted UI domain prefix (`<prefix>.auth.<region>.amazoncognito.com`, unique in the Region); cloud sign-in goes through it                                                             |
-| `cognitoAdminGroup`                        | no                 | Cognito group whose members are studio admins; default `kiloframe-admin`                                                                                                                      |
-| `cognitoCallbackUrls`, `cognitoLogoutUrls` | no                 | Comma-separated; default `https://<domain>/api/auth/callback` and `https://<domain>/`. The API uses the first of each                                                                         |
-| `opsRoleArn`                               | no                 | Role still allowed to reach the table and the main bucket from outside the VPC                                                                                                                |
-| `interfaceEndpoints`                       | no                 | Comma-separated subset of the ten names above, or `none`; default all                                                                                                                         |
-| `availabilityZones`                        | no                 | Comma-separated zones; default: CDK looks them up (read-only) with your credentials and stores them in `cdk.context.json`                                                                     |
-| `maxAzs`, `natGateways`                    | no                 | Default 2 and 1                                                                                                                                                                               |
-| `wafRateLimit`                             | no                 | Requests per 5 minutes per IP, default 2000                                                                                                                                                   |
-| `scheduleExpression`                       | no                 | EventBridge Scheduler expression, default `rate(5 minutes)`                                                                                                                                   |
-| `egressAllowedDomains`                     | no                 | Comma-separated domains NAT egress is limited to; set, it adds a Network Firewall (billed hourly, see [NAT egress allowlist](#nat-egress-allowlist)). Default empty: no firewall, egress open |
+| Key                                        | Required           | Meaning                                                                                                                                                                                                |
+| ------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `account`                                  | yes                | 12-digit account ID (falls back to `CDK_DEFAULT_ACCOUNT`)                                                                                                                                              |
+| `region`                                   | yes                | Deployment Region (falls back to `CDK_DEFAULT_REGION`)                                                                                                                                                 |
+| `wafRegion`                                | unless `webAclArn` | Region of the CloudFront-scope WebACL (see above)                                                                                                                                                      |
+| `webAclArn`                                | no                 | Existing CloudFront-scope WebACL to attach instead of creating one                                                                                                                                     |
+| `apiImageUri`                              | yes                | ECR image of the API, `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>` or `@sha256:...`, arm64                                                                                                  |
+| `tasksImageUri`                            | yes                | ECR image of the task Lambdas (step, notify): `server/lambda/Dockerfile` target `tasks`, arm64, same URI forms                                                                                         |
+| `mediaImageUri`                            | yes                | ECR image of the media Lambdas ([`media/Dockerfile`](../../media/Dockerfile): server code + ffmpeg), same format, arm64                                                                                |
+| `mediaPrivateKeySecretName`                | no                 | Secrets Manager name of the signing private key, default `kiloframe/media/cloudfront-private-key` (the stack creates it)                                                                               |
+| `mediaCookieHours`                         | no                 | Hours a `/media/*` signed cookie is valid, 1–24, default 4 (the web app renews it before then)                                                                                                         |
+| `renderImageUri`                           | yes                | ECR image of code-animation renders ([`render/Dockerfile`](../../render/Dockerfile): motion runtime, chrome-headless-shell, ffmpeg), same format, arm64: the render Lambda and the Fargate render task |
+| `agentImageUri`                            | no                 | ECR image of the agent for AgentCore Runtime, arm64; no runtime is declared without it                                                                                                                 |
+| `mediaPublicKeyPem`                        | yes                | PEM public key of the key pair that signs the `/media/*` cookies (literal `\n` is accepted)                                                                                                            |
+| `s3PrefixListId`                           | yes                | ID of the AWS-managed S3 prefix list of the deployment Region (render security group)                                                                                                                  |
+| `domainName` + `certificateArn`            | no, together       | Custom domain of the distribution and an ACM certificate CloudFront accepts (it must be issued in the same Region as the WebACL)                                                                       |
+| `cognitoDomainPrefix`                      | yes                | Cognito Hosted UI domain prefix (`<prefix>.auth.<region>.amazoncognito.com`, unique in the Region); cloud sign-in goes through it                                                                      |
+| `cognitoAdminGroup`                        | no                 | Cognito group whose members are studio admins; default `kiloframe-admin`                                                                                                                               |
+| `cognitoCallbackUrls`, `cognitoLogoutUrls` | no                 | Comma-separated; default `https://<domain>/api/auth/callback` and `https://<domain>/`. The API uses the first of each                                                                                  |
+| `opsRoleArn`                               | no                 | Role still allowed to reach the table and the main bucket from outside the VPC                                                                                                                         |
+| `interfaceEndpoints`                       | no                 | Comma-separated subset of the twelve names above, or `none`; default all. Without `ecr.api`, `ecr.dkr` and `logs` there is no Fargate render task                                                      |
+| `availabilityZones`                        | no                 | Comma-separated zones; default: CDK looks them up (read-only) with your credentials and stores them in `cdk.context.json`                                                                              |
+| `maxAzs`, `natGateways`                    | no                 | Default 2 and 1                                                                                                                                                                                        |
+| `wafRateLimit`                             | no                 | Requests per 5 minutes per IP, default 2000                                                                                                                                                            |
+| `scheduleExpression`                       | no                 | EventBridge Scheduler expression, default `rate(5 minutes)`                                                                                                                                            |
+| `egressAllowedDomains`                     | no                 | Comma-separated domains NAT egress is limited to; set, it adds a Network Firewall (billed hourly, see [NAT egress allowlist](#nat-egress-allowlist)). Default empty: no firewall, egress open          |
 
 ## Deploying (you run these)
 
@@ -86,7 +87,15 @@ here assumes one.
    Use a new tag per build (or the pushed `@sha256:` digest) as `apiImageUri`: Lambda resolves the image when the
    function is updated, so reusing a tag does not roll out a new image. Push the agent image the same way if you use one,
    and the media image (`docker buildx build --platform linux/arm64 --provenance=false -f media/Dockerfile -t kiloframe-media:<tag> --load .`,
-   ECR repository `kiloframe-media`) as `mediaImageUri`.
+   ECR repository `kiloframe-media`) as `mediaImageUri`. The render image goes to `kiloframe-render` and is
+   `renderImageUri` (the render Lambda runs its `render/index.handler`, the Fargate task the same image with the entry
+   point `node /var/task/render/fargate.mjs`):
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f render/Dockerfile -t kiloframe-render:<tag> --load .
+   docker tag kiloframe-render:<tag> <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-render:<tag>
+   docker push <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-render:<tag>
+   ```
 
 4. **Signing key pair.** `openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`.
    `media.pub` is `mediaPublicKeyPem`. After the first deploy, put `media.key` into the secret the stack made (output
@@ -269,9 +278,16 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
 
 - **NAT egress allowlist** is off by default (egress through NAT is open) and has not run against a real deployment;
   see [NAT egress allowlist](#nat-egress-allowlist).
-- **Handlers.** The render Lambda runs placeholder code (`index.render`); it becomes a container image with
-  chrome-headless-shell and ffmpeg. Until then a scene that is not cached fails at its Render state. There is no Fargate
-  render task yet, so a scene over the Lambda limit fails with a message saying so.
+- **Renders.** A scene that is not cached renders in the render Lambda (render image, 15 minutes, 4096 MB, 4 GiB
+  `/tmp`), or, when its render limit does not fit one invocation (`server/src/motion/runner.ts` `routeRender`), in a
+  Fargate task from the same image (2 vCPU, 4 GiB, arm64, up to 4 hours): the state machine's Render Map starts it with
+  `ecs:runTask.sync`, the task writes its result to `render/result/`, and the step reads it. Both run in the isolated
+  subnets with one security group and a role that reads and writes `render/` only. The task pulls its image and sends
+  its logs through the `ecr.api`, `ecr.dkr` and `logs` interface endpoints (layers through the S3 gateway endpoint),
+  the cheapest way without a NAT route; the security group reaches those three endpoints' groups on 443 and the S3
+  prefix list, nothing else. With any of the three left out of `interfaceEndpoints` there is no task, and a scene over
+  the Lambda limit fails with a message saying so. Not tried on AWS yet: the image has not been built or pushed by CI,
+  and the endpoints keep their default (full access) policies.
 - **Tasks.** The state machine (`server/src/sfn/definition.ts`) runs a task's nodes layer by layer, each node in the step
   Lambda (15 minutes at most). SageMaker async nodes return once submitted and are collected after the SNS notification,
   so the Endpoints' async notification config must point at the `InferenceResultsTopicArn` output; without it the
@@ -287,5 +303,7 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
   `media/p/<projectId>/exports/` expire when written with the tag `kiloframe:expire=1d` (S3 lifecycle prefixes cannot match
   the middle of a key).
 - **WAF.** `SizeRestrictions_BODY` of the common rule set only counts, so large `/media/*` uploads are not blocked.
-- **Cost.** Each interface endpoint, NAT gateway, the WAF and (when on) each Network Firewall endpoint bill by the hour;
-  trim `interfaceEndpoints` for test stacks.
+- **Cost.** Each interface endpoint (per Availability Zone), NAT gateway, the WAF and (when on) each Network Firewall
+  endpoint bill by the hour; trim
+  `interfaceEndpoints` for test stacks. `ecr.api` and `ecr.dkr` are there for the Fargate render task only. Fargate
+  bills per task second.

@@ -16,7 +16,12 @@ export const INTERFACE_ENDPOINT_NAMES = [
   'logs',
   'monitoring',
   'states',
+  // The Fargate render task pulls its image through these (it runs in the isolated subnets, no NAT)
+  'ecr.api',
+  'ecr.dkr',
 ] as const;
+/** Endpoints the Fargate render task needs (image pull, logs); without all of them there is no Fargate render task */
+export const FARGATE_RENDER_ENDPOINTS: readonly InterfaceEndpointName[] = ['ecr.api', 'ecr.dkr', 'logs'];
 export type InterfaceEndpointName = (typeof INTERFACE_ENDPOINT_NAMES)[number];
 
 /**
@@ -42,6 +47,11 @@ export interface KiloframeConfig {
   tasksImageUri: string;
   /** Container image of the media Lambdas (media/Dockerfile: server code + ffmpeg), arm64: upload ingest and media ops. */
   mediaImageUri: string;
+  /**
+   * Container image of code-animation renders (render/Dockerfile: motion runtime, chrome-headless-shell, ffmpeg), arm64:
+   * the render Lambda and the Fargate render task.
+   */
+  renderImageUri: string;
   /** Container image of the agent for AgentCore Runtime, arm64. The runtime is only declared when it is set. */
   agentImageUri?: string;
   /** PEM public key of the CloudFront key pair that signs the /media/* cookies. */
@@ -177,6 +187,7 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     apiImageUri: need('apiImageUri'),
     tasksImageUri: need('tasksImageUri'),
     mediaImageUri: need('mediaImageUri'),
+    renderImageUri: need('renderImageUri'),
     agentImageUri: get('agentImageUri'),
     mediaPublicKeyPem,
     mediaPrivateKeySecretName: get('mediaPrivateKeySecretName') ?? 'kiloframe/media/cloudfront-private-key',

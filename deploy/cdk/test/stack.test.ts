@@ -27,6 +27,7 @@ const params = (extra: Record<string, string> = {}): Lookup => {
     apiImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-api:test`,
     tasksImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-tasks:test`,
     mediaImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-media:test`,
+    renderImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-render@sha256:${'a'.repeat(64)}`,
     agentImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-agent:test`,
     mediaPublicKeyPem: PEM,
     s3PrefixListId: 'pl-0123456789abcdef0',
@@ -582,18 +583,158 @@ test('render subnets have no NAT or internet route; render Lambda reaches only t
   for (const s of render0.Properties.VpcConfig.SubnetIds) assert.ok(render.includes(s.Ref));
   const [sgRef] = render0.Properties.VpcConfig.SecurityGroupIds.map((g: any) => g['Fn::GetAtt'][0]);
   const sg = t.toJSON().Resources[sgRef];
+  const s3Egress = {
+    DestinationPrefixListId: 'pl-0123456789abcdef0',
+    IpProtocol: 'tcp',
+    FromPort: 443,
+    ToPort: 443,
+    Description: 'S3 gateway endpoint',
+  };
+  // With the Fargate task: also HTTPS to the security groups of the ECR API, ECR registry and logs endpoints, nothing else
+  const endpointSg = (id: string) => ({ 'Fn::GetAtt': [refOf(`NetworkVpc${id}SecurityGroup`, 'AWS::EC2::SecurityGroup'), 'GroupId'] });
   assert.deepEqual(sg.Properties.SecurityGroupEgress, [
-    { DestinationPrefixListId: 'pl-0123456789abcdef0', IpProtocol: 'tcp', FromPort: 443, ToPort: 443, Description: 'S3 gateway endpoint' },
+    s3Egress,
+    ...[
+      ['ecrapi', 'ecr.api'],
+      ['ecrdkr', 'ecr.dkr'],
+      ['logs', 'logs'],
+    ].map(([id, name]) => ({
+      DestinationSecurityGroupId: endpointSg(id),
+      IpProtocol: 'tcp',
+      FromPort: 443,
+      ToPort: 443,
+      Description: `${name} interface endpoint`,
+    })),
   ]);
+  // Without those endpoints there is no Fargate task, and S3 stays the only egress
+  const { t: trimmed } = synth({ interfaceEndpoints: 'sts,logs' });
+  const [, sg2] = Object.entries(trimmed.findResources('AWS::EC2::SecurityGroup')).find(([id]) => id.startsWith('ComputeRenderSg'))!;
+  assert.deepEqual((sg2 as any).Properties.SecurityGroupEgress, [s3Egress]);
   t.hasResourceProperties('AWS::EC2::VPCEndpoint', {
     VpcEndpointType: 'Gateway',
     RouteTableIds: Match.arrayWith([...tables].map((r) => ({ Ref: r }))),
   });
 });
 
+const RENDER_DIGEST = `kiloframe-render@sha256:${'a'.repeat(64)}`;
+/** The policies' statements of a role, by the role's logical ID */
+const statementsOfRole = (tpl: Template, role: string) =>
+  Object.values(tpl.findResources('AWS::IAM::Policy'))
+    .filter((p: any) => p.Properties.Roles.some((r: any) => r.Ref === role))
+    .flatMap((p: any) => statements(p.Properties.PolicyDocument));
+const renderObjectsOnly = (sts: any[]) => {
+  const bucket = refOf('DataMainBucket', 'AWS::S3::Bucket');
+  assert.deepEqual(sts, [
+    {
+      Action: ['s3:GetObject', 's3:PutObject'],
+      Effect: 'Allow',
+      Resource: { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucket, 'Arn'] }, '/render/*']] },
+    },
+  ]);
+};
+
+test('render Lambda: the render image (its handler), arm64, isolated subnets, Lambda limits, render/ only', () => {
+  const fn = fnOf('ComputeRender');
+  assert.equal(fn.Properties.PackageType, 'Image');
+  assert.ok(JSON.stringify(fn.Properties.Code.ImageUri).includes(RENDER_DIGEST));
+  assert.deepEqual(fn.Properties.ImageConfig.Command, ['render/index.handler']);
+  assert.deepEqual(fn.Properties.Architectures, ['arm64']);
+  assert.equal(fn.Properties.Timeout, 900); // runner.ts LAMBDA_MAX_MS
+  assert.equal(fn.Properties.MemorySize, 4096);
+  assert.equal(fn.Properties.EphemeralStorage.Size, 4096);
+  const render = subnetIds('render');
+  for (const s of fn.Properties.VpcConfig.SubnetIds) assert.ok(render.includes(s.Ref));
+  // Its own policy holds the render/ objects and nothing else (logs and ENIs come from the managed Lambda policies)
+  renderObjectsOnly(roleStatements(fn));
+});
+
+test('Fargate render: the same image, arm64, awsvpc in the isolated subnets with the render group; narrow roles', () => {
+  const [tdId, td] = Object.entries(resources('AWS::ECS::TaskDefinition'))[0] as [string, any];
+  assert.equal(Object.keys(resources('AWS::ECS::TaskDefinition')).length, 1);
+  const p = td.Properties;
+  assert.deepEqual(p.RequiresCompatibilities, ['FARGATE']);
+  assert.deepEqual(p.RuntimePlatform, { CpuArchitecture: 'ARM64', OperatingSystemFamily: 'LINUX' });
+  assert.equal(p.NetworkMode, 'awsvpc');
+  assert.equal(p.Family, 'Kiloframe-render');
+  const [c] = p.ContainerDefinitions;
+  assert.equal(c.Name, 'render');
+  assert.deepEqual(c.EntryPoint, ['node', '/var/task/render/fargate.mjs']);
+  assert.ok(JSON.stringify(c.Image).includes(RENDER_DIGEST));
+  assert.equal(c.LogConfiguration.LogDriver, 'awslogs');
+  // Task role: render/ objects only. Execution role: pull this one repository, write its own log group
+  renderObjectsOnly(statementsOfRole(t, p.TaskRoleArn['Fn::GetAtt'][0]));
+  const exec = statementsOfRole(t, p.ExecutionRoleArn['Fn::GetAtt'][0]);
+  assert.deepEqual(exec.map((s) => [s.Action].flat().sort().join(',')).sort(), [
+    'ecr:BatchCheckLayerAvailability,ecr:BatchGetImage,ecr:GetDownloadUrlForLayer',
+    'ecr:GetAuthorizationToken',
+    'logs:CreateLogStream,logs:PutLogEvents',
+  ]);
+  assert.match(JSON.stringify(exec.find((s) => [s.Action].flat().includes('ecr:BatchGetImage')).Resource), /repository\/kiloframe-render"/);
+
+  // The state machine runs it in the isolated subnets with the render security group
+  const [, sm] = Object.entries(resources('AWS::StepFunctions::StateMachine'))[0] as [string, any];
+  const text = JSON.stringify(sm.Properties.DefinitionString);
+  assert.ok(text.includes('arn:aws:states:::ecs:runTask.sync'));
+  const cluster = refOf('ComputeRenderCluster', 'AWS::ECS::Cluster');
+  const sg = refOf('ComputeRenderSg', 'AWS::EC2::SecurityGroup');
+  const parts: any[] = sm.Properties.DefinitionString['Fn::Join'][1];
+  assert.ok(parts.some((x) => x?.['Fn::GetAtt']?.[0] === cluster));
+  assert.ok(parts.some((x) => x?.Ref === tdId));
+  assert.ok(parts.some((x) => x?.['Fn::GetAtt']?.[0] === sg));
+  for (const s of subnetIds('render'))
+    assert.ok(
+      parts.some((x) => x?.Ref === s),
+      s,
+    );
+  assert.ok(!subnetIds('private').some((s) => parts.some((x) => x?.Ref === s)), 'no private subnet in the definition');
+
+  // ... and may: RunTask of this family on this cluster, watch / stop the tasks, pass exactly the two task roles
+  const smSts = statementsOfRole(t, sm.Properties.RoleArn['Fn::GetAtt'][0]);
+  const run = smSts.find((s) => [s.Action].flat().includes('ecs:RunTask'));
+  assert.match(JSON.stringify(run.Resource), /task-definition\/Kiloframe-render:\*/);
+  assert.deepEqual(run.Condition.ArnEquals['ecs:cluster'], { 'Fn::GetAtt': [cluster, 'Arn'] });
+  const pass = smSts.find((s) => [s.Action].flat().includes('iam:PassRole'));
+  assert.deepEqual(pass.Resource.map((r: any) => r['Fn::GetAtt'][0]).sort(), [
+    p.ExecutionRoleArn['Fn::GetAtt'][0],
+    p.TaskRoleArn['Fn::GetAtt'][0],
+  ]);
+  assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'ecs-tasks.amazonaws.com');
+  const watch = smSts.find((s) => [s.Action].flat().includes('ecs:DescribeTasks'));
+  assert.ok([watch.Action].flat().includes('ecs:StopTask'));
+  assert.match(JSON.stringify(watch.Resource), /:task\//);
+  assert.ok(smSts.some((s) => JSON.stringify(s.Resource).includes('rule/StepFunctionsGetEventsForECSTaskRule')));
+
+  // The step functions get the runner settings (they hand the render to the machine; no ECS grants of their own)
+  for (const prefix of ['ComputeStep', 'ComputeMediaStep']) {
+    const fn = fnOf(prefix);
+    const v = fn.Properties.Environment.Variables;
+    assert.deepEqual(v.KILOFRAME_RENDER_CLUSTER, { 'Fn::GetAtt': [cluster, 'Arn'] });
+    assert.deepEqual(v.KILOFRAME_RENDER_TASK_DEFINITION, { Ref: tdId });
+    assert.deepEqual(v.KILOFRAME_RENDER_SECURITY_GROUPS, { 'Fn::GetAtt': [sg, 'GroupId'] });
+    assert.deepEqual(
+      v.KILOFRAME_RENDER_SUBNETS['Fn::Join'][1].filter((x: any) => x !== ','),
+      subnetIds('render').map((Ref) => ({ Ref })),
+    );
+    assert.equal(v.KILOFRAME_RENDER_CONTAINER, 'render');
+    assert.equal(allows(fn, 'ecs:RunTask').length, 0, prefix);
+  }
+});
+
+test('no Fargate render without the ECR / logs endpoints: no cluster, no Fargate branch, no runner settings', () => {
+  const { t: trimmed } = synth({ interfaceEndpoints: 'sts,logs' });
+  trimmed.resourceCountIs('AWS::ECS::Cluster', 0);
+  trimmed.resourceCountIs('AWS::ECS::TaskDefinition', 0);
+  const [, sm] = Object.entries(trimmed.findResources('AWS::StepFunctions::StateMachine'))[0] as [string, any];
+  assert.ok(!JSON.stringify(sm.Properties.DefinitionString).includes('ecs:runTask'));
+  const [, step] = Object.entries(trimmed.findResources('AWS::Lambda::Function')).find(([id]) => /^ComputeStep[0-9A-F]+$/.test(id))!;
+  assert.equal((step as any).Properties.Environment.Variables.KILOFRAME_RENDER_CLUSTER, undefined);
+  // The render Lambda is there all the same
+  assert.equal(Object.keys(trimmed.findResources('AWS::Lambda::Function')).filter((id) => id.startsWith('ComputeRender')).length, 1);
+});
+
 test('VPC endpoints: S3 + DynamoDB gateways and the configured interface endpoints', () => {
   t.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Gateway' }, 2);
-  t.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Interface' }, 10);
+  t.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Interface' }, 12);
   const { t: some } = synth({ interfaceEndpoints: 'sts,logs' });
   some.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Interface' }, 2);
   const { t: none } = synth({ interfaceEndpoints: 'none' });
@@ -931,6 +1072,7 @@ test('missing or malformed parameters fail with one message naming each', () => 
         'apiImageUri',
         'tasksImageUri',
         'mediaImageUri',
+        'renderImageUri',
         'mediaPublicKeyPem',
         's3PrefixListId',
         'cognitoDomainPrefix',
@@ -940,6 +1082,7 @@ test('missing or malformed parameters fail with one message naming each', () => 
   assert.throws(() => loadConfig(params({ domainName: 'example.com' })), /domainName and certificateArn/);
   assert.throws(() => loadConfig(params({ mediaPublicKeyPem: 'nope' })), /PEM public key/);
   assert.throws(() => synth({ apiImageUri: 'nginx:latest' }), /not an ECR image URI/);
+  assert.throws(() => synth({ renderImageUri: 'kiloframe-render:latest' }), /not an ECR image URI/);
 });
 
 test('Cognito sign-in: code grant client, Hosted UI domain, admin group, secret for the API only, API settings', () => {

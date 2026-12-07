@@ -16,13 +16,16 @@ const ENDPOINT_SERVICES: Record<InterfaceEndpointName, ec2.InterfaceVpcEndpointA
   logs: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
   monitoring: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_MONITORING,
   states: ec2.InterfaceVpcEndpointAwsService.STEP_FUNCTIONS,
+  'ecr.api': ec2.InterfaceVpcEndpointAwsService.ECR,
+  'ecr.dkr': ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER,
 };
 
 /**
  * VPC with three tiers:
  *   public   - NAT gateways only (CloudFront VPC origins also need the VPC to have an internet gateway)
  *   private  - API / Agent / task Lambdas and the internal ALB; egress through NAT
- *   isolated - render Lambdas; no route to NAT or the internet, S3 through the gateway endpoint only
+ *   isolated - render Lambda and Fargate tasks; no route to NAT or the internet, S3 through the gateway endpoint only
+ *              (Fargate also pulls its image and sends its logs through the ecr.api / ecr.dkr / logs endpoints)
  * S3 and DynamoDB use gateway endpoints; the listed AWS APIs use interface endpoints in the private subnets.
  *
  * With egressAllowedDomains a fourth tier, firewall, holds one Network Firewall endpoint per AZ and the private
@@ -33,6 +36,8 @@ export class Network extends Construct {
   readonly vpc: ec2.Vpc;
   readonly s3Endpoint: ec2.GatewayVpcEndpoint;
   readonly dynamoEndpoint: ec2.GatewayVpcEndpoint;
+  /** The configured interface endpoints, by name */
+  readonly interfaceEndpoints: Partial<Record<InterfaceEndpointName, ec2.InterfaceVpcEndpoint>> = {};
   readonly privateSubnets: ec2.SubnetSelection = { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
   // By group name: the firewall subnets are PRIVATE_ISOLATED too
   readonly isolatedSubnets: ec2.SubnetSelection = { subnetGroupName: 'render' };
@@ -64,7 +69,11 @@ export class Network extends Construct {
 
     for (const name of cfg.interfaceEndpoints) {
       const id = name.replace(/[^a-zA-Z0-9]/g, '');
-      this.vpc.addInterfaceEndpoint(id, { service: ENDPOINT_SERVICES[name], subnets: this.privateSubnets, privateDnsEnabled: true });
+      this.interfaceEndpoints[name] = this.vpc.addInterfaceEndpoint(id, {
+        service: ENDPOINT_SERVICES[name],
+        subnets: this.privateSubnets,
+        privateDnsEnabled: true,
+      });
     }
 
     if (firewalled) this.egressFirewall = new EgressFirewall(this, 'Egress', { vpc: this.vpc, nat, domains: cfg.egressAllowedDomains });
