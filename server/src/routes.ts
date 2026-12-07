@@ -110,7 +110,7 @@ import {
 } from './usertemplates.ts';
 import { smClient, awsClientConfig } from './providers/aws.ts';
 import {
-  sendMessage,
+  startTurn,
   addMessage,
   messageView,
   closeLive,
@@ -123,9 +123,12 @@ import {
   sendQueuedRevisions,
   COSTLY_TOOLS,
   type CostlyTool,
+  type Later,
   type ChatRow,
 } from './acp/chat.ts';
 import { scopeFromToolToken, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
+import { cloudChats, dismissApproval } from './acp/chat-gate.ts';
+
 import { availableAgents, defaultAgentId, effectiveAgent } from './acp/agents.ts';
 import { testAgent } from './acp/oneshot.ts';
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
@@ -153,6 +156,11 @@ import {
 } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
 import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg } from './media.ts';
+
+/** Header of a tool call that waits again on an open dialog (see the cost gate in /api/agent-tools) */
+const APPROVAL_HEADER = 'x-kiloframe-approval';
+/** One wait on a dialog within a tool call: under the API's 120 s request limit (deploy/cdk API_TIMEOUT) */
+const APPROVAL_SLICE_MS = 90_000;
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 
@@ -755,7 +763,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.delete('/api/projects/:id', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).id);
     for (const t of await repo.tasks.listForProject(p.id, { statuses: ACTIVE_STATUSES, limit: 100_000 })) await cancelTask(t.id);
-    for (const c of await repo.chats.listByProject(p.id)) closeLive(c.id);
+    for (const c of await repo.chats.listByProject(p.id)) await closeLive(c.id);
     await repo.projects.delete(p.id);
     fs.rmSync(path.join(ASSETS_DIR, p.id), { recursive: true, force: true });
     return { ok: true };
@@ -1034,7 +1042,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     return {
       ask,
       chatId: c?.id ?? null,
-      ...(c ? { busy: chatStatus(c.id).busy } : { busy: false }),
+      ...(c ? { busy: (await chatStatus(c.id)).busy } : { busy: false }),
       history: history.reverse(),
       queued: c ? (await repo.revisions.list(c.id)).map((x) => ({ text: x.text, at: x.created_at })) : [],
     };
@@ -1078,7 +1086,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       });
       chat = (await repo.chats.get(cid))!;
     }
-    const busy = chatStatus(chat.id).busy;
+    const busy = (await chatStatus(chat.id)).busy;
     const zh = userLang(req.user) === 'zh';
     const range = scope ? sceneLabel(scope) : zh ? '全片' : 'the whole film';
     const how = zh
@@ -1112,27 +1120,25 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           ? `【修改成片】范围：${range}\n用户意见：${text}\n${how}`
           : `[Change the film] Scope: ${range}\nThe user's request: ${text}\n${how}`);
     const full = materials ? `${msg}\n\n${materials}` : msg;
+    // Not busy: start the turn (in the cloud another one may have started in between: then queue this one)
+    if (!busy && 'ok' in (await startTurn(chat, full, userLang(req.user)))) return { ok: true, chatId: chat.id, workflowId: t.workflow_id };
     // The agent is still on the previous change: queue this one (sent when it is free), or stop it and go with this one
-    if (busy) {
-      await repo.revisions.push(
-        {
-          id: uid(),
-          chat_id: chat.id,
-          msg: full,
-          text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''),
-          lang: userLang(req.user),
-          created_at: now(),
-        },
-        REVISE_KEEP,
-      );
-      const queued = (await repo.revisions.list(chat.id)).length;
-      if ((req.body as { interrupt?: boolean })?.interrupt) await stopRevision(chat.id, t.workflow_id);
-      // The turn may have ended while this was being written: then nothing else would send it
-      else void sendQueuedRevisions(chat.id);
-      return { ok: true, queued, chatId: chat.id, workflowId: t.workflow_id };
-    }
-    sendMessage(chat, full, userLang(req.user)).catch((e) => req.log.error(e));
-    return { ok: true, chatId: chat.id, workflowId: t.workflow_id };
+    await repo.revisions.push(
+      {
+        id: uid(),
+        chat_id: chat.id,
+        msg: full,
+        text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''),
+        lang: userLang(req.user),
+        created_at: now(),
+      },
+      REVISE_KEEP,
+    );
+    const queued = (await repo.revisions.list(chat.id)).length;
+    if ((req.body as { interrupt?: boolean })?.interrupt) await stopRevision(chat.id, t.workflow_id);
+    // The turn may have ended while this was being written: then nothing else would send it
+    else await sendQueuedRevisions(chat.id);
+    return { ok: true, queued, chatId: chat.id, workflowId: t.workflow_id };
   });
   // Stop the change in progress: the agent's turn and the render it started; queued requests are dropped too
   app.post('/api/tasks/:id/revise/stop', { preHandler: requireUser }, async (req) => {
@@ -1527,17 +1533,19 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const { workflowId } = req.query as Record<string, string>;
     const rows = await repo.chats.listForWorkflow(p.id, req.user!.id, workflowId || null);
     return {
-      chats: rows.map((c) => ({
-        id: c.id,
-        title: c.title,
-        workflowId: c.workflow_id,
-        // In the cloud a chat that picked another agent runs on Claude: show that
-        agentId: MODE === 'cloud' ? (effectiveAgent(c.agent_id)?.id ?? c.agent_id) : c.agent_id,
-        mode: c.collab_mode ?? 'auto',
-        director: c.director ?? null,
-        updatedAt: c.updated_at,
-        ...chatStatus(c.id),
-      })),
+      chats: await Promise.all(
+        rows.map(async (c) => ({
+          id: c.id,
+          title: c.title,
+          workflowId: c.workflow_id,
+          // In the cloud a chat that picked another agent runs on Claude: show that
+          agentId: MODE === 'cloud' ? (effectiveAgent(c.agent_id)?.id ?? c.agent_id) : c.agent_id,
+          mode: c.collab_mode ?? 'auto',
+          director: c.director ?? null,
+          updatedAt: c.updated_at,
+          ...(await chatStatus(c.id)),
+        })),
+      ),
     };
   });
   app.post('/api/projects/:pid/chats', { preHandler: requireUser }, async (req) => {
@@ -1571,12 +1579,12 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       ...(mode === 'auto' || mode === 'manual' ? { collab_mode: mode } : {}),
       ...(director !== undefined ? { director: director && (await directorOf(c.project_id, director)) ? director : null } : {}),
     });
-    if (agentId && agentId !== c.agent_id) closeLive(c.id);
+    if (agentId && agentId !== c.agent_id) await closeLive(c.id);
     return { ok: true };
   });
   app.delete('/api/chats/:id', { preHandler: requireUser }, async (req) => {
     const c = await chatOf(req);
-    closeLive(c.id);
+    await closeLive(c.id);
     await repo.chats.delete(c.id);
     return { ok: true };
   });
@@ -1584,20 +1592,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const c = await chatOf(req);
     // Oldest first, paged; one message is cut at MESSAGE_VIEW_CHARS (a brief may hold 400k characters, 1.2 MB in UTF-8)
     const page = pageOf((await repo.messages.list(c.id)).map(messageListView), (req.query as { offset?: unknown }).offset);
-    return { messages: page.items, next: page.next, status: chatStatus(c.id) };
+    return { messages: page.items, next: page.next, status: await chatStatus(c.id) };
   });
   app.post('/api/chats/:id/messages', { preHandler: requireUser }, async (req, reply) => {
     const c = await chatOf(req);
     const { text, lang } = (req.body ?? {}) as { text?: string; lang?: string };
     if (!text?.trim()) return reply.code(400).send({ error: 'empty' });
-    if (chatStatus(c.id).busy) return reply.code(409).send({ error: 'busy' });
-    // A brief with many text materials (up to 300k characters on the create page) goes through whole
-    sendMessage(c, text.trim().slice(0, 400_000), lang ?? userLang(req.user)).catch((e) => req.log.error(e));
-    return { ok: true };
+    // A brief with many text materials (up to 300k characters on the create page) goes through whole. Cloud: stored
+    // and handed to the chat worker; the reply arrives through events
+    const r = await startTurn(c, text.trim().slice(0, 400_000), lang ?? userLang(req.user));
+    if ('busy' in r) return reply.code(409).send({ error: 'busy' });
+    return r.turnId ? { ok: true, turnId: r.turnId } : { ok: true };
   });
   app.post('/api/chats/:id/cancel', { preHandler: requireUser }, async (req) => ({ ok: await cancelTurn((await chatOf(req)).id) }));
   app.post('/api/chats/:id/reset', { preHandler: requireUser }, async (req) => {
-    closeLive((await chatOf(req)).id);
+    await closeLive((await chatOf(req)).id);
     return { ok: true };
   });
   app.post('/api/chats/:id/permission', { preHandler: requireUser }, async (req) => {
@@ -1623,7 +1632,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           .slice(0, 40)
       : undefined;
     return {
-      ok: resolvePermission(c.id, b.requestId, b.optionId, {
+      ok: await resolvePermission(c.id, String(b.requestId), b.optionId ?? null, {
         edits,
         feedback: typeof b.feedback === 'string' && b.feedback.trim() ? b.feedback.trim().slice(0, 2000) : undefined,
         canvas: b.canvas === true,
@@ -1803,8 +1812,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         message:
           'This token may not start paid generations. Ask the user to run it from Kiloframe, or to allow paid generations for this token in Settings → External agents.',
       });
+    // Cloud: a dialog may wait longer than one request may last (ALB / API Lambda timeout). The wait then answers 202
+    // { pending } and the MCP bridge calls again with the dialog's id in x-kiloframe-approval, to wait on the same one
+    const resumeId = typeof req.headers[APPROVAL_HEADER] === 'string' ? (req.headers[APPROVAL_HEADER] as string).slice(0, 100) : undefined;
+    const wait = { resume: resumeId, sliceMs: cloudChats() ? APPROVAL_SLICE_MS : undefined };
+    const stillWaiting = (x: unknown): x is Later => typeof x === 'object' && x !== null && 'later' in x;
     if (costly && scope.chatId) {
-      const ok = await requireCostApproval(scope.chatId, tool as CostlyTool, a);
+      const ok = await requireCostApproval(scope.chatId, tool as CostlyTool, a, wait);
+      if (stillWaiting(ok)) return reply.code(202).send({ pending: ok.later });
       if (!ok)
         return reply.code(403).send({
           error: 'declined',
@@ -1817,7 +1832,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           return { approved: false, message: 'Budget approval needs a Kiloframe chat; paid steps from this token follow its own setting.' };
         const items = Array.isArray(a.items) ? a.items : [];
         if (!items.length) return reply.code(400).send({ error: 'items is empty' });
-        return requestBudget(scope.chatId, items, typeof a.note === 'string' ? a.note : undefined);
+        const r = await requestBudget(scope.chatId, items, typeof a.note === 'string' ? a.note : undefined, wait);
+        if (stillWaiting(r)) return reply.code(202).send({ pending: r.later });
+        return r;
       }
       case 'get_guide':
         // Model guide + visual craft rules (photographic composition / directing and storyboards / multi-shot and MV planning)
@@ -1863,7 +1880,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       case 'compose_song': {
         // Sing the lyrics the user approved in the plan dialog (they may have rewritten them there)
         if (scope.chatId && typeof a.lyrics === 'string') {
-          const ok = approvedLyrics(scope.chatId, a.lyrics);
+          const ok = await approvedLyrics(scope.chatId, a.lyrics);
           if ('error' in ok) return reply.code(400).send({ error: ok.error });
           a.lyrics = ok.lyrics;
         }
@@ -2126,8 +2143,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
             run: 'not_allowed',
             message: 'Saved, not run: the workflow has paid cloud nodes and this token may not start paid generations.',
           };
-        if (paid && scope.chatId && !(await requireCostApproval(scope.chatId, 'run_workflow', { workflow_id: id })))
-          return { ...out, run: 'declined', message: 'Saved, not run: the user did not approve running it.' };
+        // Not resumable here (calling the tool again would save again): a dialog still open after one wait is closed
+        // and the agent is told to run the saved workflow, which asks again with run_workflow
+        const runOk =
+          paid && scope.chatId
+            ? await requireCostApproval(scope.chatId, 'run_workflow', { workflow_id: id }, { sliceMs: wait.sliceMs })
+            : true;
+        if (stillWaiting(runOk)) {
+          await dismissApproval(scope.chatId!, runOk.later);
+          return {
+            ...out,
+            run: 'waiting_approval',
+            message: `Saved, not run yet: the user has not answered the approval to run it. Call run_workflow with workflow_id ${id} to ask again.`,
+          };
+        }
+        if (!runOk) return { ...out, run: 'declined', message: 'Saved, not run: the user did not approve running it.' };
         if (r.run) {
           const w = (await repo.workflows.get(id))!;
           out.task_id = await createTask({

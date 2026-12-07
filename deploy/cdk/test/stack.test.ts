@@ -535,8 +535,8 @@ test('Lambdas: arm64, in private or isolated subnets, never public; no Function 
   const ok = new Set([...subnetIds('private'), ...subnetIds('render')]);
   const fns = Object.entries(resources('AWS::Lambda::Function')) as [string, any][];
   const app = fns.filter(([id]) => id.startsWith('Compute'));
-  // API, media ingest, media ops, media step, notify, scheduled, render, task step
-  assert.equal(app.length, 8);
+  // API, media ingest, media ops, media step, notify, scheduled, render, task step, chat worker
+  assert.equal(app.length, 9);
   for (const [id, fn] of app) {
     assert.deepEqual(fn.Properties.Architectures, ['arm64'], id);
     const ids = fn.Properties.VpcConfig.SubnetIds.map((s: any) => s.Ref);
@@ -678,6 +678,76 @@ test('AgentCore wiring: runtime environment, execution role scoped to models, wo
   ) as any;
   assert.equal(bareApi.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, undefined);
   assert.ok(!JSON.stringify(bare.findResources('AWS::IAM::Policy')).includes('bedrock-agentcore:InvokeAgentRuntime'));
+});
+
+test('chat worker: tasks image with handler chat, 15 minutes, private subnets, least privilege; only the API may invoke it', () => {
+  const fns = resources('AWS::Lambda::Function') as Record<string, any>;
+  const [workerId] = Object.keys(fns).filter((k) => k.startsWith('ComputeChatWorker'));
+  assert.ok(workerId, 'chat worker function');
+  const worker = fns[workerId];
+  const env = worker.Properties.Environment.Variables;
+  assert.equal(env.KILOFRAME_HANDLER, 'chat');
+  assert.equal(env.KILOFRAME_MODE, 'cloud');
+  assert.ok(env.KILOFRAME_TABLE && env.KILOFRAME_BUCKET);
+  const runtimeArn = { 'Fn::GetAtt': [refOf('AgentRuntime', 'AWS::BedrockAgentCore::Runtime'), 'AgentRuntimeArn'] };
+  assert.deepEqual(env.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
+  assert.ok(env.KILOFRAME_AGENT_API_URL);
+  assert.equal(worker.Properties.Timeout, 900);
+  assert.equal(worker.Properties.PackageType, 'Image');
+  assert.ok(JSON.stringify(worker.Properties.Code).includes('kiloframe-tasks'), 'the tasks image');
+  // Private subnets (the ones with a NAT route), as the API
+  const [apiId] = Object.keys(fns).filter((k) => k.startsWith('ComputeApi'));
+  assert.deepEqual(worker.Properties.VpcConfig.SubnetIds, fns[apiId].Properties.VpcConfig.SubnetIds);
+  // Asynchronous invocations are not retried (a turn runs at most once)
+  t.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+    FunctionName: { Ref: workerId },
+    MaximumRetryAttempts: 0,
+  });
+
+  const policies = Object.values(resources('AWS::IAM::Policy')) as any[];
+  const of = (role: string) =>
+    policies.filter((p) => p.Properties.Roles.some((r: any) => r.Ref === role)).flatMap((p) => statements(p.Properties.PolicyDocument));
+  const actions = (sts: any[]) => sts.flatMap((s) => [s.Action].flat());
+  const workerSts = of(worker.Properties.Role['Fn::GetAtt'][0]);
+  const invoke = workerSts.filter((s) => [s.Action].flat().includes('bedrock-agentcore:InvokeAgentRuntime'));
+  assert.equal(invoke.length, 1);
+  assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+  const table = { 'Fn::GetAtt': [refOf('DataTable', 'AWS::DynamoDB::GlobalTable'), 'Arn'] };
+  for (const a of ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:Query'])
+    assert.ok(
+      workerSts.some((s) => [s.Action].flat().includes(a) && JSON.stringify(s.Resource).includes(JSON.stringify(table))),
+      a,
+    );
+  const s3 = workerSts.filter((s) => JSON.stringify(s.Action).includes('s3:'));
+  for (const s of s3)
+    assert.ok(
+      JSON.stringify(s.Resource).includes('/repo/*') || [s.Action].flat().every((a: string) => a === 's3:ListBucket'),
+      'S3: only the repository spill objects',
+    );
+  // It may start the next turn of a chat (queued film changes): InvokeFunction on itself only
+  assert.equal(worker.Properties.FunctionName, 'Kiloframe-chat-worker');
+  assert.equal(env.KILOFRAME_CHAT_FUNCTION, 'Kiloframe-chat-worker');
+  const self = workerSts.filter((s) => JSON.stringify(s.Action).includes('lambda:'));
+  assert.equal(self.length, 1);
+  assert.deepEqual([self[0].Action].flat(), ['lambda:InvokeFunction']);
+  assert.match(JSON.stringify(self[0].Resource), /:function:Kiloframe-chat-worker"/);
+  // Nothing else: no Step Functions, SageMaker or secrets
+  assert.ok(!actions(workerSts).some((a: string) => /^(states|sagemaker|secretsmanager):/.test(a)), actions(workerSts).join(','));
+
+  // The API: its name and InvokeFunction on this function only
+  const api = fns[apiId];
+  assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_CHAT_FUNCTION, { Ref: workerId });
+  const apiInvoke = of(api.Properties.Role['Fn::GetAtt'][0]).filter((s) => [s.Action].flat().includes('lambda:InvokeFunction'));
+  const targets = apiInvoke.flatMap((s) => [s.Resource].flat()).map((r) => JSON.stringify(r));
+  assert.ok(targets.some((r) => r.includes(workerId)));
+  assert.ok(
+    targets.every((r) => r.includes(workerId) || r.includes('ComputeMediaOps')),
+    targets.join(' '),
+  );
+
+  // Without an agent image there is no worker and the API runs no cloud chat turns
+  const { t: bare } = synth({ agentImageUri: '' });
+  assert.ok(!Object.keys(bare.findResources('AWS::Lambda::Function')).some((k) => k.startsWith('ComputeChatWorker')));
 });
 
 test('Cognito user pool, client and the outputs', () => {

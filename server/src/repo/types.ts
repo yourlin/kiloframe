@@ -251,6 +251,61 @@ export interface AgentControlRow {
   created_at: number;
 }
 
+/** Where an agent turn of a chat stands (cloud: the turn runs in the chat worker Lambda, see acp/chat-turn.ts) */
+export type TurnStatus = 'queued' | 'running' | 'waiting_approval' | 'done' | 'failed' | 'cancelled' | 'timeout';
+
+/**
+ * The current (or last) agent turn of a chat, one row per chat; a new turn replaces it. It also keeps the agent's ACP
+ * session in the AgentCore container, so the next turn talks to the same agent instead of starting a new one.
+ */
+export interface ChatTurnRow {
+  chat_id: string;
+  id: string;
+  status: TurnStatus;
+  /** The user's message this turn answers (its text is the prompt; it may hold 400k characters, so it is not copied) */
+  message_id: string;
+  message_at: number;
+  lang: string;
+  /** 1 once the user asked to stop the turn: the worker polls it */
+  cancel_requested: number;
+  /** The reply streamed so far (the draft message as JSON), shown when the page is loaded during the turn */
+  draft_json: string | null;
+  error: string | null;
+  session_id: string | null;
+  agent_name: string | null;
+  agent_info_json: string | null;
+  created_at: number;
+  updated_at: number;
+  /** A turn that is still active after this has lost its worker: it no longer counts as running */
+  deadline_at: number;
+}
+
+/** A dialog waiting for the user (a permission request of the agent, a cost approval, a budget plan) and its answer */
+export interface ChatApprovalRow {
+  chat_id: string;
+  /** The request id the browser answers */
+  id: string;
+  turn_id: string | null;
+  /** What the dialog shows (the `chat.permission` event payload) */
+  payload_json: string;
+  /** The user's answer ({optionId, edits?, feedback?, canvas?, lyrics?}), null while waiting */
+  answer_json: string | null;
+  created_at: number;
+  expires_at: number;
+}
+
+/** The budget the user approved for a chat's plan: costly calls within it run without asking again */
+export interface ChatGrantRow {
+  chat_id: string;
+  limit_usd: number;
+  spent_usd: number;
+  /** [{label, usd}] */
+  items_json: string;
+  /** Lyrics of the approved songs (JSON string array) */
+  songs_json: string;
+  expires_at: number;
+}
+
 /** A Step Functions task token waiting on a SageMaker async inference (cloud task steps; see server/src/sfn) */
 export interface TaskCallbackRow {
   inference_id: string;

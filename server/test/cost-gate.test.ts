@@ -59,13 +59,13 @@ test('costly tools: not run without approval; allowed once the user approves', a
   let pending = requireCostApproval('c1', 'run_workflow', { workflow_id: 'w1' });
   let req = await p;
   assert.equal(req.toolCall.title, 'run_workflow');
-  assert.equal(resolvePermission('c1', req.requestId, 'reject'), true);
+  assert.equal(await resolvePermission('c1', req.requestId, 'reject'), true);
   assert.equal(await pending, false);
 
   p = nextPermission();
   pending = requireCostApproval('c1', 'create_video', { prompt: 'x' });
   req = await p;
-  resolvePermission('c1', req.requestId, 'allow');
+  await resolvePermission('c1', req.requestId, 'allow');
   assert.equal(await pending, true);
 });
 
@@ -73,8 +73,8 @@ test('another chat cannot approve on behalf of this chat', async () => {
   const p = nextPermission();
   const pending = requireCostApproval('c1', 'create_image', {});
   const req = await p;
-  assert.equal(resolvePermission('other-chat', req.requestId, 'allow'), false);
-  resolvePermission('c1', req.requestId, null);
+  assert.equal(await resolvePermission('other-chat', req.requestId, 'allow'), false);
+  await resolvePermission('c1', req.requestId, null);
   assert.equal(await pending, false);
 });
 
@@ -122,12 +122,12 @@ test('plan budget: one dialog for every paid step; later calls inside it run wit
   let d = await ev;
   assert.ok(d.plan && d.plan.items.length === 1);
   // still waiting: a reloaded page sees it again
-  assert.equal(chatStatus('c1').pending.length, 1);
-  resolvePermission('c1', d.requestId, 'reject', { feedback: 'shorter, one take' });
+  assert.equal((await chatStatus('c1')).pending.length, 1);
+  await resolvePermission('c1', d.requestId, 'reject', { feedback: 'shorter, one take' });
   let out = (await r) as Record<string, any>;
   assert.equal(out.approved, false);
   assert.equal(out.feedback, 'shorter, one take');
-  assert.equal(chatStatus('c1').pending.length, 0);
+  assert.equal((await chatStatus('c1')).pending.length, 0);
 
   // Approved with an edit (image x3 -> removed): grant covers the song, then a call over it asks again
   ev = nextEvent();
@@ -136,7 +136,7 @@ test('plan budget: one dialog for every paid step; later calls inside it run wit
     { tool: 'create_image', label: 'Cover', count: 3 },
   ]);
   d = await ev;
-  resolvePermission('c1', d.requestId, 'allow', { edits: [{ index: 1, count: 0 }] });
+  await resolvePermission('c1', d.requestId, 'allow', { edits: [{ index: 1, count: 0 }] });
   out = (await r) as Record<string, any>;
   assert.equal(out.approved, true);
   assert.equal(out.edited, true);
@@ -151,7 +151,7 @@ test('plan budget: one dialog for every paid step; later calls inside it run wit
   ev = nextEvent();
   r = requestBudget('c1', [{ tool: 'run_workflow', label: 'Run the canvas', args: { workflow_id: 'none' } }]);
   d = await ev;
-  resolvePermission('c1', d.requestId, 'reject', { canvas: true });
+  await resolvePermission('c1', d.requestId, 'reject', { canvas: true });
   out = (await r) as Record<string, any>;
   assert.equal(out.changing_on_canvas, true);
 });
@@ -169,11 +169,11 @@ test('songs: lyrics come first; the user reads / rewrites them in the dialog and
   const d = await ev;
   assert.equal(d.plan!.items[0].song.lyrics, '[Verse]\nold line');
   assert.equal(d.plan!.items[0].song.title, 'Lens');
-  resolvePermission('c1', d.requestId, 'allow', { lyrics: [{ index: 0, lyrics: '[Verse]\nnew line' }] });
+  await resolvePermission('c1', d.requestId, 'allow', { lyrics: [{ index: 0, lyrics: '[Verse]\nnew line' }] });
   const out = (await r) as Record<string, any>;
   assert.equal(out.approved, true);
   assert.equal(out.lyrics_rewritten[0].lyrics, '[Verse]\nnew line');
   // the agent passes the old lyrics anyway: the approved ones are sung
-  assert.deepEqual(approvedLyrics('c1', '[Verse]\nold line'), { lyrics: '[Verse]\nnew line', replaced: true });
-  assert.deepEqual(approvedLyrics('c1', '[Verse]  \n new line'), { lyrics: '[Verse]\nnew line' });
+  assert.deepEqual(await approvedLyrics('c1', '[Verse]\nold line'), { lyrics: '[Verse]\nnew line', replaced: true });
+  assert.deepEqual(await approvedLyrics('c1', '[Verse]  \n new line'), { lyrics: '[Verse]\nnew line' });
 });

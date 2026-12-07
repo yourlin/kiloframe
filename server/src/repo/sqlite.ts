@@ -2,12 +2,15 @@
 // so each method is one statement (or a few inside one transaction) and atomic by itself.
 import type { SQLInputValue } from 'node:sqlite';
 import { all, get, migrate, run, tx } from '../db.ts';
-import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
+import { ACTIVE_STATUSES, ACTIVE_TURN_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
 import { claimSpan, json, uniqueName } from './util.ts';
 import type {
   AgentControlRow,
   AssetRow,
+  ChatApprovalRow,
+  ChatGrantRow,
   ChatRow,
+  ChatTurnRow,
   FeedbackRow,
   MessageRow,
   ProjectRow,
@@ -43,6 +46,17 @@ const COLUMNS: Record<string, readonly string[]> = {
     'batch_id',
   ],
   assets: ['node_id', 'kind', 'name', 'file_path', 'mime', 'size', 'text_content', 'meta_json', 'favorite'],
+  chat_turns: [
+    'status',
+    'cancel_requested',
+    'draft_json',
+    'error',
+    'session_id',
+    'agent_name',
+    'agent_info_json',
+    'updated_at',
+    'deadline_at',
+  ],
   chats: ['workflow_id', 'title', 'agent_id', 'collab_mode', 'director', 'updated_at'],
   user_templates: ['name', 'description', 'icon', 'graph_json', 'source_workflow_id', 'cover_url', 'updated_at'],
   characters: ['name', 'appearance', 'persona', 'voice', 'images_json', 'voice_sample', 'voice_text', 'updated_at'],
@@ -651,5 +665,85 @@ export class SqliteRepo implements Repo {
         run('DELETE FROM agent_control WHERE session_id = ?', sessionId);
         return rows.map((x) => ({ ...x }));
       }),
+  };
+
+  chatTurns: Repo['chatTurns'] = {
+    get: async (chatId) => {
+      const r = get<ChatTurnRow>('SELECT * FROM chat_turns WHERE chat_id = ?', chatId);
+      return r ? { ...r } : undefined;
+    },
+    claim: async (row, at) =>
+      tx(() => {
+        const prev = get<ChatTurnRow>('SELECT * FROM chat_turns WHERE chat_id = ?', row.chat_id);
+        if (prev && ACTIVE_TURN_STATUSES.includes(prev.status) && prev.deadline_at > at) return false;
+        run('DELETE FROM chat_turns WHERE chat_id = ?', row.chat_id);
+        insert('chat_turns', {
+          ...row,
+          session_id: prev?.session_id ?? null,
+          agent_name: prev?.agent_name ?? null,
+          agent_info_json: prev?.agent_info_json ?? null,
+        });
+        return true;
+      }),
+    update: async (chatId, turnId, patch, from) => {
+      const { sql, args } = setClause('chat_turns', patch);
+      if (!sql) return false;
+      const only = from?.length ? ` AND status IN (${inList(from.length)})` : '';
+      return run(`UPDATE chat_turns SET ${sql} WHERE chat_id = ? AND id = ?${only}`, ...args, chatId, turnId, ...(from ?? [])).changes > 0;
+    },
+    clearSession: async (chatId) =>
+      void run('UPDATE chat_turns SET session_id = NULL, agent_name = NULL, agent_info_json = NULL WHERE chat_id = ?', chatId),
+  };
+
+  chatApprovals: Repo['chatApprovals'] = {
+    put: async (a) =>
+      void run(
+        'INSERT OR REPLACE INTO chat_approvals (chat_id, id, turn_id, payload_json, answer_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        a.chat_id,
+        a.id,
+        a.turn_id,
+        a.payload_json,
+        a.answer_json,
+        a.created_at,
+        a.expires_at,
+      ),
+    get: async (chatId, id) => {
+      const r = get<ChatApprovalRow>('SELECT * FROM chat_approvals WHERE chat_id = ? AND id = ?', chatId, id);
+      return r ? { ...r } : undefined;
+    },
+    list: async (chatId) =>
+      all<ChatApprovalRow>('SELECT * FROM chat_approvals WHERE chat_id = ? ORDER BY created_at, id', chatId).map((r) => ({ ...r })),
+    answer: async (chatId, id, answer) =>
+      run('UPDATE chat_approvals SET answer_json = ? WHERE chat_id = ? AND id = ? AND answer_json IS NULL', answer, chatId, id).changes > 0,
+    delete: async (chatId, id) => void run('DELETE FROM chat_approvals WHERE chat_id = ? AND id = ?', chatId, id),
+  };
+
+  chatGrants: Repo['chatGrants'] = {
+    get: async (chatId) => {
+      const r = get<ChatGrantRow>('SELECT * FROM chat_grants WHERE chat_id = ?', chatId);
+      return r ? { ...r } : undefined;
+    },
+    put: async (g) =>
+      void run(
+        'INSERT OR REPLACE INTO chat_grants (chat_id, limit_usd, spent_usd, items_json, songs_json, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+        g.chat_id,
+        g.limit_usd,
+        g.spent_usd,
+        g.items_json,
+        g.songs_json,
+        g.expires_at,
+      ),
+    spend: async (chatId, usd, at) =>
+      run(
+        'UPDATE chat_grants SET spent_usd = spent_usd + ? WHERE chat_id = ? AND expires_at >= ? AND spent_usd + ? <= limit_usd + 1e-9',
+        usd,
+        chatId,
+        at,
+        usd,
+      ).changes > 0,
+    markApproved: async (chatId, tool, at) =>
+      void run('INSERT OR REPLACE INTO chat_cost_approved (chat_id, tool, at) VALUES (?, ?, ?)', chatId, tool, at),
+    takeApproved: async (chatId, tool, since) =>
+      run('DELETE FROM chat_cost_approved WHERE chat_id = ? AND tool = ? AND at >= ?', chatId, tool, since).changes > 0,
   };
 }
