@@ -29,12 +29,15 @@ const update = (text: string) => ({
   notification: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
 });
 
-/** Fake BedrockAgentCoreClient: records each request, answers from `handle` */
+/** Fake BedrockAgentCoreClient: records each request, answers invocations from `handle` (StopRuntimeSession goes to `stops`) */
 function fakeClient(handle: (body: any, signal?: AbortSignal) => AsyncIterable<Uint8Array> | Iterable<Uint8Array>) {
   const calls: { input: any; body: any }[] = [];
+  const stops: any[] = [];
   return {
     calls,
+    stops,
     send: async (cmd: any, opts?: { abortSignal?: AbortSignal }) => {
+      if (cmd.constructor.name === 'StopRuntimeSessionCommand') return void stops.push(cmd.input);
       const body = JSON.parse(new TextDecoder().decode(cmd.input.payload));
       calls.push({ input: cmd.input, body });
       return { response: Readable.from(handle(body, opts?.abortSignal)), contentType: 'application/x-ndjson' };
@@ -302,6 +305,7 @@ test('relay: the prompt carries a turn id; permission answers and cancels go to 
 
 test('agentComplete and testAgent go through the AgentRunner: a fresh runtime session each, no tools, permissions rejected', async () => {
   const seen: any[] = [];
+  const runners: any[] = [];
   setOneShotRunnerFactory((o) => {
     seen.push(o);
     const client = fakeClient((b) => {
@@ -312,6 +316,7 @@ test('agentComplete and testAgent go through the AgentRunner: a fresh runtime se
     });
     const r = new AgentCoreRunner(o.agent, { runtimeArn: ARN, chatId: o.chatId, decide: o.decide, client: client as any });
     (r as any).fake = client;
+    runners.push(r);
     return r;
   });
   try {
@@ -323,6 +328,12 @@ test('agentComplete and testAgent go through the AgentRunner: a fresh runtime se
     assert.equal((t as any).agentInfo.name, 'claude-agent');
     assert.equal(seen.length, 2);
     assert.notEqual(seen[0].chatId, seen[1].chatId);
+    // Each run ends its runtime session when it is done (not at the idle timeout), after closing the agent
+    for (const r of runners) {
+      assert.deepEqual(r.fake.stops, [{ agentRuntimeArn: ARN, qualifier: undefined, runtimeSessionId: r.runtimeSessionId }]);
+      assert.equal(r.closed, true);
+      assert.equal(r.fake.calls.at(-1).body.type, 'close');
+    }
     assert.equal(seen[0].projectId, undefined, 'a workflow node gets no stored workspace');
     const rejected = await seen[0].decide({
       options: [

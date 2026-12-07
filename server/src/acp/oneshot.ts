@@ -6,6 +6,7 @@ import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk';
 import { getSettings, type AgentConfig } from '../settings.ts';
 import { pickOption, resolveAgent, runTurn, workspaceDir } from './manager.ts';
+import { AgentCoreRunner } from './agentcore.ts';
 import { createAgentRunner, type AgentRunner, type RunnerOptions } from './runner.ts';
 
 const rejectAll = async (req: acp.RequestPermissionRequest) => pickOption(req, ['reject_once', 'reject_always']);
@@ -18,7 +19,8 @@ export function setOneShotRunnerFactory(f?: (o: RunnerOptions) => AgentRunner) {
 
 /**
  * One-shot text generation used by workflow agent nodes: a fresh agent and session, no studio tools, and every tool
- * permission is rejected — pure text in/out. On AgentCore each call is its own runtime session with an empty workspace.
+ * permission is rejected — pure text in/out. On AgentCore each call is its own runtime session with an empty workspace,
+ * stopped when the call ends.
  */
 export async function agentComplete(
   prompt: string,
@@ -49,7 +51,7 @@ export async function agentComplete(
     return text.trim();
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
-    p.kill();
+    await end(p);
   }
 }
 
@@ -73,6 +75,12 @@ export async function testAgent(agent: AgentConfig) {
   } catch (e) {
     return { ok: false as const, error: (e as Error).message };
   } finally {
-    p.kill();
+    await end(p);
   }
+}
+
+/** Stop the agent; on AgentCore also end its runtime session (a one-shot run never uses it again) */
+async function end(p: AgentRunner) {
+  if (p instanceof AgentCoreRunner) await p.stopRuntimeSession();
+  else p.kill();
 }

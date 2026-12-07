@@ -28,9 +28,10 @@ export function InlineTitle({ value, label, onSave }: { value: string; label: st
       </h1>
     );
   return (
+    // The heading is named by the title itself; the pencil is its own button (clicking the text edits too, for the mouse)
     <h1 className="kf-title-view" title={value}>
+      <span onClick={() => setEdit(value)}>{value}</span>
       <button type="button" onClick={() => setEdit(value)} aria-label={label} title={label}>
-        <span>{value}</span>
         <EditOutlined aria-hidden />
       </button>
     </h1>

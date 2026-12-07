@@ -115,13 +115,12 @@ export function RunDetails({
               st.status === 'succeeded' ? Object.entries(st.outputs ?? {}).filter(([, v]) => typeof v === 'string' && v.trim()) : [];
             const ms = st.startedAt ? (st.finishedAt ?? now) - st.startedAt : 0;
             const origin = tl?.origins[nid];
-            // Inputs take no time in the run itself: text is the agent's writing, media come from an earlier run
+            // Inputs take no time in the run itself. Who wrote an input's text is not recorded (a graph's nodes carry no
+            // author, and the agent and the user both edit the same canvas), so no step is labelled as the agent's
             const timeEl = origin ? (
               <span className="mono kf-step-time" title={t('ui.taskpage.reused', { title: origin.title, t: fmtDuration(origin.runMs) })}>
                 {t('ui.taskpage.reusedShort', { t: fmtDuration(origin.runMs) })}
               </span>
-            ) : node.type === 'input.text' ? (
-              <span className="kf-step-time kf-step-by">{t('ui.taskpage.byAgent')}</span>
             ) : node.type.startsWith('input.') ? null : (
               ms >= 1000 && <span className="mono kf-step-time">{fmtDuration(ms)}</span>
             );

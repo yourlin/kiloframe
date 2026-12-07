@@ -23,6 +23,10 @@ export interface BlobStat {
   mtimeMs: number;
 }
 
+export interface BlobEntry extends BlobStat {
+  key: string;
+}
+
 export interface BlobStore {
   /** The object key of a stored file, or null when the file is not in the store */
   keyOf(file: string): string | null;
@@ -41,6 +45,8 @@ export interface BlobStore {
   putFile(key: string, src: string, opts?: { link?: boolean }): Promise<void>;
   /** Remove an object (no error when it is not there) */
   delete(key: string): Promise<void>;
+  /** Every object under a folder prefix (a key ending in '/', e.g. p/<projectId>/workspace/), sorted by key */
+  list(prefix: string): Promise<BlobEntry[]>;
 }
 
 export type KeyScope = 'p' | 'u' | 'admin';
@@ -63,6 +69,12 @@ export function parseProjectKey(key: string): { projectId: string; rest: string 
 export function validKey(key: string): boolean {
   if (!key || key.length > 1024 || key.includes('\\') || key.includes('\0')) return false;
   return key.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
+/** A folder prefix for list(): a valid key followed by '/', else a 400 */
+export function folderPrefix(prefix: string): string {
+  if (!prefix.endsWith('/') || !parseKey(prefix.slice(0, -1))) throw Object.assign(new Error('invalid key prefix'), { statusCode: 400 });
+  return prefix;
 }
 
 export const encodeKey = (key: string) => key.split('/').map(encodeURIComponent).join('/');
