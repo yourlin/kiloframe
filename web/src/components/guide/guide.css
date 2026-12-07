@@ -1,0 +1,570 @@
+/* ---------- Agent steps: compact summary in a chat reply ---------- */
+.kf-ss {
+  margin: 2px 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper-2);
+  font-size: 13px;
+}
+.kf-ss-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kf-ss-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.kf-ss-count {
+  flex: none;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.kf-ss-chev {
+  flex: none;
+  font-size: 10px;
+  color: var(--ink-3);
+  transition: transform 0.15s;
+}
+.kf-ss-head[aria-expanded='true'] .kf-ss-chev {
+  transform: rotate(180deg);
+}
+.kf-ss-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px 10px 8px 28px;
+  color: var(--ink-2);
+}
+.kf-ss-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+.kf-ss-ok {
+  color: var(--image);
+}
+.kf-ss-live {
+  color: var(--vermilion);
+}
+.kf-ss-bad {
+  color: var(--danger);
+}
+
+/* ---------- Guide: step bar (Slate-style timeline) ---------- */
+.kf-guide-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.kf-stepbar {
+  padding: 14px 16px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--card);
+}
+.kf-stepbar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+}
+.kf-stepbar-meta strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+.kf-stepbar-meta .mono {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.kf-stepbar-track {
+  display: grid;
+  grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kf-stepbar-track li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.kf-stepbar-track i {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.kf-stepbar-track span {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kf-stepbar-track .is-done i {
+  background: var(--image);
+}
+.kf-stepbar-track .is-done span {
+  color: var(--ink-2);
+}
+.kf-stepbar-track .is-live i {
+  background: linear-gradient(90deg, var(--vermilion) 0 40%, var(--accent-soft) 40%);
+  background-size: 200% 100%;
+  animation: kf-stepbar-run 1.6s linear infinite;
+}
+.kf-stepbar-track .is-live span {
+  color: var(--vermilion);
+  font-weight: 600;
+}
+.kf-stepbar-track .is-failed i {
+  background: var(--danger);
+}
+.kf-stepbar-track .is-failed span {
+  color: var(--danger);
+}
+@keyframes kf-stepbar-run {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* Status line: the agent's latest sentence */
+.kf-guide-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 0 4px;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.kf-guide-status.is-live .anticon {
+  color: var(--vermilion);
+}
+.kf-guide-mode {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--vermilion);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Preview stills grid */
+.kf-stills {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--preview-surface);
+}
+.kf-stills figure {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--paper-2);
+  aspect-ratio: 16 / 9;
+}
+.kf-stills .ant-image,
+.kf-stills .ant-image-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.kf-stills figcaption {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(17, 19, 21, 0.7);
+  color: #f5f0e7;
+  font-size: 11px;
+}
+.kf-gs-detail .kf-stills {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  padding: 8px;
+}
+
+/* ---------- Step list ---------- */
+.kf-gs {
+  padding: 14px 16px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--card);
+}
+.kf-gs h3 {
+  margin: 0 0 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.kf-gs ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.kf-gs li + li {
+  border-top: 1px solid var(--rule);
+}
+.kf-gs-h {
+  display: grid;
+  grid-template-columns: 22px auto minmax(0, 1fr) auto 14px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.kf-gs-h:disabled {
+  cursor: default;
+}
+.kf-gs-h b {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kf-gs-mk {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--rule);
+  border-radius: 50%;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.kf-gs .is-done .kf-gs-mk {
+  border-color: var(--image);
+  background: var(--image);
+  color: var(--on-accent);
+}
+.kf-gs .is-live .kf-gs-mk {
+  border-color: var(--vermilion);
+  color: var(--vermilion);
+}
+.kf-gs .is-failed .kf-gs-mk {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-accent);
+}
+.kf-gs .is-todo .kf-gs-h b {
+  color: var(--ink-3);
+}
+.kf-gs-note {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kf-gs-h time {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.kf-gs-chev {
+  color: var(--ink-3);
+  font-size: 10px;
+  transition: transform 0.15s;
+}
+.kf-gs-h[aria-expanded='true'] .kf-gs-chev {
+  transform: rotate(180deg);
+}
+.kf-gs-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 12px 32px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.kf-gs-detail p {
+  margin: 0;
+}
+.kf-gs-subjects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kf-gs-subjects li {
+  padding: 2px 8px;
+  border: 0 !important;
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.kf-gs-say.is-user {
+  padding: 6px 10px;
+  border-left: 3px solid var(--vermilion);
+  border-radius: 0 8px 8px 0;
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.kf-gs-say b {
+  margin-right: 4px;
+}
+
+/* ---------- Decision card at the top of the in-progress view ---------- */
+.kf-decide {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--vermilion);
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.kf-decide > .anticon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--vermilion);
+  font-size: 18px;
+}
+.kf-decide > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.kf-decide p {
+  margin: 0;
+  font-size: 14px;
+}
+.kf-decide-q .eyebrow {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--vermilion);
+  font-size: 12px;
+  font-weight: 600;
+}
+.kf-decide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kf-decide-reply {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- Bottom bar: one line to the agent ---------- */
+.kf-askbar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+.kf-askbar > .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- In-progress view: full width, the conversation in a drawer ---------- */
+.kf-guide.is-making .kf-guide-grid {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1080px;
+  margin-inline: auto;
+}
+.kf-guide-chat.is-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100vw);
+  height: 100dvh;
+  min-height: 0;
+  border-radius: 16px 0 0 16px;
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.14);
+  transform: translateX(105%);
+  visibility: hidden;
+  transition:
+    transform 0.22s ease,
+    visibility 0s linear 0.22s;
+}
+.kf-guide-chat.is-drawer.is-open {
+  transform: none;
+  visibility: visible;
+  transition: transform 0.22s ease;
+}
+.kf-guide-chat.is-drawer > :last-child {
+  flex: 1;
+  min-height: 0;
+}
+.kf-guide-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.kf-guide-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+@media (max-width: 720px) {
+  .kf-gs-h {
+    grid-template-columns: 22px minmax(0, 1fr) auto 14px;
+  }
+  .kf-gs-note {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    white-space: normal;
+  }
+  .kf-stepbar-track span {
+    display: none;
+  }
+  .kf-stepbar-track .is-live span {
+    display: block;
+    overflow: visible;
+  }
+  .kf-askbar {
+    flex-wrap: wrap;
+    /* above the bottom navigation bar on phones */
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+  .kf-askbar > .ant-input-affix-wrapper {
+    flex-basis: 100%;
+  }
+  .kf-stills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .kf-guide-chat.is-drawer {
+    border-radius: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kf-stepbar-track .is-live i {
+    animation: none;
+  }
+}
+.kf-gs-note em {
+  margin-left: 8px;
+  color: var(--ink-3);
+  font-style: normal;
+}
+.kf-gs-say.is-inline {
+  margin: -4px 0 10px 32px;
+  font-size: 13px;
+}
+.kf-out {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--card);
+}
+.kf-out h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.kf-out-song {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--paper-2);
+}
+.kf-out-lyrics {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.kf-out-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.kf-out-grid figure {
+  margin: 0;
+}
+.kf-out-grid video {
+  width: 100%;
+  border-radius: 8px;
+  background: #000;
+}
+.kf-out-grid figcaption {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 4px;
+}
+.kf-out-grid.is-images .ant-image {
+  width: 100%;
+}
+.kf-out-grid.is-images img {
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+/* A vertical film must not push everything below it off the screen */
+.kf-guide-left .kf-stage video,
+.kf-guide-left .kf-stage img {
+  max-height: min(62vh, 640px);
+  object-fit: contain;
+}
+.kf-guide-left .kf-stage {
+  max-height: min(64vh, 660px);
+}
+
+/* Vertical films in the guided view: same shape-aware stage, kept to the guide's height */
+.kf-guide .kf-stage-col.is-portrait .kf-stage {
+  height: min(62vh, 640px);
+}
+.kf-guide .kf-stage-col.is-portrait .kf-stage-thumbs {
+  max-height: min(62vh, 640px);
+}

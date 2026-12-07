@@ -1,0 +1,207 @@
+.muse-chat {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+}
+.muse-chat-side {
+  width: 248px;
+  flex: none;
+  border-right: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 10px;
+}
+.muse-chat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.muse-chat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.muse-chat-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 16px 0;
+}
+.muse-chat-sender {
+  padding: 12px 16px 16px;
+}
+.muse-chat-welcome {
+  padding: 28px 8px 8px;
+}
+
+.muse-md {
+  line-height: 1.7;
+  word-break: break-word;
+}
+.muse-md > :first-child {
+  margin-top: 0;
+}
+.muse-md > :last-child {
+  margin-bottom: 0;
+}
+.muse-md p {
+  margin: 0 0 0.6em;
+}
+.muse-md pre {
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.muse-md code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: rgba(28, 26, 23, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.muse-md pre code {
+  background: none;
+  padding: 0;
+}
+.muse-md ul,
+.muse-md ol {
+  padding-left: 1.4em;
+  margin: 0.3em 0 0.6em;
+}
+.muse-md table {
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  font-size: 13px;
+}
+.muse-md th,
+.muse-md td {
+  border: 1px solid var(--rule);
+  padding: 4px 8px;
+}
+.muse-md blockquote {
+  margin: 0.4em 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--vermilion);
+  color: var(--ink-2);
+}
+.muse-md h1,
+.muse-md h2,
+.muse-md h3 {
+  font-family: var(--display);
+  font-weight: 400;
+  margin: 0.6em 0 0.3em;
+}
+
+.muse-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--display);
+  font-size: 18px;
+  color: var(--paper);
+  background: var(--ink);
+}
+.muse-avatar.ai {
+  background: var(--vermilion);
+}
+.muse-tool-json {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+  margin: 4px 0 0;
+  background: var(--paper-2);
+  border-radius: 6px;
+  padding: 8px;
+}
+.muse-conv-new {
+  margin-bottom: 10px;
+}
+
+/* Agent quick options (from ```options blocks in replies) */
+.muse-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.muse-option {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--vermilion) 45%, var(--rule));
+  background: color-mix(in srgb, var(--vermilion) 6%, var(--card));
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    transform 0.15s;
+}
+.muse-option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--vermilion) 14%, var(--card));
+  transform: translateY(-1px);
+}
+.muse-option:last-child {
+  border-style: dashed;
+}
+.muse-options.is-stale .muse-option {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.perm-cost {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gold, #c9a227) 12%, transparent);
+  font-size: 12px;
+}
+.perm-cost b {
+  font-size: 16px;
+}
+.perm-over {
+  color: var(--danger);
+}
+
+/* Narrow panel: header controls may wrap, no single control gets squashed */
+.muse-chat-bar > .ant-space {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.muse-chat-bar .ant-space-item {
+  min-width: 0;
+}
+.muse-chat-bar .ant-typography {
+  white-space: nowrap;
+}
+/* Tool step title: long English names can break mid-word instead of overflowing the card */
+.muse-chat .ant-thought-chain-item-title,
+.muse-chat .ant-thought-chain-item-description {
+  overflow-wrap: anywhere;
+}
+/* The cost of this run on the first line; what is reused and the project's total so far each on their own line */
+.perm-cost .perm-line { flex-basis: 100%; color: var(--ink-2); font-size: 12.5px; }
+.perm-cost .perm-label { color: var(--ink-2); font-size: 12.5px; }

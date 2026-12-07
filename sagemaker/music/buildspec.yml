@@ -1,0 +1,18 @@
+# CodeBuild (privileged) for the public music image (ACE-Step 1.5). Source root = sagemaker/ layout
+# (infra/build_image.py --flavor music uploads common/studio_runtime.py and music/*).
+# Env vars: IMAGE_REPO (default kiloframe-music), IMAGE_TAG (default latest), ACESTEP_REF (40-char ACE-Step commit).
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - IMAGE_REPO=${IMAGE_REPO:-kiloframe-music}; IMAGE_TAG=${IMAGE_TAG:-latest}
+      - REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+  build:
+    commands:
+      - docker build -f music/Dockerfile ${ACESTEP_REF:+--build-arg ACESTEP_REF=$ACESTEP_REF} -t $REGISTRY/$IMAGE_REPO:$IMAGE_TAG .
+  post_build:
+    commands:
+      - test "$CODEBUILD_BUILD_SUCCEEDING" = "1" && docker push $REGISTRY/$IMAGE_REPO:$IMAGE_TAG
+      - echo "IMAGE_URI=$REGISTRY/$IMAGE_REPO:$IMAGE_TAG"

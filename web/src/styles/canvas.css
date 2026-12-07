@@ -1,0 +1,763 @@
+/* Canvas (LibTV-style creation) styles: node previews, floating panel, add-node menu, bottom toolbar, etc. */
+
+/* ---------- In-node result preview (U1) ---------- */
+.cv-preview {
+  position: relative;
+  padding: 8px 10px 4px;
+}
+.cv-preview-main {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--preview-surface);
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cv-preview-empty {
+  height: 120px;
+}
+.cv-preview-img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: cover;
+}
+.cv-preview-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  position: relative;
+}
+.cv-preview-audio {
+  width: 100%;
+  padding: 4px 6px;
+}
+.cv-preview-audio .ant-btn {
+  width: 32px;
+  height: 32px;
+}
+.cv-preview-audio .anticon {
+  font-size: 26px !important;
+}
+.cv-preview-text {
+  max-height: 120px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  background: var(--paper-2);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.cv-preview-char {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.cv-preview-char img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.cv-preview-ring {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--card) 62%, transparent);
+  backdrop-filter: blur(1px);
+}
+.cv-preview-empty .cv-preview-ring {
+  background: transparent;
+}
+.cv-preview-msg {
+  font-size: 11px;
+  color: var(--ink-2);
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-preview-count {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+}
+.cv-preview-open {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 0;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.cv-preview:hover .cv-preview-open {
+  opacity: 1;
+}
+.cv-preview-strip {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+  overflow-x: auto;
+}
+.cv-preview-strip button {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: var(--paper-2);
+  cursor: pointer;
+}
+.cv-preview-strip button.is-active {
+  border-color: var(--vermilion);
+}
+.cv-preview-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* ---------- Generic nodes: mode dropdown + "Try:" (U7 / U8) ---------- */
+.cv-node-mode {
+  padding: 6px 10px 0;
+}
+.cv-node-mode .cv-mode {
+  width: 100%;
+}
+.cv-mode.ant-select {
+  min-width: 150px;
+  font-size: 12px;
+}
+.cv-tries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 10px 2px;
+  align-items: center;
+}
+.cv-tries-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+.cv-tries button {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--control-border);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.cv-tries button:hover {
+  border-style: solid;
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+
+/* ---------- Floating param panel (U2) ---------- */
+.cv-panel {
+  width: 400px;
+  max-height: 56vh;
+  overflow: auto;
+  padding: 10px 12px 12px;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px -20px rgba(28, 26, 23, 0.6);
+  cursor: default;
+}
+.cv-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.cv-panel-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 4px;
+}
+.cv-panel-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-bottom: 3px;
+}
+.cv-panel-main,
+.cv-panel-wide {
+  margin-bottom: 8px;
+}
+.cv-panel-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+.cv-panel-cell.is-wide {
+  grid-column: 1 / -1;
+}
+.cv-panel .ant-select,
+.cv-panel .ant-input-number {
+  width: 100%;
+}
+.cv-panel-head .cv-mode.ant-select {
+  width: auto;
+}
+
+/* ---------- Result viewer: mark region (U20) / grab frame from player (U21) ---------- */
+.cv-viewer-stage {
+  display: flex;
+  justify-content: center;
+  background: var(--preview-surface);
+  border-radius: 10px;
+  padding: 8px;
+}
+.cv-viewer-stage.is-marking {
+  cursor: crosshair;
+}
+.cv-viewer-imgwrap {
+  position: relative;
+  display: inline-block;
+}
+.cv-viewer-imgwrap img {
+  display: block;
+  max-width: 100%;
+  max-height: 64vh;
+  border-radius: 6px;
+}
+.cv-mark {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  background: var(--vermilion);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+.cv-viewer-video {
+  width: 100%;
+  max-height: 64vh;
+  border-radius: 10px;
+  background: #000;
+  display: block;
+}
+.cv-viewer-actions {
+  margin-top: 10px;
+}
+.cv-viewer-text {
+  white-space: pre-wrap;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--paper-2);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 13px;
+}
+.cv-viewer-strip {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+}
+.cv-viewer-strip button {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  cursor: pointer;
+  background: var(--paper-2);
+}
+.cv-viewer-strip button.is-active {
+  border-color: var(--vermilion);
+}
+.cv-viewer-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ---------- Prompt reference chips (U3) ---------- */
+.cv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  align-items: center;
+}
+.cv-chips-inputs {
+  margin: 0 0 6px;
+}
+.cv-chips-label {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.cv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px 0 3px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  max-width: 220px;
+  white-space: nowrap;
+}
+.cv-chip.is-missing {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.cv-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  padding: 0 0 0 2px;
+  font-size: 10px;
+}
+.cv-chip button:hover {
+  color: var(--danger);
+}
+.cv-chip-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.cv-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  margin: 0 3px;
+}
+.ref-opt .cv-chip-thumb {
+  width: 22px;
+  height: 22px;
+}
+
+/* ---------- Canvas tools (U5 / U6) ---------- */
+.cv-tools.react-flow__panel {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px -16px rgba(28, 26, 23, 0.55);
+}
+.cv-tools-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--rule);
+  margin: 0 3px;
+}
+.react-flow.cv-hide-edges .react-flow__edges {
+  opacity: 0.08;
+}
+
+/* ---------- Shortcut help / node search (U4) ---------- */
+.cv-keys {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 24px;
+}
+.cv-keys-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--rule);
+  font-size: 13px;
+}
+.cv-keys kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 6px;
+  margin-left: 3px;
+  border-radius: 5px;
+  border: 1px solid var(--control-border);
+  border-bottom-width: 2px;
+  background: var(--input-surface);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: center;
+}
+.cv-find-list {
+  margin-top: 10px;
+  max-height: 50vh;
+  overflow: auto;
+}
+.cv-find-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.cv-find-item:hover {
+  background: var(--accent-soft);
+}
+.cv-find-item i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+.cv-find-name {
+  font-weight: 500;
+}
+.cv-find-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* ---------- Group frame ---------- */
+.cv-group {
+  border: 1.5px dashed color-mix(in srgb, var(--ink) 28%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.cv-group-head {
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: grab;
+  max-width: 320px;
+}
+.react-flow__node-groupFrame {
+  pointer-events: none;
+}
+.react-flow__node-groupFrame .cv-group-head {
+  pointer-events: all;
+}
+
+/* ---------- Add-node menu (U9) ---------- */
+.cv-addmenu-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+}
+.cv-addmenu {
+  position: absolute;
+  z-index: 20;
+  width: 340px;
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: 0 20px 44px -18px rgba(28, 26, 23, 0.6);
+}
+.cv-addmenu-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin: 6px 2px;
+}
+.cv-addmenu-body {
+  overflow: auto;
+  min-height: 0;
+}
+.cv-addmenu-group + .cv-addmenu-group {
+  margin-top: 8px;
+}
+.cv-addmenu-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  margin: 2px 2px 4px;
+}
+.cv-addmenu-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+}
+.cv-addmenu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cv-addmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cv-addmenu-item:hover {
+  background: var(--accent-soft);
+}
+.cv-addmenu-item i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.cv-addmenu-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+/* ---------- All tools (U10) ---------- */
+.cv-tools-group + .cv-tools-group {
+  margin-top: 14px;
+}
+.cv-tools-group .eyebrow {
+  margin-bottom: 6px;
+}
+.cv-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.cv-tool {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--card);
+}
+.cv-tool:hover {
+  border-color: var(--border-hover);
+}
+.cv-tool-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cv-tool-main i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.cv-tool .ant-btn {
+  color: var(--ink-3);
+}
+.cv-tool .ant-btn.is-pinned {
+  color: var(--vermilion);
+}
+
+/* ---------- Node library: 5 generic nodes (U7) ---------- */
+.cv-pal {
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  cursor: grab;
+}
+.cv-pal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cv-pal-icon {
+  font-size: 16px;
+}
+.cv-pal-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.cv-pal-desc {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin: 3px 0 6px;
+  line-height: 1.4;
+}
+.cv-pal-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.cv-pal-modes button {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.cv-pal-modes button:hover {
+  color: var(--ink);
+  border-color: var(--border-hover);
+}
+
+/* ---------- Bottom toolbar (U13) ---------- */
+.cv-bottombar.react-flow__panel {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: 0 14px 30px -18px rgba(28, 26, 23, 0.6);
+  max-width: calc(100% - 420px);
+  overflow-x: auto;
+}
+.cv-bottombar .ant-btn-text {
+  color: var(--ink-2);
+}
+.cv-bottombar-pin.ant-btn {
+  font-size: 12px;
+}
+
+/* ---------- Character library / generation history drawers (U14) ---------- */
+.cv-chars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cv-char {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px;
+  cursor: grab;
+}
+.cv-char img,
+.cv-char > .anticon {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: 8px;
+  object-fit: cover;
+  font-size: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-2);
+}
+.cv-char-name {
+  font-weight: 600;
+}
+.cv-char-desc {
+  font-size: 11px;
+  color: var(--ink-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cv-run {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+}
+.cv-run:hover {
+  border-color: var(--border-hover);
+}
+.cv-run.is-current {
+  border-color: var(--vermilion);
+  background: var(--accent-soft);
+}
+.cv-run-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.cv-run-title {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-run-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+.cv-switcher.ant-btn {
+  color: var(--ink-2);
+}
+
+/* Floating panel sits above the bottom toolbar */
+.react-flow__node-toolbar.cv-panel {
+  z-index: 6 !important;
+}
+.cv-find-stars {
+  color: var(--gold);
+  font-size: 11px;
+}

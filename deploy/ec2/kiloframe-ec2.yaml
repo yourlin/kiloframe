@@ -1,0 +1,454 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Kiloframe on a private EC2 instance. No inbound ports: open the studio through an SSM Session Manager
+  port forward (see the AccessCommand output). Model inference runs on Amazon SageMaker asynchronous endpoints
+  that the studio creates on demand and scales to zero when idle. Sample code, not for production use.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Network }
+        Parameters: [VpcId, SubnetId, AssociatePublicIp]
+      - Label: { default: Instance }
+        Parameters: [InstanceType, VolumeSize, LatestAmiId]
+      - Label: { default: Source }
+        Parameters: [SourceRepoUrl, SourceRef]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC for the instance.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: >-
+      Subnet with outbound internet access (a private subnet behind a NAT gateway is recommended; a public subnet
+      also works because the security group has no inbound rules).
+  AssociatePublicIp:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: >-
+      Give the instance a public IPv4 address for outbound traffic. Only needed in a public subnet without NAT;
+      nothing can connect in either way (no inbound rules).
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, m6i.large, m6i.xlarge, m7i.large, m7i.xlarge]
+    Description: The studio itself is light; GPU work runs on SageMaker.
+  VolumeSize:
+    Type: Number
+    Default: 60
+    MinValue: 30
+    MaxValue: 1000
+    Description: Root volume (GiB) for code, the SQLite database and downloaded works.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  SourceRepoUrl:
+    Type: String
+    Default: https://github.com/aws-samples/sample-kiloframe-genai-creative-studio.git
+    Description: Git repository to install from (https).
+    AllowedPattern: '^https://.+'
+  SourceRef:
+    Type: String
+    Default: main
+    Description: Branch, tag or commit to check out.
+
+Resources:
+  # ---------------------------------------------------------------- network: outbound only
+  StudioSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W5
+            reason: >-
+              Outbound only (no inbound rules). The instance must reach endpoints with no fixed IP ranges at boot and
+              at run time: nodejs.org, the npm registry, GitHub (source and corepack), OS package mirrors, Hugging
+              Face, and the public AWS API endpoints (SageMaker, S3, ECR, CodeBuild, SSM, ...) since the template
+              does not create VPC endpoints. Egress is limited to TCP 443 and 80.
+    Properties:
+      GroupDescription: Kiloframe studio - no inbound rules; reach it through SSM Session Manager port forwarding
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: 'HTTPS: AWS APIs, Hugging Face, npm, GitHub' }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: 'HTTP: OS package mirrors' }
+      Tags: [{ Key: Name, Value: !Sub '${AWS::StackName}-studio' }]
+
+  # ---------------------------------------------------------------- IAM
+  # Upper bound for every role the studio creates (SageMaker execution role, CodeBuild image-build role,
+  # weights-staging role). The instance may only create Kiloframe* roles that carry this boundary.
+  CreatedRolesBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W13
+            reason: >-
+              Only two statements use Resource "*", for actions that do not support resource-level permissions in the
+              Service Authorization Reference: ecr:GetAuthorizationToken and cloudwatch:PutMetricData (the latter is
+              constrained by a cloudwatch:namespace condition). Every other statement is scoped to kiloframe-* /
+              sagemaker-<region>-<account> resources.
+    Properties:
+      Description: Permissions boundary for the IAM roles the Kiloframe studio creates
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: StudioBucket
+            Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket, s3:GetBucketLocation, s3:AbortMultipartUpload]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:s3:::sagemaker-${AWS::Region}-${AWS::AccountId}'
+              - !Sub 'arn:${AWS::Partition}:s3:::sagemaker-${AWS::Region}-${AWS::AccountId}/*'
+          - Sid: StudioImages
+            Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+              - ecr:InitiateLayerUpload
+              - ecr:UploadLayerPart
+              - ecr:CompleteLayerUpload
+              - ecr:PutImage
+              - ecr:DescribeImages
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/kiloframe-*'
+          - Sid: EcrAuth
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Sid: PublicDeepLearningContainers
+            Effect: Allow
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:763104351884:repository/*'
+          - Sid: Logs
+            Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/Endpoints/kiloframe-*'
+              - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/kiloframe-*'
+          - Sid: Metrics
+            Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringLike: { 'cloudwatch:namespace': ['/aws/sagemaker/*', 'Kiloframe*'] }
+          - Sid: Notifications
+            Effect: Allow
+            Action: sns:Publish
+            Resource: !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:kiloframe-*'
+          - Sid: HuggingFaceToken
+            Effect: Allow
+            Action: ssm:GetParameters
+            Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kiloframe/*'
+          - Sid: KmsForSsmSecureString
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !Sub 'arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+            Condition:
+              StringEquals: { 'kms:ViaService': !Sub 'ssm.${AWS::Region}.amazonaws.com' }
+
+  StudioInstanceRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W11
+            reason: >-
+              Resource "*" is used only for actions without resource-level permissions in the Service Authorization
+              Reference: sts:GetCallerIdentity, sagemaker:ListEndpoints/ListEndpointConfigs/ListModels, sqs:ListQueues,
+              cloudwatch:GetMetricStatistics/ListMetrics, servicequotas:ListServiceQuotas/GetServiceQuota (called
+              across services/quota codes), and the application-autoscaling Register/Deregister/Describe/Put/Delete
+              actions (scalable targets are identified by service namespace + resource id, not by an ARN the studio
+              knows before registering). The remaining "*" is a Deny statement. All other statements are scoped to
+              kiloframe-* / Kiloframe* resources.
+          - id: W76
+            reason: >-
+              The studio manages its own SageMaker endpoints, CodeBuild image builds, ECR repositories, SNS/SQS
+              notifications, autoscaling and bounded IAM roles, so the policy has many statements; each is scoped to
+              kiloframe-* resources where the action supports it, and created roles are capped by CreatedRolesBoundary.
+      checkov:
+        skip:
+          - id: CKV_AWS_111
+            comment: >-
+              The only write actions on Resource "*" are the application-autoscaling scalable-target / scaling-policy /
+              scheduled-action actions, which the studio uses to scale its own kiloframe-* SageMaker endpoints to
+              zero; scalable targets have no ARN known before registration. All other write actions are scoped to
+              kiloframe-* / Kiloframe* resources and created roles must carry CreatedRolesBoundary.
+    Properties:
+      Description: Kiloframe studio on EC2 - manages its own SageMaker endpoints, image builds and notifications
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: !Sub 'ec2.${AWS::URLSuffix}' }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore'
+      Policies:
+        - PolicyName: KiloframeStudio
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Identity
+                Effect: Allow
+                Action: [sts:GetCallerIdentity]
+                Resource: '*'
+              - Sid: SageMakerEndpoints
+                Effect: Allow
+                Action:
+                  - sagemaker:CreateModel
+                  - sagemaker:DeleteModel
+                  - sagemaker:DescribeModel
+                  - sagemaker:CreateEndpointConfig
+                  - sagemaker:DeleteEndpointConfig
+                  - sagemaker:DescribeEndpointConfig
+                  - sagemaker:CreateEndpoint
+                  - sagemaker:DeleteEndpoint
+                  - sagemaker:DescribeEndpoint
+                  - sagemaker:UpdateEndpoint
+                  - sagemaker:UpdateEndpointWeightsAndCapacities
+                  - sagemaker:InvokeEndpointAsync
+                  - sagemaker:AddTags
+                  - sagemaker:ListTags
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:model/kiloframe-*'
+                  - !Sub 'arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint-config/kiloframe-*'
+                  - !Sub 'arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/kiloframe-*'
+              - Sid: SageMakerList
+                Effect: Allow
+                Action: [sagemaker:ListEndpoints, sagemaker:ListEndpointConfigs, sagemaker:ListModels]
+                Resource: '*'
+              - Sid: StudioBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:GetBucketPolicy
+                  - s3:PutBucketPolicy
+                  - s3:GetLifecycleConfiguration
+                  - s3:PutLifecycleConfiguration
+                  - s3:GetIntelligentTieringConfiguration
+                  - s3:PutIntelligentTieringConfiguration
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::sagemaker-${AWS::Region}-${AWS::AccountId}'
+              - Sid: StudioObjects
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::sagemaker-${AWS::Region}-${AWS::AccountId}/*'
+              - Sid: ImageBuilds
+                Effect: Allow
+                Action:
+                  - codebuild:CreateProject
+                  - codebuild:UpdateProject
+                  - codebuild:BatchGetProjects
+                  - codebuild:StartBuild
+                  - codebuild:BatchGetBuilds
+                  - codebuild:ListBuildsForProject
+                  - codebuild:StopBuild
+                Resource: !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/kiloframe-*'
+              - Sid: ImageRepositories
+                Effect: Allow
+                Action:
+                  [ecr:CreateRepository, ecr:DescribeRepositories, ecr:DescribeImages, ecr:TagResource, ecr:PutImageScanningConfiguration]
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/kiloframe-*'
+              - Sid: BuildAndEndpointLogs
+                Effect: Allow
+                Action: [logs:DescribeLogGroups, logs:DescribeLogStreams, logs:GetLogEvents, logs:FilterLogEvents, logs:PutRetentionPolicy]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/Endpoints/kiloframe-*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/kiloframe-*'
+              - Sid: DescribeLogGroupsList
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*'
+              - Sid: Notifications
+                Effect: Allow
+                Action:
+                  - sns:CreateTopic
+                  - sns:DeleteTopic
+                  - sns:GetTopicAttributes
+                  - sns:SetTopicAttributes
+                  - sns:Subscribe
+                  - sns:ListSubscriptionsByTopic
+                  - sns:SetSubscriptionAttributes
+                  - sns:TagResource
+                Resource: !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:kiloframe-*'
+              - Sid: NotificationQueue
+                Effect: Allow
+                Action:
+                  - sqs:CreateQueue
+                  - sqs:GetQueueUrl
+                  - sqs:GetQueueAttributes
+                  - sqs:SetQueueAttributes
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:DeleteQueue
+                  - sqs:TagQueue
+                Resource: !Sub 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:kiloframe-*'
+              - Sid: ListQueues
+                Effect: Allow
+                Action: sqs:ListQueues
+                Resource: '*'
+              - Sid: Autoscaling
+                Effect: Allow
+                Action:
+                  - application-autoscaling:RegisterScalableTarget
+                  - application-autoscaling:DeregisterScalableTarget
+                  - application-autoscaling:DescribeScalableTargets
+                  - application-autoscaling:PutScalingPolicy
+                  - application-autoscaling:DeleteScalingPolicy
+                  - application-autoscaling:DescribeScalingPolicies
+                  - application-autoscaling:DescribeScalingActivities
+                  - application-autoscaling:PutScheduledAction
+                  - application-autoscaling:DeleteScheduledAction
+                  - application-autoscaling:DescribeScheduledActions
+                Resource: '*'
+              - Sid: AutoscalingServiceLinkedRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/sagemaker.application-autoscaling.amazonaws.com/*'
+                Condition:
+                  StringEquals: { 'iam:AWSServiceName': sagemaker.application-autoscaling.amazonaws.com }
+              - Sid: Alarms
+                Effect: Allow
+                Action: [cloudwatch:PutMetricAlarm, cloudwatch:DeleteAlarms, cloudwatch:DescribeAlarms]
+                Resource: !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:kiloframe-*'
+              - Sid: Metrics
+                Effect: Allow
+                Action: [cloudwatch:GetMetricStatistics, cloudwatch:ListMetrics]
+                Resource: '*'
+              - Sid: Quotas
+                Effect: Allow
+                Action: [servicequotas:ListServiceQuotas, servicequotas:GetServiceQuota]
+                Resource: '*'
+              - Sid: HuggingFaceToken
+                Effect: Allow
+                Action: [ssm:PutParameter, ssm:GetParameter]
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/kiloframe/*'
+              - Sid: ReadOwnRoles
+                Effect: Allow
+                Action: [iam:GetRole, iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies]
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Kiloframe*'
+              # The studio creates its own service roles; each must carry CreatedRolesBoundary, so no created role
+              # can ever exceed the boundary even if its inline policy is broad.
+              - Sid: CreateBoundedRoles
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy]
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Kiloframe*'
+                Condition:
+                  StringEquals: { 'iam:PermissionsBoundary': !Ref CreatedRolesBoundary }
+              # TagRole does not support the iam:PermissionsBoundary condition key; CreateRole with Tags needs it
+              - Sid: TagOwnRoles
+                Effect: Allow
+                Action: iam:TagRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Kiloframe*'
+              - Sid: PassOwnRolesToServices
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Kiloframe*'
+                Condition:
+                  StringEquals:
+                    'iam:PassedToService': [sagemaker.amazonaws.com, codebuild.amazonaws.com]
+              # Setting a boundary is only allowed with this stack's boundary (CreateRole may need it);
+              # removing a boundary or attaching managed policies is never allowed.
+              - Sid: OnlyThisBoundary
+                Effect: Allow
+                Action: iam:PutRolePermissionsBoundary
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Kiloframe*'
+                Condition:
+                  StringEquals: { 'iam:PermissionsBoundary': !Ref CreatedRolesBoundary }
+              - Sid: NeverRemoveBoundariesOrAttachPolicies
+                Effect: Deny
+                Action: [iam:DeleteRolePermissionsBoundary, iam:AttachRolePolicy]
+                Resource: '*'
+
+  StudioInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref StudioInstanceRole]
+
+  # ---------------------------------------------------------------- instance
+  StudioInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal: { Count: 1, Timeout: PT30M }
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref StudioInstanceProfile
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: !Ref VolumeSize, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          SubnetId: !Ref SubnetId
+          GroupSet: [!Ref StudioSecurityGroup]
+          AssociatePublicIpAddress: !Ref AssociatePublicIp
+      Tags: [{ Key: Name, Value: !Sub '${AWS::StackName}-studio' }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          trap '/opt/aws/bin/cfn-signal -e 1 --stack ${AWS::StackName} --resource StudioInstance --region ${AWS::Region} || true' ERR
+          dnf install -y git tar xz python3.11 python3.11-pip aws-cfn-bootstrap
+          # Node.js 26 from nodejs.org (checksum-verified)
+          NODE_VERSION=$(curl -fsSL https://nodejs.org/dist/index.json | python3.11 -c 'import json,sys; print(next(r["version"] for r in json.load(sys.stdin) if r["version"].startswith("v26.")))')
+          cd /tmp
+          curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz"
+          curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt" | grep " node-$NODE_VERSION-linux-x64.tar.xz$" | sha256sum -c -
+          tar -xJf "node-$NODE_VERSION-linux-x64.tar.xz" -C /usr/local --strip-components=1
+          corepack enable
+          ln -sf /usr/bin/python3.11 /usr/local/bin/python3
+          useradd --system --create-home --home-dir /opt/kiloframe kiloframe || true
+          sudo -u kiloframe git clone --depth 1 --branch "${SourceRef}" "${SourceRepoUrl}" /opt/kiloframe/app \
+            || (sudo -u kiloframe git clone "${SourceRepoUrl}" /opt/kiloframe/app && cd /opt/kiloframe/app && sudo -u kiloframe git checkout "${SourceRef}")
+          cd /opt/kiloframe/app
+          sudo -u kiloframe -H bash -lc 'cd /opt/kiloframe/app && corepack enable --install-directory ~/.local/bin && export PATH=~/.local/bin:$PATH && pnpm install --frozen-lockfile && pnpm --filter web build'
+          cat > /etc/systemd/system/kiloframe.service <<'UNIT'
+          [Unit]
+          Description=Kiloframe studio (127.0.0.1:8787, reach it through SSM port forwarding)
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          User=kiloframe
+          WorkingDirectory=/opt/kiloframe/app
+          Environment=NODE_ENV=production
+          Environment=KILOFRAME_HOST=127.0.0.1
+          Environment=KILOFRAME_PORT=8787
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=KILOFRAME_ROLE_PERMISSIONS_BOUNDARY=${CreatedRolesBoundary}
+          Environment=PATH=/opt/kiloframe/.local/bin:/usr/local/bin:/usr/bin:/bin
+          ExecStart=/opt/kiloframe/.local/bin/pnpm --filter server start
+          Restart=on-failure
+          NoNewPrivileges=true
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now kiloframe
+          healthy=1
+          for i in $(seq 1 120); do curl -s -o /dev/null http://127.0.0.1:8787/api/auth/me -w '%{http_code}' | grep -qE '^(200|401)$' && { healthy=0; break; }; sleep 10; done
+          /opt/aws/bin/cfn-signal -e $healthy --stack ${AWS::StackName} --resource StudioInstance --region ${AWS::Region}
+
+Outputs:
+  InstanceId:
+    Value: !Ref StudioInstance
+  AccessCommand:
+    Description: Run on your machine (AWS CLI + Session Manager plugin), then open http://localhost:8787
+    Value: !Sub >-
+      aws ssm start-session --region ${AWS::Region} --target ${StudioInstance}
+      --document-name AWS-StartPortForwardingSessionToRemoteHost
+      --parameters '{"host":["127.0.0.1"],"portNumber":["8787"],"localPortNumber":["8787"]}'
+  FirstLogin:
+    Value: 'admin / password - you will be asked to change it on first login'
+  CreatedRolesBoundaryArn:
+    Description: Permissions boundary carried by every IAM role the studio creates
+    Value: !Ref CreatedRolesBoundary

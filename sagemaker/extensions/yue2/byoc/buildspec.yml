@@ -1,0 +1,17 @@
+# CodeBuild (privileged) for the music image. Source = zip from infra/build_image.py --flavor yue2
+# (archive root mirrors sagemaker/). Env vars: IMAGE_REPO (default kiloframe-yue2), IMAGE_TAG (default latest).
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - IMAGE_REPO=${IMAGE_REPO:-kiloframe-yue2}; IMAGE_TAG=${IMAGE_TAG:-latest}
+      - REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+  build:
+    commands:
+      - docker build -f extensions/yue2/byoc/Dockerfile -t $REGISTRY/$IMAGE_REPO:$IMAGE_TAG .
+  post_build:
+    commands:
+      - test "$CODEBUILD_BUILD_SUCCEEDING" = "1" && docker push $REGISTRY/$IMAGE_REPO:$IMAGE_TAG
+      - echo "IMAGE_URI=$REGISTRY/$IMAGE_REPO:$IMAGE_TAG"

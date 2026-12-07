@@ -1,0 +1,536 @@
+{
+  "fal/seedream-5-lite": {
+    "kind": "image",
+    "label": "Seedream 5.0 Lite",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "bytedance/seedream/v5/lite/text-to-image",
+    "editEndpoint": "bytedance/seedream/v5/lite/edit",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 6,
+    "params": {
+      "num_images": 1,
+      "max_images": 1
+    },
+    "price": {
+      "unit": "image",
+      "usd": 0.035
+    },
+    "notes": "经 fal.ai 调用，2K，便宜，中文提示词友好"
+  },
+  "fal/seedream-5-pro": {
+    "kind": "image",
+    "label": "Seedream 5.0 Pro",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "bytedance/seedream/v5/pro/text-to-image",
+    "editEndpoint": "bytedance/seedream/v5/pro/edit",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 6,
+    "params": {
+      "num_images": 1
+    },
+    "price": {
+      "unit": "image",
+      "usd": 0.0675
+    },
+    "notes": "经 fal.ai 调用，2K，细节更好。16:9、9:16 按 fal 价目表每张 0.0675 美元，方图 2048×2048 超过 1536×1536 按 0.135 美元"
+  },
+  "fal/gpt-image-2": {
+    "kind": "image",
+    "label": "GPT Image 2",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "openai/gpt-image-2",
+    "editEndpoint": "openai/gpt-image-2/edit",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 4,
+    "params": {
+      "num_images": 1,
+      "quality": "medium"
+    },
+    "price": {
+      "unit": "image",
+      "usd": 0.05
+    },
+    "notes": "经 fal.ai 调用，文字排版和指令遵循好；用 medium 画质，fal 按 token 计价，2K 一张约 0.04～0.06 美元"
+  },
+  "kie/seedream-5-lite": {
+    "kind": "image",
+    "label": "Seedream 5.0 Lite",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "seedream/5-lite-text-to-image",
+    "editEndpoint": "seedream/5-lite-image-to-image",
+    "sizeField": "quality",
+    "size": "basic",
+    "refField": "image_urls",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 6,
+    "params": {
+      "output_format": "png",
+      "nsfw_checker": false
+    },
+    "price": {
+      "unit": "image",
+      "usd": 0.03
+    },
+    "notes": "经 kie.ai 调用，2K，便宜，中文提示词友好"
+  },
+  "kie/seedream-5-pro": {
+    "kind": "image",
+    "label": "Seedream 5.0 Pro",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "seedream/5-pro-text-to-image",
+    "editEndpoint": "seedream/5-pro-image-to-image",
+    "sizeField": "quality",
+    "size": "high",
+    "refField": "image_urls",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 6,
+    "params": {
+      "output_format": "png",
+      "nsfw_checker": false
+    },
+    "price": {
+      "unit": "image",
+      "usd": 0.07
+    },
+    "notes": "经 kie.ai 调用，2K，细节更好"
+  },
+  "kie/gpt-image-2": {
+    "kind": "image",
+    "label": "GPT Image 2",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "gpt-image-2-text-to-image",
+    "editEndpoint": "gpt-image-2-image-to-image",
+    "sizeField": "resolution",
+    "size": "2K",
+    "refField": "input_urls",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 4,
+    "params": {},
+    "price": {
+      "unit": "image",
+      "usd": 0.05
+    },
+    "notes": "经 kie.ai 调用，文字排版和指令遵循好，60～120 秒"
+  },
+  "kling/kling-v3-omni": {
+    "kind": "image",
+    "label": "可灵 3.0 Omni 图像",
+    "provider": "kling",
+    "vendor": "可灵",
+    "endpoint": "/v1/images/omni-image",
+    "modelName": "kling-v3-omni",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 6,
+    "params": {},
+    "price": {
+      "unit": "image",
+      "usd": 0.03
+    },
+    "notes": "可灵官方接口，2K；参考图在提示词里用 <<<image_1>>> 引用"
+  },
+  "byteplus/seedream-5-lite": {
+    "kind": "image",
+    "label": "Seedream 5.0 Lite",
+    "provider": "byteplus",
+    "vendor": "BytePlus",
+    "endpoint": "seedream-5-0-lite-260128",
+    "modelName": "seedream-5-0-lite-260128",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 10,
+    "params": {},
+    "price": {
+      "unit": "image",
+      "usd": 0.09
+    },
+    "notes": "BytePlus ModelArk 直连，同步出图，2K（这个模型不接受更小的尺寸）；单价是公开价目表的估价"
+  },
+  "byteplus/seedream-5-pro": {
+    "kind": "image",
+    "label": "Seedream 5.0 Pro",
+    "provider": "byteplus",
+    "vendor": "BytePlus",
+    "endpoint": "dola-seedream-5-0-pro-260628",
+    "modelName": "dola-seedream-5-0-pro-260628",
+    "resolution": "2K",
+    "format": "png",
+    "maxRefs": 10,
+    "params": {},
+    "price": {
+      "unit": "image",
+      "usd": 0.09
+    },
+    "notes": "BytePlus ModelArk 直连，同步出图，2K；单价是公开价目表的估价"
+  },
+  "kie/suno-v6": {
+    "kind": "music",
+    "label": "Suno V6",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "ai-music-api/generate",
+    "format": "mp3",
+    "seconds": {
+      "min": 10,
+      "max": 360,
+      "default": 60
+    },
+    "params": {
+      "model": "V6"
+    },
+    "price": {
+      "unit": "clip",
+      "usd": 0.06
+    },
+    "notes": "经 kie.ai 调用 Suno，纯音乐，时长可指定到 6 分钟，细节更丰富；一次按 12 Credit（约 0.06 美元）估算，以 kie 账号实际扣费为准"
+  },
+  "kie/suno-v6-mini": {
+    "kind": "music",
+    "label": "Suno V6 Mini",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "ai-music-api/generate",
+    "format": "mp3",
+    "seconds": {
+      "min": 10,
+      "max": 360,
+      "default": 60
+    },
+    "params": {
+      "model": "V6_MINI"
+    },
+    "price": {
+      "unit": "clip",
+      "usd": 0.06
+    },
+    "notes": "经 kie.ai 调用 Suno 的轻量版，出得快（10 秒约 20 秒出结果），实测一次 12 Credit（约 0.06 美元）"
+  },
+  "fal/elevenlabs-music-v2-5": {
+    "kind": "music",
+    "label": "ElevenLabs 音乐 v2.5",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "elevenlabs/music/v2.5",
+    "format": "mp3",
+    "seconds": {
+      "min": 3,
+      "max": 300,
+      "default": 60
+    },
+    "params": {
+      "output_format": "mp3_44100_128",
+      "force_instrumental": true
+    },
+    "price": {
+      "unit": "minute",
+      "usd": 0.6
+    },
+    "notes": "经 fal.ai 调用 ElevenLabs 音乐 v2.5，只出纯音乐，3～300 秒，质量高、结构完整；fal 按输出时长每分钟 0.6 美元，不足一分钟按一分钟算"
+  },
+  "kie/seedance-2-mini": {
+    "kind": "video",
+    "label": "Seedance 2.0 Mini",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "bytedance/seedance-2-mini",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.1
+    },
+    "notes": "Seedance 2.0 的轻量版，最高 720p、4～15 秒，便宜出得快；带参考图走多模态参考，保持产品、角色一致。单价是估价，以 kie 账号实际扣费为准"
+  },
+  "kie/seedance-2": {
+    "kind": "video",
+    "label": "Seedance 2.0",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "bytedance/seedance-2",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p", "1080p", "4k"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.205
+    },
+    "notes": "Seedance 2.0 完整版，最高 4K，4～15 秒。按 kie 价目表 720p 每秒 41 Credit（约 0.205 美元）估算"
+  },
+  "kie/kling-v3-omni-video": {
+    "kind": "video",
+    "label": "可灵 3.0 Omni 视频",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "kling-3.0-omni/text-to-video",
+    "editEndpoint": "kling-3.0-omni/image-to-video",
+    "dialect": "kling-omni",
+    "resolution": "720p",
+    "resolutions": ["720p", "1080p", "4k"],
+    "ratios": ["16:9", "9:16", "1:1"],
+    "format": "mp4",
+    "maxRefs": 1,
+    "seconds": {
+      "min": 3,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.07
+    },
+    "notes": "经 kie 调可灵 3.0 Omni，3～15 秒；带一张参考图走图生视频（首帧）。按 kie 价目表 720p 每秒 14 Credit（约 0.07 美元）估算，不开声音"
+  },
+  "kie/minimax-h3": {
+    "kind": "video",
+    "label": "MiniMax H3",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "minimax-h3/text-to-video",
+    "editEndpoint": "minimax-h3/reference-to-video",
+    "dialect": "minimax-h3",
+    "resolution": "768P",
+    "resolutions": ["768P", "2K"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 3,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.08,
+      "note": "估价"
+    },
+    "notes": "MiniMax H3（经 kie）：4～15 秒，768P；带参考图走 reference-to-video（最多 3 张，保持同一个角色、产品）。单价按 kie 价目表核对"
+  },
+  "byteplus/seedance-2": {
+    "kind": "video",
+    "label": "Seedance 2.0",
+    "provider": "byteplus",
+    "vendor": "BytePlus",
+    "endpoint": "dreamina-seedance-2-0-260128",
+    "modelName": "dreamina-seedance-2-0-260128",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p", "1080p", "4k"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.15
+    },
+    "notes": "BytePlus ModelArk 官方的 Seedance 2.0，异步任务接口，4～15 秒；参考图走多模态参考（role=reference_image）。单价是公开价目表的估价"
+  },
+  "byteplus/seedance-2-mini": {
+    "kind": "video",
+    "label": "Seedance 2.0 Mini",
+    "provider": "byteplus",
+    "vendor": "BytePlus",
+    "endpoint": "dreamina-seedance-2-0-mini-260615",
+    "modelName": "dreamina-seedance-2-0-mini-260615",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.08
+    },
+    "notes": "ModelArk 的 Seedance 2.0 轻量版，最高 720p，速度快价格低。单价是公开价目表的估价"
+  },
+  "kling/kling-v3-omni-video": {
+    "kind": "video",
+    "label": "可灵 3.0 Omni 视频",
+    "provider": "kling",
+    "vendor": "可灵",
+    "endpoint": "/omni-video/kling-3.0-omni",
+    "modelName": "kling-3.0-omni",
+    "resolution": "720p",
+    "resolutions": ["720p", "1080p", "4k"],
+    "ratios": ["16:9", "9:16", "1:1"],
+    "format": "mp4",
+    "maxRefs": 4,
+    "seconds": {
+      "min": 3,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.1
+    },
+    "notes": "可灵官方 3.0 接口，3～15 秒；第一张参考图作首帧，其余作参考元素（最多 4 张）。单价是公开价目表的估价，不开声音"
+  },
+  "fal/seedance-2-mini": {
+    "kind": "video",
+    "label": "Seedance 2.0 Mini",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "bytedance/seedance-2.0/mini/text-to-video",
+    "editEndpoint": "bytedance/seedance-2.0/mini/reference-to-video",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.1547
+    },
+    "notes": "经 fal.ai 调用 Seedance 2.0 轻量版，最高 720p、4～15 秒；带参考图走多模态参考（最多 9 张）。按 fal 价目表 720p 每秒约 0.1547 美元"
+  },
+  "fal/seedance-2-5": {
+    "kind": "video",
+    "label": "Seedance 2.5",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "bytedance/seedance-2.5/text-to-video",
+    "editEndpoint": "bytedance/seedance-2.5/reference-to-video",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p", "1080p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 30,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.473
+    },
+    "notes": "经 fal.ai 调用 Seedance 最新一代，4～15 秒；参考图最多 30 张。按 fal 价目表 720p 每秒约 0.473 美元"
+  },
+  "fal/seedance-2": {
+    "kind": "video",
+    "label": "Seedance 2.0",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "bytedance/seedance-2.0/text-to-video",
+    "editEndpoint": "bytedance/seedance-2.0/reference-to-video",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p", "1080p", "4k"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 9,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.3034
+    },
+    "notes": "经 fal.ai 调用 Seedance 2.0 完整版，最高 4K、4～15 秒；参考图最多 9 张。按 fal 价目表 720p 每秒约 0.3034 美元"
+  },
+  "fal/kling-v3-omni-video": {
+    "kind": "video",
+    "label": "可灵 3.0 Omni 视频",
+    "provider": "fal",
+    "vendor": "fal.ai",
+    "endpoint": "fal-ai/kling-video/o3/standard/text-to-video",
+    "editEndpoint": "fal-ai/kling-video/o3/standard/image-to-video",
+    "dialect": "kling-omni",
+    "resolution": "720p",
+    "ratios": ["16:9", "9:16", "1:1"],
+    "format": "mp4",
+    "maxRefs": 1,
+    "seconds": {
+      "min": 3,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.084
+    },
+    "notes": "经 fal.ai 调用可灵 O3（3.0 Omni）standard 档，3～15 秒；带一张参考图走图生视频（首帧）。按 fal 价目表不开声音每秒 0.084 美元"
+  },
+  "kie/seedance-2-5": {
+    "kind": "video",
+    "label": "Seedance 2.5",
+    "provider": "kie",
+    "vendor": "kie.ai",
+    "endpoint": "bytedance/seedance-2-5",
+    "dialect": "seedance",
+    "resolution": "720p",
+    "resolutions": ["480p", "720p", "1080p"],
+    "ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    "format": "mp4",
+    "maxRefs": 30,
+    "seconds": {
+      "min": 4,
+      "max": 15,
+      "default": 5
+    },
+    "params": {},
+    "price": {
+      "unit": "second",
+      "usd": 0.2
+    },
+    "notes": "Seedance 最新一代，画面和运动最稳，4～15 秒；参考图最多 30 张。单价是估价，以 kie 账号实际扣费为准"
+  }
+}

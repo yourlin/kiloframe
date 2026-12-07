@@ -1,0 +1,16 @@
+# CodeBuild (privileged) for the digital-human image (InfiniteTalk). Source root = sagemaker/ layout.
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - IMAGE_REPO=${IMAGE_REPO:-muse-avatar}; IMAGE_TAG=${IMAGE_TAG:-latest}
+      - REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+  build:
+    commands:
+      - docker build -f avatar/Dockerfile ${INFINITETALK_REF:+--build-arg INFINITETALK_REF=$INFINITETALK_REF} -t $REGISTRY/$IMAGE_REPO:$IMAGE_TAG .
+  post_build:
+    commands:
+      - docker push $REGISTRY/$IMAGE_REPO:$IMAGE_TAG
+      - echo "IMAGE_URI=$REGISTRY/$IMAGE_REPO:$IMAGE_TAG"

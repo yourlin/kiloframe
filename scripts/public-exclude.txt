@@ -1,0 +1,40 @@
+# Paths left out of the public aws-samples copy (scripts/export-public.sh). One git pathspec per line.
+# Restricted-licence model runtimes and their helpers (shipped privately through the config repository)
+sagemaker/extensions/
+# Local model configuration (restricted models) — gitignored anyway, listed for safety
+config/models.local.yaml
+config/*.local.yaml
+# Internal design notes, QA screenshots and planning documents
+design/
+design-qa.md
+docs/roadmap.md
+docs/ui-todo.md
+docs/research/liblib-features.md
+# Internal model-selection research notes (discusses models that are not part of the public sample); the public
+# summary is docs/models.md
+docs/research/models.md
+# Reading notes on copyrighted books (the distilled rules live in server/src/acp/craft.ts)
+docs/craft/
+# Publishing material
+scripts/export-public.sh
+scripts/public-exclude.txt
+# Code-generated animation work (Remotion: source-available licence, free for individuals; personal use only)
+scripts/motion-p0/
+docs/plan-code-animation.zh-CN.md
+server/motion-runtime/
+server/motion-styles/
+server/src/motion/
+server/src/cli/motion-test.ts
+server/test/motion.test.ts
+server/src/cli/model3d-test.ts
+server/test/model3d.test.ts
+server/motion-muser/
+server/src/cli/music-test.ts
+server/src/cli/muser-update.ts
+server/test/music.test.ts
+server/motion-fonts/
+server/src/cli/fonts-test.ts
+server/test/fonts.test.ts
+# External generation services (third-party SaaS: fal.ai / kie.ai / Kling / BytePlus; needs its own review before any public release)
+server/src/saas/
+server/test/saas.test.ts

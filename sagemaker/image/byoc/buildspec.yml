@@ -1,0 +1,18 @@
+# CodeBuild (privileged) for the image-module image. Source = zip from infra/build_image.py --flavor image
+# (archive root mirrors sagemaker/). Env vars: IMAGE_REPO (default muse-image), IMAGE_TAG (default latest),
+# DIFFUSERS_REF (diffusers git commit/ref).
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - IMAGE_REPO=${IMAGE_REPO:-muse-image}; IMAGE_TAG=${IMAGE_TAG:-latest}
+      - REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+  build:
+    commands:
+      - docker build -f image/byoc/Dockerfile ${DIFFUSERS_REF:+--build-arg DIFFUSERS_REF=$DIFFUSERS_REF} -t $REGISTRY/$IMAGE_REPO:$IMAGE_TAG .
+  post_build:
+    commands:
+      - test "$CODEBUILD_BUILD_SUCCEEDING" = "1" && docker push $REGISTRY/$IMAGE_REPO:$IMAGE_TAG
+      - echo "IMAGE_URI=$REGISTRY/$IMAGE_REPO:$IMAGE_TAG"

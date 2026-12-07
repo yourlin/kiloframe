@@ -1,0 +1,12 @@
+**/node_modules
+web/dist
+data
+recordings
+config/models.local.yaml
+config/*.local.yaml
+sagemaker/code/*.whl
+**/__pycache__
+**/.pytest_cache
+.git
+.vscode
+*.log

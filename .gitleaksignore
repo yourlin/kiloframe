@@ -1,0 +1,14 @@
+# Probe scan 8102ab8b (2026-12-06): gitleaks hits in git history, all reviewed as not secrets. Each line is a gitleaks
+# fingerprint (commit:file:rule:line). The current tree no longer has these lines (fixed in fa98a4f); history is not
+# rewritten. Add a fingerprint here only after checking the value is not a credential.
+# Fake AWS key id in a unit test (AKIATEST…, requests go to a closed local port)
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:server/test/resources.test.ts:aws-access-token:12
+# Placeholder vendor key in a unit test ('test-fal-key…', no network)
+c9ccc9790b12ff68ecf2338ca5b02dc6f3e68b6d:server/test/saas.test.ts:generic-api-key:13
+9f3c68274c197cf6e0bad34be78cfb903ead040c:server/test/saas.test.ts:generic-api-key:13
+# HTML autocomplete hints on password inputs (autoComplete="new-password" / "current-password"), not passwords
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:web/src/components/ChangePasswordModal.tsx:hashicorp-tf-password:49
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:web/src/components/ChangePasswordModal.tsx:hashicorp-tf-password:60
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:web/src/components/ChangePasswordModal.tsx:hashicorp-tf-password:73
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:web/src/components/manage/SettingsUsers.tsx:hashicorp-tf-password:158
+88fb2f1c38fa7191898637a35d3f2f1a423b0892:web/src/components/manage/SettingsUsers.tsx:hashicorp-tf-password:183

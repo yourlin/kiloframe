@@ -1,0 +1,42 @@
+{
+  "version": "0.7.1",
+  "license": "MIT OR Apache-2.0",
+  "source": "https://github.com/claw-works/muser/releases/tag/v0.7.1",
+  "platforms": {
+    "darwin-arm64": {
+      "url": "https://github.com/claw-works/muser/releases/download/v0.7.1/muser-v0.7.1-aarch64-apple-darwin.tar.gz",
+      "sha256": "f37916e33d3ca9b01cdb63fa1bf9d20e6430701bb4cf6870588672a319118cac",
+      "bytes": 13980108,
+      "dir": "muser-v0.7.1-aarch64-apple-darwin",
+      "bin": "muser"
+    },
+    "darwin-x64": {
+      "url": "https://github.com/claw-works/muser/releases/download/v0.7.1/muser-v0.7.1-x86_64-apple-darwin.tar.gz",
+      "sha256": "7b3d84ab1f0b5859afa9067df19c9939f4e364fe08a5a2dd6c20e2ddcd01ea55",
+      "bytes": 14774946,
+      "dir": "muser-v0.7.1-x86_64-apple-darwin",
+      "bin": "muser"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/claw-works/muser/releases/download/v0.7.1/muser-v0.7.1-aarch64-unknown-linux-gnu-headless.tar.gz",
+      "sha256": "325d4317f93b979186894e507ee7168fc1e6cb565a60bab4afb0a7977c2b458e",
+      "bytes": 12589336,
+      "dir": "muser-v0.7.1-aarch64-unknown-linux-gnu-headless",
+      "bin": "muser"
+    },
+    "linux-x64": {
+      "url": "https://github.com/claw-works/muser/releases/download/v0.7.1/muser-v0.7.1-x86_64-unknown-linux-gnu-headless.tar.gz",
+      "sha256": "5ca3ce12dd646974cf475a100a64bccd78c02a7a9619eb3bded3dd016c3e3056",
+      "bytes": 13601801,
+      "dir": "muser-v0.7.1-x86_64-unknown-linux-gnu-headless",
+      "bin": "muser"
+    },
+    "win32-x64": {
+      "url": "https://github.com/claw-works/muser/releases/download/v0.7.1/muser-v0.7.1-x86_64-pc-windows-msvc.zip",
+      "sha256": "c0aa470d474d4dbea50a6aa46b565df718fb8ad1d4ebbd4ea65960a9fc6fd38c",
+      "bytes": 14019795,
+      "dir": "muser-v0.7.1-x86_64-pc-windows-msvc",
+      "bin": "muser.exe"
+    }
+  }
+}

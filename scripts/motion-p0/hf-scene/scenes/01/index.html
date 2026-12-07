@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0f1115;
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        font-family: 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+        color: #f3efe6;
+      }
+      #camera {
+        position: absolute;
+        inset: 0;
+        transform-origin: 50% 60%;
+      }
+      .title {
+        position: absolute;
+        left: 160px;
+        top: 150px;
+        font-size: 96px;
+        font-weight: 700;
+      }
+      .sub {
+        position: absolute;
+        left: 164px;
+        top: 280px;
+        font-size: 40px;
+        color: #c9a35b;
+      }
+      .bars {
+        position: absolute;
+        left: 160px;
+        bottom: 170px;
+        display: flex;
+        gap: 48px;
+        align-items: flex-end;
+        height: 460px;
+      }
+      .bar {
+        width: 140px;
+        background: #c0392b;
+        border-radius: 10px 10px 0 0;
+        transform-origin: bottom;
+      }
+      .count {
+        position: absolute;
+        right: 180px;
+        top: 420px;
+        font-size: 180px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="S01" data-width="1920" data-height="1080" data-duration="5" data-fps="30">
+      <div id="camera" class="clip" data-start="0" data-duration="5">
+        <div class="title" id="t">代码生成动画</div>
+        <div class="sub" id="s">HyperFrames · 本地渲染原型</div>
+        <div class="bars">
+          <div class="bar" style="height: 180px"></div>
+          <div class="bar" style="height: 300px"></div>
+          <div class="bar" style="height: 240px"></div>
+          <div class="bar" style="height: 420px"></div>
+          <div class="bar" style="height: 360px"></div>
+        </div>
+        <div class="count" id="n">0</div>
+      </div>
+    </div>
+    <script src="../../shared/gsap.min.js"></script>
+    <script>
+      // A frame is a pure function of time: one paused timeline, registered after every tween is added.
+      const tl = gsap.timeline({ paused: true, defaults: { ease: 'power3.out', duration: 0.6 } });
+      tl.fromTo('#t', { autoAlpha: 0, y: 40 }, { autoAlpha: 1, y: 0 }, 0.2);
+      tl.fromTo('#s', { autoAlpha: 0, y: 24 }, { autoAlpha: 1, y: 0 }, 0.5);
+      tl.fromTo('.bar', { scaleY: 0 }, { scaleY: 1, duration: 0.7, stagger: 0.12 }, 1.0);
+      const counter = { v: 0 };
+      const el = document.getElementById('n');
+      tl.to(counter, { v: 3200, duration: 1.8, ease: 'power1.out', onUpdate: () => (el.textContent = Math.round(counter.v).toLocaleString('en-US')) }, 1.4);
+      tl.fromTo('#camera', { scale: 1 }, { scale: 1.06, duration: 5, ease: 'power2.inOut' }, 0);
+      window.__timelines = window.__timelines || {};
+      window.__timelines.S01 = tl;
+    </script>
+  </body>
+</html>

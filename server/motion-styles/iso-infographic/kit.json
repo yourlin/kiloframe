@@ -1,0 +1,39 @@
+{
+ "name": "iso",
+ "engines": [
+  "remotion"
+ ],
+ "gen": {
+  "anchors": [
+   "isometric infographic illustration, true 30-degree isometric projection",
+   "flat three-tone shading, light top face, mid left face, dark right face, no outlines",
+   "warm beige background #F2E6D0 with faint isometric dot grid",
+   "floating diorama plinth with layered soil strata",
+   "muted palette of stone, graphite, slate with a single red accent",
+   "clean vector style, no gradients, no realistic shadows, no perspective"
+  ],
+  "subjects": [
+   "复杂的有机物体：农作物、食物、动物",
+   "等距小人物与人群细节（姿态、服装）",
+   "特殊车辆、机械外观等难以用方块拼出的设备",
+   "树木、植被、岩石等自然点缀",
+   "放进局部放大框里的实物或场景细节图"
+  ],
+  "avoid": [
+   "图表、数字、进度条、数量图标行",
+   "任何文字：标注、术语卡、页眉、字幕",
+   "底座、建筑块、管道、路线等规则几何",
+   "标注针、引线、剖切线、跟踪圈等细墨线信息元素"
+  ],
+  "treatment": "生成图先去背景，再把颜色压到本片色板，按三色调重绘明暗，去掉渐变、高光和真实阴影，不加描边。主体按真等距角度摆到底座上，与方块部件同一尺度；实物细节则放进纸色局部放大框里。最后用墨色细引线和标注针连回沙盘。"
+ },
+ "transitions": {
+  "default": "creamFade",
+  "frames": 18,
+  "kinds": {
+   "creamFade": "换舞台、换话题：经地面米色过渡，地面常驻",
+   "isoPush": "从全景进入局部、层层深入：推进",
+   "isoPull": "从局部回到全景、总结：拉远"
+  }
+ }
+}

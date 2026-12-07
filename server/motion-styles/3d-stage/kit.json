@@ -1,0 +1,38 @@
+{
+ "name": "stage-3d",
+ "engines": [
+  "remotion"
+ ],
+ "gen": {
+  "anchors": [
+   "dark keynote stage aesthetic, near-black studio, deep blue-gray ambience",
+   "cool soft volumetric light from above, faint warm amber accent rim light",
+   "cinematic corporate photography, shallow depth of field, low key lighting",
+   "muted cool palette, slightly blue shadows, low saturation, clean digital image",
+   "wide composition, generous dark negative space, single subject",
+   "no grain, no noise, no lens flare, no text, no watermark"
+  ],
+  "subjects": [
+   "客户场景示意图（放进玻璃面板里）：仓库与车队、医院走廊、产线与机械臂、写字楼大堂、数据中心机柜等行业场景，抽象或虚焦的人影，不出现真实人物身份",
+   "面板里的产品 / 业务「内容」配图：城市夜景远眺、港口与航线、农田与无人机等宏观场景，作为案例配图",
+   "背景氛围图（只作远层、低对比）：深色舞台雾气、远处的冷色光晕、暗色幕布的柔和渐变",
+   "抽象的材质参考：拉丝金属、烟色玻璃、哑光深灰石材的小面积纹理"
+  ],
+  "avoid": [
+   "玻璃面板、讲台、Logo 墙、时间轴、光束、尘埃等一切舞台结构，必须由组件库的 3D 道具画",
+   "所有文字、标题、标签、数字、单位，必须用代码在 DOM 层排版",
+   "数据、图表、指标卡、进度条，必须用 DataCard / BigNumber / Timeline3D",
+   "客户 Logo、品牌标志、字标，一律用用户提供的图片，不生成",
+   "真实公司、真实产品界面、真实人物面孔"
+  ],
+  "treatment": "生成图只当「面板里的内容」或远处的氛围层：裁成和面板一样的宽高比，用 ImagePlane 贴进 GlassPanel 的局部坐标（position-z 0.02），文字排在图旁边或图下方，不压在图上。整体降饱和、往冷蓝灰调，压暗高光让它不比面板亮边亮；不加颗粒、不加文字。作氛围底时只放在 Logo 墙更后面、不透明度 ≤ 0.5，不抢光束和面板。"
+ },
+ "transitions": {
+  "default": "beamWipe",
+  "frames": 18,
+  "kinds": {
+   "beamWipe": "一般换镜：一道竖的亮光带从左扫到右，带过的地方露出下一镜，上一镜原地不动直到被盖住",
+   "dimCut": "换段落、换场景：上一镜灭到舞台底色，下一镜从下方升起并带一瞬顶部柔光"
+  }
+ }
+}

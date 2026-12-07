@@ -1,0 +1,38 @@
+{
+ "name": "product-3d",
+ "engines": [
+  "remotion"
+ ],
+ "gen": {
+  "anchors": [
+   "dark photo studio product shot aesthetic, near-black blue-gray gradient backdrop",
+   "soft three-point studio lighting, warm key light, cool blue rim light, gentle falloff",
+   "clean crisp commercial render, no grain, no noise, no text, no logos",
+   "muted cool palette, deep shadows, subtle ground reflection",
+   "minimal composition, generous negative space, out-of-focus background plate",
+   "material close-up: brushed aluminum, matte polymer, frosted glass, textured paper"
+  ],
+  "subjects": [
+   "摄影棚背景氛围图（渐变、柔光、虚焦的远景），只作画布后面的底图，产品仍是 3D",
+   "材质参考与贴图：拉丝金属、磨砂塑料、纸盒纹理、瓶身标签底纹（不含文字）",
+   "屏幕里的\"内容\"占位：抽象壁纸、模糊的界面氛围（用户没给截图时），贴到 screen 上",
+   "盒面 / 卡面 / 瓶身的图案（不含文字和真实品牌），贴到 label 上"
+  ],
+  "avoid": [
+   "产品本体：手机、笔记本、盒子、瓶子、芯片等一律用组件库的参数化模型，不生图",
+   "所有文字、标注、引线、芯片、规格表、大数字，必须用代码排版",
+   "界面截图：用户给的真实截图直接贴屏幕，不要生成假界面",
+   "灯光、阴影、反射、光扫等光效由舞台组件产生，不生图",
+   "真实品牌的产品外观、Logo 和界面"
+  ],
+  "treatment": "生成图只做两件事：一是背景底图——降饱和、压暗高光、往冷蓝灰调，放在 ProductShot 的 CSS 棚位置（深色棚整体亮度 ≤ 25%，白棚 ≥ 85%），不要有清晰的主体和文字；二是贴图——裁成正方形或 9:16，去掉文字，作为 screen（屏幕壁纸）或 label（盒面 / 瓶身图案）传给模型，由材质统一打光。贴图 ≤ 2048，一镜 ≤ 4 张。"
+ },
+ "transitions": {
+  "default": "lightSweep",
+  "frames": 18,
+  "kinds": {
+   "lightSweep": "一般换镜：一道柔光带从左扫到右，带后面上一镜压暗、带前面露出下一镜",
+   "shutter": "换章节、换产品：横向百叶窗逐条展开露出下一镜"
+  }
+ }
+}

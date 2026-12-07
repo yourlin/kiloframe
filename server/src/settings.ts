@@ -1,0 +1,266 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { defaultProfile, type Capability, type EndpointEntry, type ModuleKind, type ProviderKind } from '@kiloframe/shared';
+import { run, now, all } from './db.ts';
+
+export interface AgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface ModuleSettings {
+  /** sagemaker = cloud async inference (production); mock = offline demo */
+  provider: ProviderKind;
+  endpointName: string;
+  /** S3 prefix, matching the sagemaker/ deploy scripts */
+  prefix: string;
+  /** Expected duration (seconds), only used for estimates when progress is missing */
+  expectedSeconds: number;
+  /** Model version (shared MODEL_VARIANTS id) and instance type chosen in one-click deploy */
+  variantId: string;
+  instanceType: string;
+  /**
+   * All Endpoints of this module (multiple Endpoints, distinguished by profile). When empty, endpointName etc. above
+   * describe the only one. endpointName / variantId / instanceType always mirror the first entry, for legacy
+   * single-Endpoint logic.
+   */
+  endpoints?: EndpointEntry[];
+  /** Max instances this module may run at once (cap on concurrent cold starts across Endpoints), default 1 */
+  maxParallel?: number;
+  /** Minutes an Endpoint stays idle after tasks finish before scaling to 0 (default 1; 0 = off, leave it to AWS autoscaling, about 15–25 minutes) */
+  scaleDownAfterMin?: number;
+}
+
+export interface AppSettings {
+  maxConcurrentTasks: number;
+  modules: Record<ModuleKind, ModuleSettings>;
+  aws: {
+    region: string;
+    profile: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken: string;
+    bucket: string;
+    maxConcurrentInvocations: number;
+    /** Concurrent instances allowed per instance type (overrides the value read from Service Quotas), e.g. { "ml.g7.4xlarge": 3 } */
+    instanceQuotas?: Record<string, number>;
+    /** SageMaker execution role created by one-click prepare */
+    roleArn: string;
+    /** Execution role policy version (output of prepare.py); older versions are updated automatically before deploy */
+    rolePolicyVersion: number;
+  };
+  /** Intermediate results of one-click deploy */
+  deploy: { h3ImageUri: string; images?: Record<string, string>; weights?: Record<string, string> };
+  /** SageMaker Async -> SNS -> SQS, local long polling (outbound only, no open ports) */
+  notifications: { enabled: boolean; queueUrl: string; successTopicArn: string; errorTopicArn: string; browser: boolean };
+  mock: { musicSeconds: number; videoSeconds: number; stepMs: number };
+  hfToken: string;
+  agents: AgentConfig[];
+  agentPresetVersion: number;
+  defaultAgentId: string;
+  autoApproveStudioTools: boolean;
+  agentTimeoutSeconds: number;
+  language: 'zh' | 'en';
+}
+
+/**
+ * ACP adapters launched through npx, pinned to exact versions so a new (or compromised) npm release is never run
+ * automatically. Review the release notes before raising a pin; the agents run with your local user's permissions.
+ */
+export const AGENT_PACKAGES = {
+  claude: '@agentclientprotocol/claude-agent-acp@0.100.0',
+  codex: '@agentclientprotocol/codex-acp@2.5.0',
+  gemini: '@google/gemini-cli@0.67.0',
+} as const;
+
+export const DEFAULT_AGENTS: AgentConfig[] = [
+  { id: 'claude', name: 'Claude Code (ACP)', command: 'npx', args: ['-y', AGENT_PACKAGES.claude], env: {}, enabled: true },
+  { id: 'codex', name: 'Codex (ACP)', command: 'npx', args: ['-y', AGENT_PACKAGES.codex], env: {}, enabled: true },
+  {
+    id: 'gemini',
+    name: 'Gemini CLI (ACP)',
+    command: 'npx',
+    args: ['-y', AGENT_PACKAGES.gemini, '--experimental-acp'],
+    env: {},
+    enabled: true,
+  },
+  // Kiro CLI has a built-in ACP mode; run `kiro-cli login` first (or set KIRO_API_KEY). Studio approves each tool call; --trust-all-tools is not used.
+  { id: 'kiro', name: 'Kiro CLI (ACP)', command: 'kiro-cli', args: ['acp'], env: {}, enabled: true },
+];
+/** Preset version: bump when adding presets; users with saved settings get missing presets added automatically */
+const AGENT_PRESET_VERSION = 3; // 3: npx adapters pinned to exact versions
+
+/** Saved presets still carrying the unpinned npx args of earlier versions are moved to the pinned ones (user-edited args stay). */
+const UNPINNED_ARGS: Record<string, readonly string[]> = {
+  claude: ['-y', '@agentclientprotocol/claude-agent-acp'],
+  codex: ['-y', '@agentclientprotocol/codex-acp'],
+  gemini: ['-y', '@google/gemini-cli', '--experimental-acp'],
+};
+const isUnpinned = (id: string, args: unknown) => {
+  const old = Object.hasOwn(UNPINNED_ARGS, id) ? UNPINNED_ARGS[id] : undefined;
+  return !!old && Array.isArray(args) && args.length === old.length && args.every((s, i) => s === old[i]);
+};
+function pinPresetAgents(agents: AgentConfig[]): AgentConfig[] {
+  return agents.map((a) => {
+    const preset = DEFAULT_AGENTS.find((d) => d.id === a.id);
+    return preset && a.command === 'npx' && isUnpinned(a.id, a.args) ? { ...a, args: [...preset.args] } : a;
+  });
+}
+
+const DEFAULTS: AppSettings = {
+  maxConcurrentTasks: 4,
+  modules: {
+    image: { provider: 'mock', endpointName: '', prefix: 'image', expectedSeconds: 60, variantId: '', instanceType: '' },
+    video: { provider: 'mock', endpointName: '', prefix: 'video', expectedSeconds: 900, variantId: '', instanceType: '' },
+    music: { provider: 'mock', endpointName: '', prefix: 'music', expectedSeconds: 180, variantId: '', instanceType: '' },
+  },
+  aws: {
+    region: process.env.AWS_REGION ?? 'us-west-2',
+    profile: '',
+    accessKeyId: '',
+    secretAccessKey: '',
+    sessionToken: '',
+    bucket: '',
+    maxConcurrentInvocations: 4,
+    roleArn: '',
+    rolePolicyVersion: 0,
+  },
+  deploy: { h3ImageUri: '' },
+  notifications: { enabled: false, queueUrl: '', successTopicArn: '', errorTopicArn: '', browser: true },
+  mock: { musicSeconds: 24, videoSeconds: 6, stepMs: 110 },
+  hfToken: '',
+  agents: DEFAULT_AGENTS,
+  agentPresetVersion: AGENT_PRESET_VERSION,
+  defaultAgentId: 'claude',
+  autoApproveStudioTools: true,
+  agentTimeoutSeconds: 600,
+  language: 'zh',
+};
+
+const SECRET_PATHS = ['aws.secretAccessKey', 'aws.sessionToken', 'aws.accessKeyId', 'hfToken'] as const;
+const MASK = '••••••';
+
+function deepMerge<T>(base: T, patch: unknown): T {
+  if (patch === undefined) return base;
+  if (Array.isArray(base) || typeof base !== 'object' || base === null) return patch as T;
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return base;
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(patch as Record<string, unknown>)) out[k] = k in out ? deepMerge(out[k], v) : v;
+  return out as T;
+}
+
+/** True if a settings patch would leave access keys without a session token (long-lived keys are not accepted). */
+export function longLivedKeysIn(patch: { aws?: Partial<AppSettings['aws']> }): boolean {
+  const cur = getSettings().aws;
+  const inAws = (patch.aws ?? {}) as Record<string, unknown>;
+  const pick = (k: 'accessKeyId' | 'secretAccessKey' | 'sessionToken') =>
+    inAws[k] === undefined || inAws[k] === MASK ? cur[k] : String(inAws[k] ?? '');
+  return !!(pick('accessKeyId') && pick('secretAccessKey') && !pick('sessionToken'));
+}
+
+export function getSettings(): AppSettings {
+  let s = structuredClone(DEFAULTS);
+  for (const row of all<{ key: string; value: string }>('SELECT key, value FROM settings')) {
+    if (!(row.key in DEFAULTS)) continue;
+    try {
+      s = deepMerge(s, { [row.key]: JSON.parse(row.value) });
+    } catch {
+      /* ignore corrupt row */
+    }
+  }
+  s.agents = pinPresetAgents(s.agents);
+  return s;
+}
+const LEGACY_CAPS: Record<string, Capability[]> = { 'video-plus': ['generate', 'upscale'], image: ['generate', 'upscale'] };
+/** A module's Endpoint list (compatible with the old single-Endpoint config) */
+export function moduleEndpoints(m: ModuleKind, s: AppSettings = getSettings()): EndpointEntry[] {
+  const mod = s.modules[m];
+  // Profiles were extended later: old Endpoints without recorded capabilities get what their image actually had then (video-plus before lip-sync, image before cutout).
+  if (mod.endpoints?.length)
+    return mod.endpoints
+      .filter((e) => e?.endpointName)
+      .map((e) => (!e.capabilities && LEGACY_CAPS[e.profile] ? { ...e, capabilities: LEGACY_CAPS[e.profile] } : e));
+  const profile = defaultProfile(m);
+  return mod.endpointName
+    ? [
+        {
+          endpointName: mod.endpointName,
+          profile,
+          variantId: mod.variantId,
+          instanceType: mod.instanceType,
+          capabilities: LEGACY_CAPS[profile],
+        },
+      ]
+    : [];
+}
+/** Write back the Endpoint list and sync the primary-Endpoint fields and provider */
+export function endpointsPatch(m: ModuleKind, list: EndpointEntry[], s: AppSettings = getSettings()) {
+  const first = list[0];
+  return {
+    ...s.modules[m],
+    endpoints: list,
+    endpointName: first?.endpointName ?? '',
+    variantId: first?.variantId ?? '',
+    instanceType: first?.instanceType ?? '',
+    provider: (first ? 'sagemaker' : 'mock') as ProviderKind,
+  };
+}
+
+export function getSetting<K extends keyof AppSettings>(k: K): AppSettings[K] {
+  return getSettings()[k];
+}
+
+const getPath = (o: any, p: string) => p.split('.').reduce((a, k) => a?.[k], o);
+const setPath = (o: any, p: string, v: unknown) => {
+  const keys = p.split('.');
+  let cur = o;
+  for (const k of keys.slice(0, -1)) cur = cur[k] ??= {};
+  cur[keys.at(-1)!] = v;
+};
+
+/** Settings returned to the browser: secrets show only the last 4 characters. */
+export function publicSettings() {
+  const s = getSettings() as any;
+  for (const p of SECRET_PATHS) {
+    const v = getPath(s, p) as string;
+    setPath(s, p, v ? `${MASK}${v.slice(-4)}` : '');
+  }
+  s.hfTokenFileDetected = fs.existsSync(path.join(os.homedir(), '.cache', 'huggingface', 'token'));
+  return s;
+}
+
+export function updateSettings(patch: Partial<AppSettings>) {
+  const current = getSettings();
+  const p = structuredClone(patch) as any;
+  for (const sp of SECRET_PATHS) {
+    const v = getPath(p, sp);
+    if (typeof v === 'string' && v.startsWith(MASK)) setPath(p, sp, getPath(current, sp));
+  }
+  const next = deepMerge(current, p);
+  for (const [k, v] of Object.entries(next)) {
+    run(
+      'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+      k,
+      JSON.stringify(v),
+      now(),
+    );
+  }
+  return next;
+}
+
+/** HF token: SQLite settings -> env var -> local huggingface-hub token file */
+export function resolveHfToken(): string | undefined {
+  const s = getSettings();
+  if (s.hfToken) return s.hfToken;
+  if (process.env.HF_TOKEN) return process.env.HF_TOKEN;
+  try {
+    return fs.readFileSync(path.join(os.homedir(), '.cache', 'huggingface', 'token'), 'utf8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}

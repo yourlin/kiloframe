@@ -1,0 +1,49 @@
+{
+  "name": "server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p .",
+    "reset-password": "tsx src/cli/reset-password.ts",
+    "test": "tsx --test test/*.test.ts",
+    "test:motion": "tsx src/cli/motion-test.ts",
+    "test:model3d": "tsx src/cli/model3d-test.ts",
+    "test:fonts": "tsx src/cli/fonts-test.ts",
+    "test:music": "tsx src/cli/music-test.ts",
+    "muser:update": "tsx src/cli/muser-update.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.2.0",
+    "@aws-sdk/client-application-auto-scaling": "3.1161.0",
+    "@aws-sdk/client-cloudwatch": "3.1161.0",
+    "@aws-sdk/client-polly": "3.1184.0",
+    "@aws-sdk/client-s3": "3.1161.0",
+    "@aws-sdk/client-sagemaker": "3.1161.0",
+    "@aws-sdk/client-sagemaker-runtime": "3.1161.0",
+    "@aws-sdk/client-service-quotas": "3.1161.0",
+    "@aws-sdk/client-sqs": "3.1161.0",
+    "@aws-sdk/client-sts": "3.1161.0",
+    "@aws-sdk/credential-providers": "3.1161.0",
+    "@aws-sdk/s3-request-presigner": "3.1161.0",
+    "@fastify/cookie": "11.1.5",
+    "@fastify/multipart": "10.1.6",
+    "@fastify/static": "10.1.8",
+    "@kiloframe/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@mozilla/readability": "0.6.0",
+    "@smithy/shared-ini-file-loader": "4.7.2",
+    "fastify": "5.12.7",
+    "linkedom": "0.18.15",
+    "tsx": "4.23.15",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  }
+}

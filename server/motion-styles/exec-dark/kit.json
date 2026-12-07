@@ -1,0 +1,34 @@
+{
+ "name": "exec-dark",
+ "engines": ["remotion"],
+ "gen": {
+  "anchors": [
+   "cinematic editorial photograph, modern tech company office",
+   "warm amber practical lights against deep teal-blue shadows",
+   "shallow depth of field, 35mm lens, realistic, subtle film grain",
+   "premium corporate documentary look, lots of negative space",
+   "East Asian professionals seen from behind, hands only, or as distant silhouettes, no faces",
+   "no text, no letters, no logos, no watermark"
+  ],
+  "subjects": [
+   "每镜一张办公场景照片底板（role: plate）：夜里的开放办公区、过肩看手机的人、递文件夹的手、俯拍的扁平工位区、牛顿摆、走廊尽头的两扇门、打字的手和模糊的仪表盘、白板前的背影、便签墙、日出窗边的空椅",
+   "人物只给背影、手和远处的剪影，不出现可识别的人脸"
+  ],
+  "avoid": [
+   "Kicker、大数字、点阵、圆环、卡片、门牌文字、漏斗、进度条等版式元素，必须由组件库在 DOM 层画",
+   "所有文字、标签、数字、单位，一律代码排版",
+   "品牌 Logo、真实公司、真实产品界面、真实人物面孔",
+   "白底、霓虹、HUD、插画风格的图，和深色舞台不搭"
+  ],
+  "treatment": "生成图只作底板：放进 Plate，亮度 0.42～0.62、饱和 82%、叠冷暖色调，再盖一层方向性的渐进蒙版（内容侧 90% → 照片侧 25%），整镜 1.09 → 1.0 慢推；内容只占一侧，照片主体露在另一侧、清楚可见。一镜一张；相邻讲同一件事的镜头复用同一张。"
+ },
+ "transitions": {
+  "default": "softFade",
+  "frames": 9,
+  "generic": false,
+  "kinds": {
+   "softFade": "一般换镜：下一镜在上一镜之上 0.3 秒叠化；上一镜不动",
+   "chapterDip": "章节第一镜：上一镜压到近黑，下一镜从近黑里出来，接着由镜内的 ChapterCard 压暗 1.5 秒并打出居中大标题"
+  }
+ }
+}

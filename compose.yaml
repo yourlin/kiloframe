@@ -1,0 +1,25 @@
+# Kiloframe in a container:  docker compose up --build  → http://localhost:8787
+#
+# Security: the port is published on 127.0.0.1 only (never "8787:8787", which would listen on all interfaces).
+# AWS credentials come from your ~/.aws (read-only mount) or environment variables — nothing is baked into the image.
+services:
+  kiloframe:
+    build: .
+    image: kiloframe:local
+    ports:
+      - '127.0.0.1:${KILOFRAME_PORT:-8787}:8787'
+    volumes:
+      - kiloframe-data:/app/data
+      - ${HOME}/.aws:/home/node/.aws:ro
+      # optional: your own model config (restricted-licence models you are entitled to use)
+      # - ./config/models.local.yaml:/app/config/models.local.yaml:ro
+    environment:
+      AWS_PROFILE: ${AWS_PROFILE:-}
+      AWS_REGION: ${AWS_REGION:-}
+      # optional Hugging Face token for gated repos (or set it in Settings → Execution & model resources)
+      HF_TOKEN: ${HF_TOKEN:-}
+      # the studio checks the Host header; allow the host port you published
+      KILOFRAME_ALLOWED_HOSTS: localhost:${KILOFRAME_PORT:-8787},127.0.0.1:${KILOFRAME_PORT:-8787}
+    restart: unless-stopped
+volumes:
+  kiloframe-data:

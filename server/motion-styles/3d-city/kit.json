@@ -1,0 +1,14 @@
+{
+  "name": "city-3d",
+  "engines": [
+    "remotion"
+  ],
+  "transitions": {
+    "default": "cyanSweep",
+    "frames": 18,
+    "kinds": {
+      "cyanSweep": "一般换镜：一道竖的青色亮带从左扫到右，带过的地方露出下一镜，上一镜原地不动直到被盖住",
+      "nightDip": "换段落、换场景：上一镜灭到夜空底色，下一镜从下方升起并带一瞬顶部暖光"
+    }
+  }
+}

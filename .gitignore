@@ -1,0 +1,63 @@
+# ---- Dependencies and build output ----
+node_modules/
+.pnpm-store/
+web/dist/
+dist/
+*.tsbuildinfo
+.vite/
+coverage/
+
+# ---- Local data (SQLite, generated media, agent workspaces) ----
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# ---- Secrets and local environment ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+# The Hugging Face token belongs in ~/.cache/huggingface/token or the studio settings; never commit it
+**/huggingface/token
+
+# ---- Downloaded third-party prompt material (not part of the repository) ----
+server/prompts/
+
+# ---- SageMaker / Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+sagemaker/build/
+sagemaker/**/model.tar.gz
+sagemaker/**/*.whl
+sagemaker/**/payload_*.json
+
+# ---- Logs and OS files ----
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+
+# ---- Editors ----
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+
+# ---- Local model configuration (models you add yourself; format: config/models.example.yaml) ----
+config/models.local.yaml
+config/*.local.yaml
+# ---- Files downloaded from Hugging Face at deploy time (not source, not distributed with the repository) ----
+sagemaker/code/*.whl
+
+# Local test outputs and screen recordings
+recordings/

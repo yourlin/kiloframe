@@ -1,0 +1,146 @@
+# Kiloframe model configuration — example (ships with the code)
+#
+# The built-in model catalogue only contains models whose licences let them ship with this sample
+# (Apache-2.0 / MIT and similar; see docs/models.md). To use other models, copy this file to
+# config/models.local.yaml (listed in .gitignore, never committed) and edit it, or point the environment variable
+# KILOFRAME_MODELS_FILE at one or more comma-separated files. The server reads them at startup and merges them into
+# the catalogue; entries with the same id (profiles, variants, imageModels) or family (guides) replace the built-in
+# ones. Invalid entries are skipped and the reason is printed in the server log.
+#
+# ⚠ You are responsible for the licence of every model you add here (the `license` field): whether commercial use is
+#   allowed and whether there are any region, revenue or purpose restrictions.
+#
+# Four top-level sections, all optional:
+#
+# profiles — capability combinations = one endpoint card in Settings → Model deployments.
+#   id            unique id
+#   module        image | video | music
+#   title, note   { zh, en } text shown on the card (note is optional)
+#   capabilities  what the endpoint offers. The tags come from inference code in the runtime image, not from the model,
+#                 so only these are allowed: generate, upscale, lipsync, tts, asr, cutout, separate, wan, avatar, score
+#   families      (optional) model families (variant `family`) this profile can deploy; omitted = any of the module
+#   flavor        (optional) runtime image: image | video | video-plus | avatar | music (if an optional
+#                 sagemaker/extensions/ directory is present, flavors it registers are accepted too). It overrides the
+#                 variant's deploy.flavor.
+#   available     (optional, default true) false shows the card but disables it
+#
+# variants — deployable model versions ("model version" in the deployment wizard).
+#   Required: id, module, family, model, title { zh, en }, note { zh, en }, vramGB, gpus, ramGB, quality.
+#   To be deployable, the variant's family must be accepted by a profile, and its runtime must be one the image can run
+#   (for example the sd.cpp runtime runs GGUF builds of Wan2.2). A brand-new architecture needs inference code;
+#   configuration alone is not enough.
+#   family            model family; versions of one model (original / quantised) share a family and are compared within it
+#   model             the model name shown in the UI (free text)
+#   quant             bf16 | fp8 | int8 | nf4 | gguf-q2 | gguf-q4 | gguf-q8 (display and FP8 architecture hints)
+#   runtime           inference runtime in the image: diffusers (image) | sdcpp (video) | avatar | ace-step (music)
+#   vramGB, gpus,     VRAM per GPU, minimum GPU count and host RAM; the wizard picks the cheapest instance that fits
+#   ramGB
+#   archs             (optional) allowed GPU architectures: ampere | ada | hopper | blackwell
+#   instanceFamilies  (optional) only deploy on these instance families, e.g. [g7, g7e]
+#   quality           1–5, relative to the original model (used to recommend a version within a family)
+#   useCase, limits   (optional) { zh, en } when to choose this version / its limits
+#   maxShortEdge      (optional, video) highest native short edge in pixels; higher resolutions need upscaling
+#   experimental      (optional) true marks the version as experimental
+#   deployArgs        (optional) extra arguments for the module's deployment script (sagemaker/<module>/deploy_*.py)
+#   license           { id, name?, url?, commercial? } — commercial: true | false | restricted. Strongly recommended:
+#                     the server warns when it is missing and the UI asks users to check it.
+#   capabilities      (optional) capabilities this version's runtime offers on top of its profile, e.g. [score]
+#                     for a music runtime with score planning (the "score planning" node needs it; the runtime's /ping
+#                     reports it too). No bundled runtime provides `score`: it needs a runtime of your own, for
+#                     example from an optional sagemaker/extensions/ directory, if present.
+#   deploy            { flavor, weightsKey } — runtime image (same values as profiles.flavor) and the name of the S3
+#                     weights cache directory (lowercase letters, digits and '-'; must not reuse a built-in key).
+#                     Recommended whenever `weights` is set.
+#   weights           where to get the weights from (staged to your S3 bucket before the first deployment):
+#     prefix          (optional) S3 prefix image | video | music; defaults to the module
+#     gatedHint       (optional) message shown when Hugging Face refuses the download, e.g. "accept the licence on the
+#                     model page first"
+#     sources         one or more Hugging Face repositories:
+#       repo          repository id (required)
+#       revision      commit SHA or branch — use the full 40-character SHA so every deployment gets the same weights
+#                     (the server warns otherwise)
+#       subdir        (optional) sub-directory under the weights directory (default: the root)
+#       files         (optional) exact file names (may include a path inside the repo; they land flat)
+#       allow, ignore (optional) glob patterns to include / exclude instead of `files`
+#
+# imageModels — options in the image node's model dropdown (served by the image endpoint, loaded with diffusers).
+#   Required: id (Hugging Face repo id), name. Optional: license (text), default (true = put it first and make it the
+#   default for new image nodes), steps (default 30), guidance (null = model default), maxEdge (default 1536),
+#   supportsEdit (default false), note { zh, en },
+#   pipeline          diffusers pipeline class for models the runtime has no built-in preset for, e.g. DiffusionPipeline
+#                     or a specific *Pipeline class name
+#   modular           true = load with diffusers ModularPipeline (same as pipeline: ModularPipeline)
+#
+# guides — prompt-writing guidance for a model family, used by the agent (get_guide) and the video director node.
+#   Required: family, module, title. Optional: text (short notes merged into get_guide),
+#   director { text?, file?, refText?, refFile? } — how the video director writes prompts for this family; file /
+#   refFile are paths relative to the repository root (no '..') and take precedence over text / refText when present;
+#   ref* is used in multi-reference mode.
+#
+# The example below adds a Wan2.2 A14B Q4_K_M quantisation (Apache-2.0) to the video module as its own profile.
+# Commented-out templates for imageModels and guides follow at the end.
+profiles:
+  - id: video-wan-q4
+    module: video
+    title: { zh: 视频 · Wan2.2 Q4（省显存）, en: Video · Wan2.2 Q4 (lean) }
+    note:
+      zh: 'Wan2.2 A14B 的 Q4_K_M 量化版，权重约 45 GB；带超分、对口型、配音、语音识别、音源分离'
+      en: 'Wan2.2 A14B Q4_K_M (~45 GB weights) with upscale, lip-sync, speech, transcription and stem separation'
+    capabilities: [wan, upscale, lipsync, tts, asr, separate]
+    families: [wan]
+    flavor: video-plus
+variants:
+  - id: wan22-a14b-q4km
+    family: wan
+    module: video
+    model: QuantStack/Wan2.2-T2V-A14B-GGUF + Wan2.2-I2V-A14B-GGUF (Q4_K_M)
+    quant: gguf-q4
+    runtime: sdcpp
+    vramGB: 16
+    gpus: 1
+    ramGB: 64
+    instanceFamilies: [g7, g7e]
+    quality: 3
+    title: { zh: Wan2.2 A14B · GGUF Q4_K_M, en: Wan2.2 A14B · GGUF Q4_K_M }
+    note: { zh: 权重比 Q8 少约三分之一，画质略降；Apache-2.0, en: 'About a third smaller than Q8, slightly lower quality; Apache-2.0' }
+    limits: { zh: 16 fps，单段 ≤5 秒（81 帧），无原生音频, en: '16 fps, ≤5 s (81 frames) per clip, no native audio' }
+    maxShortEdge: 720
+    deployArgs: [--runtime, sdcpp, --video-model, wan22, --gguf-quant, Q4_K_M]
+    license: { id: apache-2.0, name: Apache License 2.0, url: https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF, commercial: true }
+    deploy: { flavor: video-plus, weightsKey: wan22-a14b-q4km }
+    weights:
+      prefix: video
+      sources:
+        - repo: QuantStack/Wan2.2-T2V-A14B-GGUF
+          revision: 73eafba53a1a8f29254e4c77f92e74ea27d7cd6f
+          files: [Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf, Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf]
+        - repo: QuantStack/Wan2.2-I2V-A14B-GGUF
+          revision: 6c6717459277b9cd1f72579d78a0fd62a79e57dc
+          files: [Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf, Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf]
+        - repo: city96/umt5-xxl-encoder-gguf
+          revision: b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7
+          files: [umt5-xxl-encoder-Q8_0.gguf]
+        - repo: Comfy-Org/Wan_2.1_ComfyUI_repackaged # name used by the built-in key; the Hub may redirect it
+          revision: 123acf1cc74bccbb9bfff8ac1ee72edc08c2341d
+          files: [wan_2.1_vae.safetensors]
+
+# imageModels:
+#   - id: your-org/your-diffusers-model        # Hugging Face repo id, loaded by the image endpoint
+#     name: My image model
+#     license: Apache-2.0
+#     default: false
+#     steps: 28
+#     guidance: 4.0
+#     maxEdge: 1536
+#     supportsEdit: false
+#     pipeline: DiffusionPipeline              # or a specific diffusers *Pipeline class
+#     # modular: true                          # load with diffusers ModularPipeline instead
+#     note: { zh: 我的模型, en: My model }
+#
+# guides:
+#   - family: wan                              # replaces the built-in guide of this family
+#     module: video
+#     title: Wan2.2 A14B (house style)
+#     text: 'Text-to-video / image-to-video, ≤5 s per clip, 16 fps, 480p / 720p, no audio.'
+#     director:
+#       file: config/guides/wan-director.md    # relative to the repository root

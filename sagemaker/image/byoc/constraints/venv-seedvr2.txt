@@ -1,0 +1,7 @@
+# Locked by infra/lock_deps.py from kiloframe-image-build:e38798c4-168a-4b4f-970e-43714fd26a14 — do not edit by hand
+antlr4-python3-runtime==4.9.3
+gguf==0.19.0
+omegaconf==2.3.0
+opencv-python-headless==4.11.0.86
+pip==26.3
+rotary-embedding-torch==0.9.2

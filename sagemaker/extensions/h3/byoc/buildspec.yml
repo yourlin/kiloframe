@@ -1,0 +1,19 @@
+# CodeBuild project (privileged mode, large compute). Source root = sagemaker/ layout
+# (infra/build_image.py --flavor h3-sglang uploads common/studio_runtime.py, extensions/h3/h3_runner.py, extensions/h3/byoc/*).
+# Env vars: IMAGE_REPO (default kiloframe-h3-sglang), IMAGE_TAG (default latest), SGLANG_IMAGE (optional pin).
+version: 0.2
+phases:
+  pre_build:
+    commands:
+      - ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - IMAGE_REPO=${IMAGE_REPO:-kiloframe-h3-sglang}; IMAGE_TAG=${IMAGE_TAG:-latest}
+      - REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+      - aws ecr describe-repositories --repository-names $IMAGE_REPO >/dev/null 2>&1 || aws ecr create-repository --repository-name $IMAGE_REPO --image-scanning-configuration scanOnPush=true
+      - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+  build:
+    commands:
+      - docker build -f extensions/h3/byoc/Dockerfile ${SGLANG_IMAGE:+--build-arg SGLANG_IMAGE=$SGLANG_IMAGE} -t $REGISTRY/$IMAGE_REPO:$IMAGE_TAG .
+  post_build:
+    commands:
+      - docker push $REGISTRY/$IMAGE_REPO:$IMAGE_TAG
+      - echo "IMAGE_URI=$REGISTRY/$IMAGE_REPO:$IMAGE_TAG"

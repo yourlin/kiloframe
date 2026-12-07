@@ -1,0 +1,10 @@
+node_modules
+**/dist
+data
+pnpm-lock.yaml
+server/prompts
+sagemaker/notebooks/*.ipynb
+*.png
+*.svg
+scripts/motion-p0
+server/motion-styles
