@@ -1,10 +1,10 @@
 import type * as acp from '@agentclientprotocol/sdk';
-import type { ActiveSession } from '@agentclientprotocol/sdk';
 import { randomUUID } from 'node:crypto';
 import { all, get, run, now, uid, json } from '../db.ts';
 import { emit } from '../events.ts';
 import { getSettings } from '../settings.ts';
-import { AgentProcess, resolveAgent, runTurn, workspaceDir, isStudioTool, pickOption, revokeToolToken } from './manager.ts';
+import { resolveAgent, runTurn, workspaceDir, isStudioTool, pickOption, revokeToolToken } from './manager.ts';
+import { createAgentRunner, type AgentRunner, type TurnSession } from './runner.ts';
 import { estimateCost, estimateGraph, projectBudget } from '../cost.ts';
 import { reusable } from '../reuse.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
@@ -42,8 +42,8 @@ export const messageView = (m: MessageRow) => ({
 });
 
 interface Live {
-  proc: AgentProcess;
-  session: ActiveSession;
+  proc: AgentRunner;
+  session: TurnSession;
   token?: string;
   busy: boolean;
   idleTimer?: NodeJS.Timeout;
@@ -82,7 +82,7 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
   const p = (async () => {
     const agent = resolveAgent(chat.agent_id ?? undefined);
     const pendingPermissions: Live['pendingPermissions'] = new Map();
-    const proc = new AgentProcess(agent, workspaceDir(chat.project_id), async (req) => {
+    const decide = async (req: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> => {
       // Manual mode: costly tools (generation / running a workflow) need the user's approval every time, with a cost estimate attached
       const fresh = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chat.id) ?? chat;
       // The budget request is itself the approval dialog (shown by the Studio): never ask about calling it
@@ -134,7 +134,8 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
           },
         });
       });
-    });
+    };
+    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id });
     await proc.start();
     const { session, token } = await proc.newSession({
       userId: chat.user_id,
@@ -167,7 +168,7 @@ export function closeLive(chatId: string) {
   if (!l) return;
   live.delete(chatId);
   clearTimeout(l.idleTimer);
-  if (l.token) revokeToolToken(l.token);
+  if (l.token) revokeToolToken(l.token).catch(() => {});
   l.proc.kill();
 }
 

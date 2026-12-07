@@ -21,6 +21,18 @@ export const SAGEMAKER_DIR = path.join(ROOT_DIR, 'sagemaker');
 export const HOST = envVar('HOST') ?? '127.0.0.1';
 export const PORT = Number(envVar('PORT') ?? 8787);
 
+/**
+ * Where the MCP bridge calls the studio API back (KILOFRAME_AGENT_API_URL). Default: this studio on loopback. In the
+ * cloud the agent runs on AgentCore and this is the internal ALB's private name.
+ */
+export function agentApiUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const v = env.KILOFRAME_AGENT_API_URL?.trim();
+  if (!v) return `http://127.0.0.1:${PORT}`;
+  const u = new URL(v);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('KILOFRAME_AGENT_API_URL must be an http(s) URL');
+  return v.replace(/\/+$/, '');
+}
+
 for (const d of [DATA_DIR, ASSETS_DIR, WORKSPACES_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
 if (!fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB))
   for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(LEGACY_DB + ext)) fs.renameSync(LEGACY_DB + ext, DB_PATH + ext);

@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,33 +7,16 @@ import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import type { ActiveSession, ClientConnection } from '@agentclientprotocol/sdk';
 import { getSettings, type AgentConfig } from '../settings.ts';
-import { PORT, WORKSPACES_DIR } from '../config.ts';
+import { WORKSPACES_DIR, agentApiUrl } from '../config.ts';
+import { issueToolToken, type ToolScope } from './tokens.ts';
+import type { AgentRunner, TurnSession } from './runner.ts';
 
 export const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'mcp', 'bridge.mjs');
+/** Code animation tools (./motion, not in the public sample) */
+export const hasMotion = () => fs.existsSync(path.join(import.meta.dirname, '..', 'motion', 'agent.ts'));
 
-// ---------------- capability tokens for the MCP bridge ----------------
-export interface ToolScope {
-  userId: string;
-  projectId: string;
-  chatId?: string;
-  workflowId?: string;
-}
-const toolTokens = new Map<string, ToolScope & { expires: number }>();
-export function issueToolToken(scope: ToolScope): string {
-  const t = randomBytes(32).toString('base64url');
-  toolTokens.set(t, { ...scope, expires: Date.now() + 24 * 3600_000 });
-  return t;
-}
-export function scopeFromToolToken(t: string | undefined): ToolScope | undefined {
-  if (!t) return undefined;
-  const s = toolTokens.get(t);
-  if (!s || s.expires < Date.now()) {
-    if (s) toolTokens.delete(t);
-    return undefined;
-  }
-  return s;
-}
-export const revokeToolToken = (t: string) => toolTokens.delete(t);
+// Capability tokens for the MCP bridge live in tokens.ts (hashed, memory or DynamoDB)
+export { issueToolToken, scopeFromToolToken, revokeToolToken, type ToolScope } from './tokens.ts';
 
 /** Also search common install dirs beyond PATH (e.g. kiro-cli installs to ~/.local/bin by default); if not found, return as-is and let spawn report the error. */
 export function resolveCommand(cmd: string): string {
@@ -95,7 +77,7 @@ export function agentBaseEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
   return Object.fromEntries(Object.entries(env).filter(([k]) => !SESSION_VARS.test(k)));
 }
 
-export class AgentProcess {
+export class AgentProcess implements AgentRunner {
   proc!: ChildProcess;
   conn!: ClientConnection;
   init!: acp.InitializeResponse;
@@ -186,16 +168,15 @@ export class AgentProcess {
     const mcpServers: acp.McpServer[] = [];
     let token: string | undefined;
     if (scope) {
-      token = issueToolToken(scope);
+      token = await issueToolToken(scope);
       mcpServers.push({
         name: 'kiloframe',
         command: process.execPath,
         args: [BRIDGE],
         env: [
-          { name: 'KILOFRAME_API', value: `http://127.0.0.1:${PORT}` },
+          { name: 'KILOFRAME_API', value: agentApiUrl() },
           { name: 'KILOFRAME_AGENT_TOKEN', value: token },
-          // Code animation tools (./motion, not in the public sample)
-          ...(fs.existsSync(path.join(import.meta.dirname, '..', 'motion', 'agent.ts')) ? [{ name: 'KILOFRAME_MOTION', value: '1' }] : []),
+          ...(hasMotion() ? [{ name: 'KILOFRAME_MOTION', value: '1' }] : []),
         ],
       });
     }
@@ -235,7 +216,7 @@ const TOOL_IDLE_MS = 60 * 60_000;
  * `timeoutMs` is how long the agent may go quiet, not the whole turn: a turn that keeps working (making a film is many
  * tool calls over tens of minutes) never times out; while one of its tool calls runs, the quiet limit is TOOL_IDLE_MS.
  */
-export async function runTurn(session: ActiveSession, prompt: string, sink: TurnSink, timeoutMs: number, signal?: AbortSignal) {
+export async function runTurn(session: TurnSession, prompt: string, sink: TurnSink, timeoutMs: number, signal?: AbortSignal) {
   const done = session.prompt(prompt);
   done.catch(() => {});
   const running = new Set<string>();

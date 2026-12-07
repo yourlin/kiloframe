@@ -21,6 +21,11 @@ test('npx presets carry an exact version', () => {
   }
 });
 
+test('the AgentCore container installs the same pinned Claude Code adapter', () => {
+  const dockerfile = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'agentcore', 'Dockerfile'), 'utf8');
+  assert.match(dockerfile, new RegExp(`^ARG CLAUDE_AGENT_ACP=${AGENT_PACKAGES.claude.replace(/[.@/]/g, '\\$&')}$`, 'm'));
+});
+
 test('saved unpinned presets are upgraded; user-edited args stay', () => {
   const saved = [
     {

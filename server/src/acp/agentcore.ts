@@ -1,0 +1,225 @@
+// AgentRunner on Amazon Bedrock AgentCore Runtime. The agent CLI runs in the container of agentcore/ (an ACP client
+// that spawns it); every call here is one InvokeAgentRuntime request on the chat's runtime session, and the container
+// answers with NDJSON (one JSON object per line). Protocol, as the container implements it (agentcore/src/server.ts):
+//
+//   {type:'start', mcp?:{api, token, motion?}}  → {type:'started', sessionId, init}
+//   {type:'prompt', prompt}                     → {type:'update', notification}* {type:'permission', requestId, request}*
+//                                                 then {type:'stop', stopReason}
+//   {type:'permission', requestId, response}    → {type:'ok'}   (answer to a permission line of the open prompt)
+//   {type:'cancel'}                             → {type:'ok'}   (the open prompt then stops with "cancelled")
+//   {type:'close'}                              → {type:'ok'}
+//   any request may instead answer {type:'error', message, exited?, stderr?}
+//
+// Permission requests are decided here, by the studio's approval logic (costly tools still need the user's approval in
+// the studio), and the answer goes back as a separate invocation on the same runtime session.
+import { createHash } from 'node:crypto';
+import type * as acp from '@agentclientprotocol/sdk';
+import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
+import type { AgentConfig } from '../settings.ts';
+import { agentApiUrl } from '../config.ts';
+import { hasMotion, type PermissionDecider } from './manager.ts';
+import type { AgentRunner, TurnSession } from './runner.ts';
+import { issueToolToken, type ToolScope } from './tokens.ts';
+
+/** The one SDK call this runner makes; the real client or a fake in tests */
+export type AgentCoreSend = Pick<BedrockAgentCoreClient, 'send'>;
+
+export interface AgentCoreOptions {
+  runtimeArn: string;
+  /** Endpoint qualifier; AgentCore uses DEFAULT when unset */
+  qualifier?: string;
+  chatId: string;
+  decide: PermissionDecider;
+  client?: AgentCoreSend;
+  /** Bridge callback URL handed to the container (default: agentApiUrl()) */
+  apiUrl?: string;
+}
+
+/** Container line types (see the header) */
+type Line =
+  | { type: 'started'; sessionId: string; init?: acp.InitializeResponse }
+  | { type: 'update'; notification: acp.SessionNotification }
+  | { type: 'permission'; requestId: string; request: acp.RequestPermissionRequest }
+  | { type: 'stop'; stopReason: acp.StopReason }
+  | { type: 'ok' }
+  | { type: 'error'; message: string; exited?: boolean; stderr?: string };
+
+/**
+ * Runtime session id of a chat: the same chat always lands on the same session (AgentCore wants 33+ characters).
+ * shortcut: one session per chat for the runtime's lifetime; add a generation suffix if a closed chat must get a fresh microVM.
+ */
+export function runtimeSessionIdOf(chatId: string) {
+  return `kiloframe-chat-${createHash('sha256').update(chatId).digest('hex').slice(0, 40)}`;
+}
+
+const regionOfArn = (arn: string) => /^arn:[^:]+:bedrock-agentcore:([^:]+):/.exec(arn)?.[1];
+
+/** Unbounded queue of a turn's messages, read one at a time by nextUpdate() */
+class MessageQueue {
+  private items: acp.ActiveSessionMessage[] = [];
+  private waiters: { resolve: (m: acp.ActiveSessionMessage) => void; reject: (e: Error) => void }[] = [];
+  private error?: Error;
+  push(m: acp.ActiveSessionMessage) {
+    const w = this.waiters.shift();
+    if (w) w.resolve(m);
+    else this.items.push(m);
+  }
+  fail(e: Error) {
+    this.error = e;
+    for (const w of this.waiters.splice(0)) w.reject(e);
+  }
+  reset() {
+    this.error = undefined;
+  }
+  next(): Promise<acp.ActiveSessionMessage> {
+    const m = this.items.shift();
+    if (m) return Promise.resolve(m);
+    if (this.error) return Promise.reject(this.error);
+    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+  }
+}
+
+class AgentCoreSession implements TurnSession {
+  private readonly queue = new MessageQueue();
+  constructor(
+    readonly sessionId: string,
+    private readonly runner: AgentCoreRunner,
+  ) {}
+
+  nextUpdate() {
+    return this.queue.next();
+  }
+
+  async prompt(text: string): Promise<acp.PromptResponse> {
+    this.queue.reset();
+    try {
+      for await (const line of this.runner.invoke({ type: 'prompt', prompt: text })) {
+        if (line.type === 'update')
+          this.queue.push({ kind: 'session_update', notification: line.notification, update: line.notification.update });
+        else if (line.type === 'permission') this.runner.answerPermission(line.requestId, line.request);
+        else if (line.type === 'stop') {
+          const response = { stopReason: line.stopReason };
+          this.queue.push({ kind: 'stop', response, stopReason: line.stopReason });
+          return response;
+        }
+      }
+      throw new Error('AgentCore stream ended before the turn stopped');
+    } catch (e) {
+      this.queue.fail(e as Error);
+      throw e;
+    }
+  }
+}
+
+export class AgentCoreRunner implements AgentRunner {
+  init?: acp.InitializeResponse;
+  stderr: string[] = [];
+  closed = false;
+  readonly runtimeSessionId: string;
+  private readonly client: AgentCoreSend;
+  private readonly aborts = new Set<AbortController>();
+
+  constructor(
+    readonly agent: AgentConfig,
+    private readonly opts: AgentCoreOptions,
+  ) {
+    this.runtimeSessionId = runtimeSessionIdOf(opts.chatId);
+    this.client = opts.client ?? new BedrockAgentCoreClient({ region: regionOfArn(opts.runtimeArn) });
+  }
+
+  /** Nothing to start here: the container starts the agent on the session's first request (newSession) */
+  async start() {
+    return this;
+  }
+
+  async newSession(scope?: ToolScope): Promise<{ session: TurnSession; token?: string }> {
+    const token = scope ? await issueToolToken(scope) : undefined;
+    const mcp = token ? { api: this.opts.apiUrl ?? agentApiUrl(), token, ...(hasMotion() ? { motion: true } : {}) } : undefined;
+    for await (const line of this.invoke({ type: 'start', ...(mcp ? { mcp } : {}) })) {
+      if (line.type === 'started') {
+        this.init = line.init;
+        return { session: new AgentCoreSession(line.sessionId, this), token };
+      }
+    }
+    throw new Error('AgentCore runtime did not start the agent');
+  }
+
+  async cancel(_sessionId: string) {
+    await this.request({ type: 'cancel' }).catch(() => {});
+  }
+
+  kill() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const a of this.aborts) a.abort();
+    // Best effort: stop the agent in the container; the runtime session itself ends on AgentCore's idle timeout
+    void this.request({ type: 'close' }, true).catch(() => {});
+  }
+
+  /** Decide a permission request with the studio's logic and send the answer back on the same runtime session */
+  answerPermission(requestId: string, request: acp.RequestPermissionRequest) {
+    void (async () => {
+      let response: acp.RequestPermissionResponse;
+      try {
+        response = await this.opts.decide(request);
+      } catch {
+        response = { outcome: { outcome: 'cancelled' } };
+      }
+      await this.request({ type: 'permission', requestId, response });
+    })().catch((e) => this.note(`permission answer failed: ${(e as Error).message}`));
+  }
+
+  /** One request whose answer is a single line */
+  private async request(body: Record<string, unknown>, evenIfClosed = false) {
+    for await (const line of this.invoke(body, evenIfClosed)) if (line.type === 'ok') return;
+  }
+
+  /** One InvokeAgentRuntime call, yielding the container's NDJSON lines; an error line throws */
+  async *invoke(body: Record<string, unknown>, evenIfClosed = false): AsyncGenerator<Line> {
+    if (this.closed && !evenIfClosed) throw new Error('agent closed');
+    const abort = new AbortController();
+    this.aborts.add(abort);
+    try {
+      const out = await this.client.send(
+        new InvokeAgentRuntimeCommand({
+          agentRuntimeArn: this.opts.runtimeArn,
+          qualifier: this.opts.qualifier,
+          runtimeSessionId: this.runtimeSessionId,
+          contentType: 'application/json',
+          accept: 'application/x-ndjson',
+          payload: new TextEncoder().encode(JSON.stringify(body)),
+        }),
+        { abortSignal: abort.signal },
+      );
+      if (!out.response) throw new Error('AgentCore returned no response stream');
+      const decoder = new TextDecoder();
+      let buf = '';
+      const lines = function* (final = false) {
+        const parts = buf.split('\n');
+        buf = final ? '' : parts.pop()!;
+        for (const p of parts) if (p.trim()) yield JSON.parse(p) as Line;
+      };
+      for await (const chunk of out.response as AsyncIterable<Uint8Array>) {
+        buf += decoder.decode(chunk, { stream: true });
+        for (const line of lines()) yield this.check(line);
+      }
+      buf += decoder.decode();
+      for (const line of lines(true)) yield this.check(line);
+    } finally {
+      this.aborts.delete(abort);
+    }
+  }
+
+  private check(line: Line): Line {
+    if (line.type !== 'error') return line;
+    if (line.stderr) this.note(line.stderr);
+    // The agent process in the container is gone: the chat starts a new one on the next message
+    if (line.exited) this.closed = true;
+    throw new Error(line.message);
+  }
+
+  private note(s: string) {
+    this.stderr.push(s);
+    if (this.stderr.length > 50) this.stderr.shift();
+  }
+}
