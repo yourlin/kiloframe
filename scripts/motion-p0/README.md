@@ -2,7 +2,7 @@
 
 对应 `docs/plan-code-animation.zh-CN.md` 的 P0。只做原型，不接入 Studio。日期 2026-11-30，机器 Apple Silicon（macOS），Chrome 158。
 
-本目录依赖 Remotion（源码可见许可，个人 / ≤3 人公司免费），已列入 `scripts/public-exclude.txt`，不进公开版。
+本目录依赖 Remotion（源码可见许可，个人 / ≤3 人公司免费），本项目按个人自用，见根目录 README 的「许可」一节。
 
 ## 运行
 
