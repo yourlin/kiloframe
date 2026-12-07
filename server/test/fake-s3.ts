@@ -1,4 +1,4 @@
-// In-memory S3 for tests: Head / Get / Put / Delete on one bucket, with ETags, LastModified, Content-Type and tags.
+// In-memory S3 for tests: Head / Get / Put / Delete / ListObjectsV2 on one bucket, with ETags, LastModified, Content-Type and tags.
 // Bodies may be Buffers, strings or streams (read in full). Missing keys fail like S3 does (NotFound / NoSuchKey, 404).
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -25,6 +25,8 @@ async function bytes(body: unknown): Promise<Buffer> {
 export class FakeS3 {
   readonly objects = new Map<string, FakeObject>();
   readonly calls: { op: string; key: string }[] = [];
+  /** Keys per ListObjectsV2 page (S3 returns up to 1000; tests lower it to page) */
+  pageSize = 1000;
   private clock = Date.now();
   constructor(readonly bucket = 'test-bucket') {}
 
@@ -65,6 +67,18 @@ export class FakeS3 {
         if (cmd.input.ContentLength !== undefined && cmd.input.ContentLength !== put.body.length)
           throw new Error(`ContentLength ${cmd.input.ContentLength} != ${put.body.length}`);
         return { ETag: put.etag };
+      }
+      case 'ListObjectsV2': {
+        const prefix = String(cmd.input.Prefix ?? '');
+        const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+        const start = cmd.input.ContinuationToken ? Number(cmd.input.ContinuationToken) : 0;
+        const page = keys.slice(start, start + this.pageSize);
+        const more = start + page.length < keys.length;
+        return {
+          Contents: page.map((k) => ({ Key: k, Size: this.objects.get(k)!.body.length, LastModified: this.objects.get(k)!.lastModified })),
+          IsTruncated: more,
+          NextContinuationToken: more ? String(start + page.length) : undefined,
+        };
       }
       case 'DeleteObject':
         this.objects.delete(Key);

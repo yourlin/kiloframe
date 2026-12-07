@@ -77,6 +77,26 @@ test('keys: project files map to p/<projectId>/..., nothing else does', async ()
   assert.equal(parseProjectKey('u/x/a'), null);
 });
 
+test('list: every file under a folder prefix as keys, sorted; symlinks skipped, bad prefixes refused', async () => {
+  const root = fs.mkdtempSync(path.join(TEST_DATA, 'list-'));
+  const store = new LocalBlobStore({ p: root });
+  await store.put('p/p9/ws/b.md', 'bb');
+  await store.put('p/p9/ws/a/c.md', 'c');
+  await store.put('p/p9/other.md', 'x');
+  fs.symlinkSync(path.join(TEST_DATA, 'secret.txt'), path.join(root, 'p9', 'ws', 'link.md'));
+  const got = await store.list('p/p9/ws/');
+  assert.deepEqual(
+    got.map((e) => [e.key, e.size]),
+    [
+      ['p/p9/ws/a/c.md', 1],
+      ['p/p9/ws/b.md', 2],
+    ],
+  );
+  assert.ok(got.every((e) => e.mtimeMs > 0));
+  assert.deepEqual(await store.list('p/p9/none/'), []);
+  for (const bad of ['p/p9/ws', 'p/p9/../', 'p//']) await assert.rejects(store.list(bad), /invalid key prefix/, bad);
+});
+
 test('asset JSON carries media URLs; files outside the store keep the per-asset route', async () => {
   assert.deepEqual(assetUrls({ id: 'a1', name: 'Asset a1', file_path: file }), {
     url: '/media/p/p1/t1/n1/clip%201%25.mp4',
