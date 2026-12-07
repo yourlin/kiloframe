@@ -259,7 +259,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
   try {
     let result: unknown;
     if (!rec) {
-      const b = projectBudget(ctx.projectId);
+      const b = await projectBudget(ctx.projectId);
       if (b.budgetUsd && b.spentUsd + est > b.budgetUsd)
         throw new Error(
           ctx.tl(
@@ -344,7 +344,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
           : { path: file, kind: 'audio', format: ext, seconds: d.seconds || rf.seconds };
     }
     const usd = priceOf(model, info.kind === 'image' ? undefined : info.kind === 'video' ? ask.seconds : (out.seconds ?? ask.seconds));
-    recordTaskUsd(ctx.taskId, usd);
+    await recordTaskUsd(ctx.taskId, usd);
     ctx.saveResume(undefined);
     ctx.log(ctx.tl(`${label} 完成，按目录价计 $${usd.toFixed(3)}`, `${label} done, $${usd.toFixed(3)} at the catalog price`));
     return { files: [out], meta: { source: model, vendor: info.vendor, model: info.label, costUsd: usd } };

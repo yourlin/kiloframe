@@ -32,8 +32,8 @@ export interface MotionHost {
   log(m: string, level?: 'info' | 'warn' | 'error'): void;
   tl(zh: string, en: string): string;
   outDir(): string;
-  assetFile(ref: unknown, kind: 'image' | 'video' | 'audio'): { path: string; id: string } | null;
-  createAsset(a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }): string;
+  assetFile(ref: unknown, kind: 'image' | 'video' | 'audio'): Promise<{ path: string; id: string } | null>;
+  createAsset(a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }): Promise<string>;
 }
 
 const SIZES: Record<string, Record<string, [number, number]>> = {
@@ -64,7 +64,7 @@ export async function motionSceneNode(h: MotionHost) {
   const [width, height] = SIZES[String(p.aspect)]?.[String(p.resolution)] ?? SIZES['16:9']['1080'];
   const fps = [24, 25, 30, 60].includes(Number(p.fps)) ? Number(p.fps) : 30;
   // Voice-over: the scene lasts as long as the voice (+ a short tail) unless "fit to voice" is off
-  const voice = h.assetFile(h.inputs.voice, 'audio');
+  const voice = await h.assetFile(h.inputs.voice, 'audio');
   const voiceSec = voice ? probeVideo(voice.path).seconds : 0;
   const fit = voice && voiceSec > 0 && p.fit_voice !== false;
   const seconds = Math.min(120, Math.max(0.5, fit ? Math.ceil((voiceSec + VOICE_TAIL) * 10) / 10 : Number(p.seconds) || 5));
@@ -88,7 +88,7 @@ export async function motionSceneNode(h: MotionHost) {
   const props: Record<string, unknown> = {};
   const files: { name: string; path: string }[] = [];
   if (typeof h.inputs.text === 'string' && h.inputs.text.trim()) props.text = h.inputs.text;
-  const img = h.assetFile(h.inputs.image, 'image');
+  const img = await h.assetFile(h.inputs.image, 'image');
   if (img) {
     const name = `images/input${path.extname(img.path).toLowerCase() || '.png'}`;
     files.push({ name, path: img.path });
@@ -98,10 +98,10 @@ export async function motionSceneNode(h: MotionHost) {
   // Saved 3D assets placed with <Model3D id="m01" …> ("m01 <asset id>" per line)
   const models =
     engine === 'remotion' && String(p.models ?? '').trim()
-      ? sceneModels(String(p.models), {
-          assetPath: (id) => {
+      ? await sceneModels(String(p.models), {
+          assetPath: async (id) => {
             try {
-              return h.assetFile(id, 'video')?.path ?? null;
+              return (await h.assetFile(id, 'video'))?.path ?? null;
             } catch {
               return null;
             }
@@ -182,7 +182,7 @@ export async function motionSceneNode(h: MotionHost) {
     );
   } else fs.copyFileSync(r.file, out);
   const name = `${h.title} · ${seconds}s`;
-  const assetId = h.createAsset({
+  const assetId = await h.createAsset({
     kind: 'video',
     name,
     filePath: out,
@@ -255,7 +255,7 @@ export async function bgmNode(h: MotionHost) {
   const r = await renderProject(project, out, { seconds, signal: h.signal, analyze: !!arrangement });
   const label = gen ? `${mood} · ${gen.bpm} BPM · ${gen.key}` : h.tl('Agent 编曲', 'agent arrangement');
   const name = `${h.title} · ${gen ? mood : 'arrangement'} ${seconds}s`;
-  const assetId = h.createAsset({
+  const assetId = await h.createAsset({
     kind: 'audio',
     name,
     filePath: out,

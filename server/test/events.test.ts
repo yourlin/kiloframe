@@ -19,6 +19,7 @@ process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_EVENT_TRANSPORT = 'poll';
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { emit, subscribe, MemoryEventStore, LocalEventBus } = await import('../src/events.ts');
 const { registerRoutes } = await import('../src/routes.ts');
@@ -42,11 +43,11 @@ await app.register(cookie);
 await app.register(multipart);
 await registerRoutes(app);
 test.after(() => app.close());
-const as = (who: string) => ({ cookie: `kf_sid=${createSession(who)}` });
+const as = async (who: string) => ({ cookie: `kf_sid=${await createSession(who)}` });
 
 type Poll = { events: { type: string; userId?: string; data: any }[]; cursor: string; reset: boolean };
 const poll = async (who: string, since?: string) => {
-  const res = await app.inject({ url: `/api/events/poll${since ? `?since=${encodeURIComponent(since)}` : ''}`, headers: as(who) });
+  const res = await app.inject({ url: `/api/events/poll${since ? `?since=${encodeURIComponent(since)}` : ''}`, headers: await as(who) });
   assert.equal(res.statusCode, 200, res.body);
   assert.equal(res.headers['cache-control'], 'no-store');
   return res.json() as Poll;
@@ -58,7 +59,7 @@ test('poll needs a signed-in user', async () => {
 });
 
 test('/api/system reports the configured transport (KILOFRAME_EVENT_TRANSPORT=poll here; SSE is the local default)', async () => {
-  const res = await app.inject({ url: '/api/system', headers: as('alice') });
+  const res = await app.inject({ url: '/api/system', headers: await as('alice') });
   assert.equal(res.json().eventTransport, 'poll');
 });
 
@@ -119,7 +120,7 @@ test('poll: a malformed, future or foreign cursor reads as reset with a fresh cu
   }
 });
 
-test('SSE and polling share the visibility rule', () => {
+test('SSE and polling share the visibility rule', async () => {
   const got: string[] = [];
   const off = subscribe((e) => got.push(e.type), { userId: 'bob', isAdmin: false });
   emit({ type: 't.alice', userId: 'alice', data: {} });

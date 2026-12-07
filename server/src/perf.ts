@@ -3,7 +3,7 @@
 // already keeps: node start / finish, the route (endpoint) and cost of cloud nodes, the cloud wait / run of async
 // results, the agent's chat (request time, tool calls with their start / end).
 import { NODE_TYPE_MAP, type NodeRunState, type WorkflowGraph } from '@kiloframe/shared';
-import { all, get, json } from './db.ts';
+import { repo, json } from './repo/index.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 
 /** Stages a run's time is split into (fixed order: the chart colours follow it) */
@@ -72,9 +72,9 @@ const STAGE_OF = (type: string): PerfStage | null =>
               : 'other';
 
 /** Assets made by a run, grouped by node (their meta says the cloud wait / run, an external vendor, a catalog cost) */
-function assetsByNode(taskId: string) {
+async function assetsByNode(taskId: string) {
   const m = new Map<string, Record<string, any>[]>();
-  for (const a of all<{ node_id: string | null; meta_json: string }>('SELECT node_id, meta_json FROM assets WHERE task_id = ?', taskId)) {
+  for (const a of await repo.assets.listByTask(taskId)) {
     if (!a.node_id) continue;
     m.set(a.node_id, [...(m.get(a.node_id) ?? []), json<Record<string, any>>(a.meta_json, {})]);
   }
@@ -131,28 +131,22 @@ function splitWall(spans: { from: number; to: number; stage: PerfStage }[], star
   return { stages: out as Partial<Record<PerfStage, number>>, idle };
 }
 
-const agentName = (chatId: string | null) => {
+const agentName = async (chatId: string | null) => {
   if (!chatId) return '';
-  const c = get<{ agent_id: string | null }>('SELECT agent_id FROM chats WHERE id = ?', chatId);
+  const c = await repo.chats.get(chatId);
   const s = getSettings();
   return (s.agents.find((a) => a.id === (c?.agent_id || s.defaultAgentId)) ?? s.agents[0])?.name ?? 'Agent';
 };
 
 /** One run: its nodes on a timeline, the stage split, platforms / models, the agent's turns and tools */
-export function taskPerf(t: TaskRow) {
+export async function taskPerf(t: TaskRow) {
   const graph = json<WorkflowGraph>(t.graph_json, { nodes: [], edges: [] });
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
   const providers = json<Record<string, string>>(t.provider, {});
-  const metas = assetsByNode(t.id);
+  const metas = await assetsByNode(t.id);
   // The request that led to this run (the agent planned and wrote between it and the run's creation)
-  const ask = t.chat_id
-    ? get<{ created_at: number }>(
-        "SELECT created_at FROM chat_messages WHERE chat_id = ? AND role = 'user' AND created_at <= ? ORDER BY created_at DESC LIMIT 1",
-        t.chat_id,
-        t.created_at,
-      )
-    : undefined;
-  const requestedAt = ask && t.created_at - ask.created_at < 6 * 3600_000 ? ask.created_at : null;
+  const askAt = t.chat_id ? await repo.messages.latestAt(t.chat_id, 'user', t.created_at) : undefined;
+  const requestedAt = askAt !== undefined && t.created_at - askAt < 6 * 3600_000 ? askAt : null;
   const start = requestedAt ?? t.created_at;
   const end = t.finished_at ?? Date.now();
   const nodes: PerfNode[] = [];
@@ -194,7 +188,7 @@ export function taskPerf(t: TaskRow) {
   const { stages, idle } = splitWall(spans, start, end);
   // Platforms and models: calls, time (node time, not wall), cost
   const calls = new Map<string, PerfCall>();
-  const agent = agentName(t.chat_id);
+  const agent = await agentName(t.chat_id);
   if (requestedAt)
     calls.set(`agent`, { platform: 'Agent', model: agent, stage: 'plan', calls: 1, ms: t.created_at - requestedAt, costUsd: 0 });
   for (const n of nodes) {
@@ -221,20 +215,15 @@ export function taskPerf(t: TaskRow) {
     stages,
     nodes: nodes.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity)),
     calls: [...calls.values()].sort((a, b) => b.ms - a.ms),
-    tools: toolsOf(t.chat_id, start, t.created_at),
+    tools: await toolsOf(t.chat_id, start, t.created_at),
   };
 }
 
 /** The agent's tool calls in a window of its chat: per tool, how many and how long (calls recorded with times only) */
-function toolsOf(chatId: string | null, from: number, to: number): PerfTool[] {
+async function toolsOf(chatId: string | null, from: number, to: number): Promise<PerfTool[]> {
   if (!chatId) return [];
   const m = new Map<string, PerfTool>();
-  for (const row of all<{ meta_json: string }>(
-    "SELECT meta_json FROM chat_messages WHERE chat_id = ? AND role = 'assistant' AND created_at >= ? AND created_at <= ?",
-    chatId,
-    from,
-    to + 60_000,
-  ))
+  for (const row of await repo.messages.list(chatId, { roles: ['assistant'], from, to: to + 60_000 }))
     for (const x of json<{ tools?: { title?: string; startedAt?: number; endedAt?: number }[] }>(row.meta_json, {}).tools ?? []) {
       const title = String(x.title ?? 'tool').replace(/^mcp__kiloframe__/, '');
       const e = m.get(title) ?? { title, calls: 0, ms: 0 };
@@ -251,14 +240,10 @@ const dayOf = (ms: number) => {
 };
 
 /** A project over the last `days` days: headline numbers, per day, the stage split, platforms / models, slow runs, tools */
-export function projectPerf(projectId: string, days: number) {
+export async function projectPerf(projectId: string, days: number) {
   const since = Date.now() - days * 86400_000;
-  const rows = all<TaskRow>(
-    "SELECT * FROM tasks WHERE project_id = ? AND created_at >= ? AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY created_at DESC LIMIT 400",
-    projectId,
-    since,
-  );
-  const runs = rows.map(taskPerf);
+  const rows = await repo.tasks.listForProject(projectId, { since, statuses: ['succeeded', 'failed', 'cancelled'], limit: 400 });
+  const runs = await Promise.all(rows.map(taskPerf));
   const ok = runs.filter((r) => r.status === 'succeeded');
   const walls = ok.map((r) => r.wallMs).sort((a, b) => a - b);
   const stages: Partial<Record<PerfStage, number>> = {};

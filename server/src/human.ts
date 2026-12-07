@@ -11,7 +11,7 @@ import { taskLang, tl, type Lang } from './lang.ts';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import type { MediaRef, ReviewState } from '@kiloframe/shared';
-import { get } from './db.ts';
+import { repo } from './repo/index.ts';
 import { CancelledError } from './providers/types.ts';
 import { agentComplete } from './acp/manager.ts';
 import { stripFences } from './acp/prompts.ts';
@@ -218,7 +218,7 @@ function probe(file: string) {
 }
 
 /** Technical checks: deterministic rules, no AI. Labels follow the task's language when taskId is given (English otherwise). */
-export function technicalChecks(input: unknown, params: Record<string, unknown>, taskId?: string): QcReport['checks'] {
+export async function technicalChecks(input: unknown, params: Record<string, unknown>, taskId?: string): Promise<QcReport['checks']> {
   // A check's text in the run's language (not i18next: the words are inline)
   const say = (zh: string, en: string) => (taskId ? tl(taskId, zh, en) : en);
   const checks: QcReport['checks'] = [];
@@ -238,7 +238,7 @@ export function technicalChecks(input: unknown, params: Record<string, unknown>,
     checks.push({ name: say('有内容', 'Has content'), ok: false, detail: say('上游没有产出', 'Upstream produced nothing') });
     return checks;
   }
-  const a = get<AssetInfo>('SELECT id, kind, file_path, text_content, meta_json, size FROM assets WHERE id = ?', input.assetId);
+  const a: AssetInfo | undefined = await repo.assets.get(input.assetId);
   const exists = !!a?.file_path && fs.existsSync(a.file_path);
   checks.push({ name: say('文件存在', 'File exists'), ok: exists });
   checks.push({
@@ -297,7 +297,7 @@ function qcPrompt(input: unknown, criteria: string, imagePath: string | undefine
 async function aiCheck(ctx: HumanCtx, input: unknown, criteria: string) {
   let imagePath: string | undefined;
   if (isMedia(input)) {
-    const a = get<AssetInfo>('SELECT id, kind, file_path, text_content, meta_json, size FROM assets WHERE id = ?', input.assetId);
+    const a: AssetInfo | undefined = await repo.assets.get(input.assetId);
     if (a?.kind !== 'image' || !a.file_path) return null; // audio / video: no AI review yet, technical checks only
     imagePath = a.file_path;
   }
@@ -326,7 +326,7 @@ export async function qualityNode(ctx: HumanCtx) {
   const criteria = str(p.criteria).trim();
   const minScore = Number(p.minScore ?? 7);
   ctx.update({ stage: 'checking', message: tl(ctx.taskId, '质量检查中', 'Checking quality'), progress: 0.1 });
-  const checks = mode === 'ai' ? [] : technicalChecks(input, p, ctx.taskId);
+  const checks = mode === 'ai' ? [] : await technicalChecks(input, p, ctx.taskId);
   const issues: QcIssue[] = checks
     .filter((c) => !c.ok)
     .map((c) => ({

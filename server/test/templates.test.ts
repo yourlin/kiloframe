@@ -10,6 +10,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-tpl-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { TEMPLATES } = await import('../src/templates.ts');
 const ut = await import('../src/usertemplates.ts');
 
@@ -25,7 +26,7 @@ for (const id of ['u1', 'u2'])
     now(),
   );
 
-test('every built-in template is a valid graph with a category', () => {
+test('every built-in template is a valid graph with a category', async () => {
   assert.ok(TEMPLATES.length >= 16);
   assert.equal(new Set(TEMPLATES.map((t) => t.id)).size, TEMPLATES.length);
   for (const t of TEMPLATES) {
@@ -47,12 +48,12 @@ const graph = {
   edges: [{ id: 'e', source: 'img', sourceHandle: 'image', target: 'up', targetHandle: 'image' }],
 };
 
-test('save clears project assets, derives wizard, dedupes by source workflow', () => {
-  const id = ut.saveTemplate('u1', { name: 'Upscale', graph, sourceWorkflowId: 'w1' });
+test('save clears project assets, derives wizard, dedupes by source workflow', async () => {
+  const id = await ut.saveTemplate('u1', { name: 'Upscale', graph, sourceWorkflowId: 'w1' });
   assert.match(id, /^u:/);
-  const again = ut.saveTemplate('u1', { name: 'Upscale v2', graph, sourceWorkflowId: 'w1' });
+  const again = await ut.saveTemplate('u1', { name: 'Upscale v2', graph, sourceWorkflowId: 'w1' });
   assert.equal(again, id);
-  const mine = ut.userTemplates('u1');
+  const mine = await ut.userTemplates('u1');
   assert.equal(mine.length, 1);
   assert.equal(mine[0].name.en, 'Upscale v2');
   assert.equal(mine[0].category, 'mine');
@@ -61,24 +62,24 @@ test('save clears project assets, derives wizard, dedupes by source workflow', (
     mine[0].wizard.map((w) => [w.nodeId, w.kind]),
     [['img', 'asset']],
   );
-  assert.equal(ut.findTemplate('u1', id)?.id, id);
-  assert.equal(ut.allTemplates('u1')[0].id, id);
+  assert.equal((await ut.findTemplate('u1', id))?.id, id);
+  assert.equal((await ut.allTemplates('u1'))[0].id, id);
 });
 
-test('auto-save from agent workflows; single nodes are skipped', () => {
-  assert.equal(ut.autoSaveFromWorkflow('u1', 'w9', 'Single node', '', { nodes: [graph.nodes[1]], edges: [] }), null);
-  const id = ut.autoSaveFromWorkflow('u1', 'w2', 'Agent flow', 'Notes', graph);
+test('auto-save from agent workflows; single nodes are skipped', async () => {
+  assert.equal(await ut.autoSaveFromWorkflow('u1', 'w9', 'Single node', '', { nodes: [graph.nodes[1]], edges: [] }), null);
+  const id = await ut.autoSaveFromWorkflow('u1', 'w2', 'Agent flow', 'Notes', graph);
   assert.ok(id);
-  assert.equal(ut.autoSaveFromWorkflow('u1', 'w2', 'Agent flow (edited)', '', graph), id);
+  assert.equal(await ut.autoSaveFromWorkflow('u1', 'w2', 'Agent flow (edited)', '', graph), id);
 });
 
-test('templates are private and deletable only by the owner', () => {
-  const id = ut.userTemplates('u1')[0].id;
-  assert.equal(ut.findTemplate('u2', id), undefined);
-  assert.equal(ut.userTemplates('u2').length, 0);
-  assert.equal(ut.deleteTemplate('u2', id), false);
-  assert.equal(ut.deleteTemplate('u1', id), true);
-  assert.throws(() => ut.saveTemplate('u1', { name: ' ', graph }), /name/);
+test('templates are private and deletable only by the owner', async () => {
+  const id = (await ut.userTemplates('u1'))[0].id;
+  assert.equal(await ut.findTemplate('u2', id), undefined);
+  assert.equal((await ut.userTemplates('u2')).length, 0);
+  assert.equal(await ut.deleteTemplate('u2', id), false);
+  assert.equal(await ut.deleteTemplate('u1', id), true);
+  await assert.rejects(async () => await ut.saveTemplate('u1', { name: ' ', graph }), /name/);
 });
 
 test('layoutGraph arranges columns by depth without overlap', async () => {

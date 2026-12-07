@@ -7,22 +7,10 @@
  * such as image or audio quality, are only counted.
  */
 import { FEEDBACK_REASONS, NODE_TYPE_MAP, type FeedbackSkill, type ModuleKind, type WorkflowGraph } from '@kiloframe/shared';
-import { all, get, json, now, run, uid } from './db.ts';
+import { repo, json, now, uid, type FeedbackRow as StoredFeedback } from './repo/index.ts';
 import { ll, userIdLang } from './lang.ts';
 
-export interface FeedbackRow {
-  id: string;
-  project_id: string;
-  task_id: string;
-  module: ModuleKind;
-  rating: 'up' | 'down';
-  reasons_json: string;
-  comment: string;
-  input_json: string;
-  created_by: string;
-  created_at: number;
-  updated_at: number;
-}
+export type FeedbackRow = StoredFeedback;
 
 const LOOKBACK_MS = 90 * 24 * 3600 * 1000;
 const MAX_LESSONS = 5;
@@ -45,7 +33,7 @@ function inputSnapshot(graph: WorkflowGraph) {
     .map((n) => ({ id: n.id, type: n.type, params: n.data?.params ?? {} }));
 }
 
-export function setFeedback(
+export async function setFeedback(
   task: { id: string; project_id: string; module: string | null; graph_json: string },
   userId: string,
   body: { rating?: string | null; reasons?: unknown; comment?: unknown },
@@ -53,13 +41,13 @@ export function setFeedback(
   const module = (['image', 'video', 'music'].includes(task.module ?? '') ? task.module : null) as ModuleKind | null;
   if (!module)
     throw Object.assign(
-      new Error(ll(userIdLang(userId), '只能评价图像 / 视频 / 音乐作品', 'Only image / video / music results can be rated')),
+      new Error(ll(await userIdLang(userId), '只能评价图像 / 视频 / 音乐作品', 'Only image / video / music results can be rated')),
       {
         statusCode: 400,
       },
     );
   if (body.rating !== 'up' && body.rating !== 'down') {
-    run('DELETE FROM feedback WHERE task_id = ? AND created_by = ?', task.id, userId);
+    await repo.feedback.delete(task.id, userId);
     return null;
   }
   const valid = new Set(FEEDBACK_REASONS[module].map((r) => r.id));
@@ -67,49 +55,34 @@ export function setFeedback(
   const comment = typeof body.comment === 'string' ? body.comment.trim().slice(0, 2000) : '';
   const snap = JSON.stringify(inputSnapshot(json<WorkflowGraph>(task.graph_json, { nodes: [], edges: [] }))).slice(0, 60_000);
   const ts = now();
-  const existing = get<{ id: string }>('SELECT id FROM feedback WHERE task_id = ? AND created_by = ?', task.id, userId);
-  if (existing)
-    run(
-      'UPDATE feedback SET rating = ?, reasons_json = ?, comment = ?, input_json = ?, updated_at = ? WHERE id = ?',
-      body.rating,
-      JSON.stringify(reasons),
-      comment,
-      snap,
-      ts,
-      existing.id,
-    );
-  else
-    run(
-      `INSERT INTO feedback (id, project_id, task_id, module, rating, reasons_json, comment, input_json, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      uid(),
-      task.project_id,
-      task.id,
-      module,
-      body.rating,
-      JSON.stringify(reasons),
-      comment,
-      snap,
-      userId,
-      ts,
-      ts,
-    );
-  return feedbackView(get<FeedbackRow>('SELECT * FROM feedback WHERE task_id = ? AND created_by = ?', task.id, userId)!);
+  // One row per task and user: an upsert, so two saves at once never both insert
+  const saved = await repo.feedback.upsert({
+    id: uid(),
+    project_id: task.project_id,
+    task_id: task.id,
+    module,
+    rating: body.rating,
+    reasons_json: JSON.stringify(reasons),
+    comment,
+    input_json: snap,
+    created_by: userId,
+    created_at: ts,
+    updated_at: ts,
+  });
+  return feedbackView(saved);
 }
 
 /** Lessons for a skill: the most frequent prompt-fixable reasons among thumbs-downs in the last 90 days (sorted by count) */
-export function skillLessons(skill: FeedbackSkill): { reason: string; reasonEn: string; count: number; guide: string; guideZh?: string }[] {
+export function skillLessons(
+  skill: FeedbackSkill,
+): Promise<{ reason: string; reasonEn: string; count: number; guide: string; guideZh?: string }[]> {
   return lessonsOf(skill);
 }
-function lessonsOf(skill: FeedbackSkill) {
+async function lessonsOf(skill: FeedbackSkill) {
   const module: ModuleKind = skill === 'lyrics' || skill === 'style' ? 'music' : skill;
-  const rows = all<{ reasons_json: string }>(
-    "SELECT reasons_json FROM feedback WHERE module = ? AND rating = 'down' AND updated_at > ?",
-    module,
-    now() - LOOKBACK_MS,
-  );
+  const rows = await repo.feedback.downReasons(module, now() - LOOKBACK_MS);
   const counts = new Map<string, number>();
-  for (const r of rows) for (const id of json<string[]>(r.reasons_json, [])) counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const r of rows) for (const id of json<string[]>(r, [])) counts.set(id, (counts.get(id) ?? 0) + 1);
   return FEEDBACK_REASONS[module]
     .filter((r) => r.skill === skill && r.guide && counts.get(r.id))
     .map((r) => ({ reason: r.label.zh, reasonEn: r.label.en, count: counts.get(r.id)!, guide: r.guide!, guideZh: r.guideZh }))
@@ -118,8 +91,8 @@ function lessonsOf(skill: FeedbackSkill) {
 }
 
 /** Text appended to a skill prompt; empty when there are no thumbs-downs, leaving the prompt unchanged */
-export function lessonsBlock(skill: FeedbackSkill) {
-  const ls = lessonsOf(skill);
+export async function lessonsBlock(skill: FeedbackSkill) {
+  const ls = await lessonsOf(skill);
   if (!ls.length) return '';
   const video = skill === 'video';
   const head = video
@@ -129,13 +102,8 @@ export function lessonsBlock(skill: FeedbackSkill) {
 }
 
 /** Feedback analysis: up / down counts, thumbs-down reason distribution, recent comments, current lessons injected into each skill */
-export function feedbackSummary(module: ModuleKind, scope: { userId: string; admin: boolean }) {
-  const where = scope.admin ? 'f.module = ?' : 'f.module = ? AND f.created_by = ?';
-  const args = scope.admin ? [module] : [module, scope.userId];
-  const rows = all<FeedbackRow & { title: string | null }>(
-    `SELECT f.*, t.title FROM feedback f LEFT JOIN tasks t ON t.id = f.task_id WHERE ${where} ORDER BY f.updated_at DESC LIMIT 500`,
-    ...args,
-  );
+export async function feedbackSummary(module: ModuleKind, scope: { userId: string; admin: boolean }) {
+  const rows = await repo.feedback.listForModule(module, scope.admin ? undefined : scope.userId, 500);
   const reasons = new Map<string, number>();
   let up = 0,
     down = 0;
@@ -158,6 +126,6 @@ export function feedbackSummary(module: ModuleKind, scope: { userId: string; adm
       .filter((r) => r.rating === 'down')
       .slice(0, 30)
       .map((r) => ({ ...feedbackView(r), title: r.title })),
-    lessons: Object.fromEntries(skills.map((s) => [s, skillLessons(s)])),
+    lessons: Object.fromEntries(await Promise.all(skills.map(async (s) => [s, await skillLessons(s)] as const))),
   };
 }

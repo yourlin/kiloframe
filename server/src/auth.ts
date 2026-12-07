@@ -1,7 +1,7 @@
 import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { get, run, now, uid, all } from './db.ts';
+import { repo, now, uid } from './repo/index.ts';
 
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -49,34 +49,29 @@ export function validatePasswordStrength(pw: string): string | null {
 
 const tokenHash = (t: string) => createHash('sha256').update(t).digest('hex');
 
-export function createSession(userId: string, userAgent?: string): string {
+export async function createSession(userId: string, userAgent?: string): Promise<string> {
   const token = randomBytes(32).toString('base64url');
-  run(
-    'INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?, ?)',
-    tokenHash(token),
-    userId,
-    now(),
-    now() + SESSION_TTL,
-    userAgent ?? null,
-  );
-  run('DELETE FROM sessions WHERE expires_at < ?', now());
+  await repo.sessions.create({
+    token_hash: tokenHash(token),
+    user_id: userId,
+    created_at: now(),
+    expires_at: now() + SESSION_TTL,
+    user_agent: userAgent ?? null,
+  });
+  await repo.sessions.deleteExpired(now());
   return token;
 }
 
-export function destroySession(token: string) {
-  run('DELETE FROM sessions WHERE token_hash = ?', tokenHash(token));
+export async function destroySession(token: string) {
+  await repo.sessions.delete(tokenHash(token));
 }
-export function destroyUserSessions(userId: string, exceptToken?: string) {
-  if (exceptToken) run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', userId, tokenHash(exceptToken));
-  else run('DELETE FROM sessions WHERE user_id = ?', userId);
+export async function destroyUserSessions(userId: string, exceptToken?: string) {
+  await repo.sessions.deleteForUser(userId, exceptToken ? tokenHash(exceptToken) : undefined);
 }
 
-export function userFromToken(token: string | undefined): User | undefined {
+export async function userFromToken(token: string | undefined): Promise<User | undefined> {
   if (!token) return undefined;
-  const row = get<User & { expires_at: number }>(
-    `SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-    tokenHash(token),
-  );
+  const row = await repo.sessions.withUser(tokenHash(token));
   if (!row || row.expires_at < now() || row.disabled) return undefined;
   return row;
 }
@@ -117,7 +112,7 @@ declare module 'fastify' {
 
 export async function requireUser(req: FastifyRequest, reply: FastifyReply) {
   const token = sessionToken(req);
-  const user = userFromToken(token);
+  const user = await userFromToken(token);
   if (!user) return reply.code(401).send({ error: 'unauthorized' });
   req.user = user;
   req.sessionToken = token;
@@ -135,17 +130,19 @@ export async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
 
 /** Seeds the default admin/password account on first start (forced to change on first login). */
 export async function ensureDefaultAdmin() {
-  const count = get<{ c: number }>('SELECT COUNT(*) AS c FROM users')!.c;
-  if (count > 0) return;
-  run(
-    `INSERT INTO users (id, username, display_name, password_hash, role, must_change_password, created_at, updated_at)
-       VALUES (?, 'admin', 'Administrator', ?, 'admin', 1, ?, ?)`,
-    uid(),
-    await hashPassword('password'),
-    now(),
-    now(),
-  );
-  console.log('[auth] created default account admin / password (must be changed on first login)');
+  if ((await repo.users.count()) > 0) return;
+  const created = await repo.users.create({
+    id: uid(),
+    username: 'admin',
+    display_name: 'Administrator',
+    password_hash: await hashPassword('password'),
+    role: 'admin',
+    must_change_password: 1,
+    disabled: 0,
+    created_at: now(),
+    updated_at: now(),
+  });
+  if (created) console.log('[auth] created default account admin / password (must be changed on first login)');
 }
 
 // Simple in-memory login throttling: 8 failures per username+ip per 10 minutes.
@@ -162,6 +159,6 @@ export function clearLoginFailures(key: string) {
   failures.delete(key);
 }
 
-export function listUsers() {
-  return all<User>('SELECT * FROM users ORDER BY created_at').map(publicUser);
+export async function listUsers() {
+  return (await repo.users.list()).map(publicUser);
 }

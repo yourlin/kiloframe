@@ -24,7 +24,7 @@ import {
   scanPlugins,
 } from './muser.ts';
 import { demoCode, getStyle, listStyles, styleDemos } from './styles.ts';
-import { get, run } from '../db.ts';
+import { repo } from '../repo/index.ts';
 import { createTask } from '../tasks.ts';
 import { emit } from '../events.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
@@ -32,18 +32,10 @@ import { deskStatus, openDesk, stopDesk } from './muser-view.ts';
 import { projectSeconds } from './music.ts';
 
 /** A work the user may open: its task and project (owner or admin), else null */
-function ownTask(user: { id: string; role?: string }, taskId: string) {
-  const t = get<{
-    id: string;
-    project_id: string;
-    workflow_id: string | null;
-    title: string;
-    graph_json: string;
-    node_states_json: string;
-    created_by: string | null;
-  }>('SELECT id, project_id, workflow_id, title, graph_json, node_states_json, created_by FROM tasks WHERE id = ?', taskId);
+async function ownTask(user: { id: string; role?: string }, taskId: string) {
+  const t = await repo.tasks.get(taskId);
   if (!t) return null;
-  const p = get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', t.project_id);
+  const p = await repo.projects.get(t.project_id);
   return p && (p.owner_id === user.id || user.role === 'admin') ? { ...t, owner: p.owner_id } : null;
 }
 
@@ -58,16 +50,16 @@ export function stylePreviewUrl(userId: string, cacheFile: string) {
   return blobs.url(key);
 }
 
-type OwnTask = NonNullable<ReturnType<typeof ownTask>>;
+type OwnTask = NonNullable<Awaited<ReturnType<typeof ownTask>>>;
 
 /** The procedural-music node of a work and the arrangement file its version was rendered from (next to its audio) */
-function arrangementOf(t: OwnTask) {
+async function arrangementOf(t: OwnTask) {
   const graph = JSON.parse(t.graph_json) as WorkflowGraph;
   const node = graph.nodes.find((n) => n.type === 'music.procedural');
   if (!node) return { error: 'not a procedural-music work' } as const;
   const states = JSON.parse(t.node_states_json || '{}') as Record<string, { outputs?: { audio?: { assetId?: string } } }>;
   const assetId = states[node.id]?.outputs?.audio?.assetId;
-  const a = assetId ? get<{ file_path: string | null }>('SELECT file_path FROM assets WHERE id = ?', assetId) : undefined;
+  const a = assetId ? await repo.assets.get(assetId) : undefined;
   const file = a?.file_path ? path.join(path.dirname(a.file_path), 'music.muser.json') : '';
   if (!file || !fs.existsSync(file)) return { error: 'this version has no arrangement file' } as const;
   return { graph, node, file };
@@ -91,7 +83,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
   pruneBundleCache(true);
 
   /** The edited arrangement replaces the node's arrangement; the run is the next version of the work */
-  const nextVersion = (
+  const nextVersion = async (
     t: OwnTask,
     userId: string,
     graph: WorkflowGraph,
@@ -102,9 +94,15 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     const next: WorkflowGraph = structuredClone(graph);
     const n = next.nodes.find((x) => x.id === nodeId)!;
     n.data.params = { ...n.data.params, arrangement: JSON.stringify(arrangement), ...(seconds ? { seconds } : {}) };
-    if (t.workflow_id)
-      run('UPDATE workflows SET graph_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(next), Date.now(), t.workflow_id);
-    const id = startTask({ projectId: t.project_id, graph: next, title: t.title, source: 'workflow', userId, workflowId: t.workflow_id });
+    if (t.workflow_id) await repo.workflows.update(t.workflow_id, { graph_json: JSON.stringify(next), updated_at: Date.now() });
+    const id = await startTask({
+      projectId: t.project_id,
+      graph: next,
+      title: t.title,
+      source: 'workflow',
+      userId,
+      workflowId: t.workflow_id,
+    });
     emit({ type: 'workflow', userId: t.owner, projectId: t.project_id, data: { id: t.workflow_id, source: 'user' } });
     return id;
   };
@@ -112,22 +110,22 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
   // ---- The muser desk for a procedural-music work: tracks, sounds (VST too), mix, effects; saving makes a new version ----
   // Not in the cloud (it is a page on this machine's loopback): there the project is downloaded and uploaded instead
   app.get('/api/motion/desk/:taskId', { preHandler: requireUser }, async (req, reply) => {
-    const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
+    const t = await ownTask(req.user!, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
     return { ...deskStatus(t.id), cloud: MODE === 'cloud' };
   });
   app.delete('/api/motion/desk/:taskId', { preHandler: requireUser }, async (req, reply) => {
-    const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
+    const t = await ownTask(req.user!, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
     stopDesk(t.id);
     return { ok: true };
   });
   app.post('/api/motion/desk/:taskId', { preHandler: requireUser }, async (req, reply) => {
     const user = req.user!;
-    const t = ownTask(user, (req.params as { taskId: string }).taskId);
+    const t = await ownTask(user, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
     if (MODE === 'cloud') return reply.code(400).send({ error: 'desk_unavailable' });
-    const src = arrangementOf(t);
+    const src = await arrangementOf(t);
     if ('error' in src) return reply.code(400).send({ error: src.error });
     const project = JSON.parse(fs.readFileSync(src.file, 'utf8'));
     try {
@@ -139,9 +137,9 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
 
   // ---- The muser project of a version, to edit with `muser studio` on the user's own machine, and back ----
   app.get('/api/motion/muser/:taskId', { preHandler: requireUser }, async (req, reply) => {
-    const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
+    const t = await ownTask(req.user!, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
-    const src = arrangementOf(t);
+    const src = await arrangementOf(t);
     if ('error' in src) return reply.code(400).send({ error: src.error });
     const key = blobs.keyOf(src.file);
     if (!key) return reply.code(400).send({ error: 'this version has no arrangement file' });
@@ -150,9 +148,9 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
   /** Upload an edited song.muser.json ({ text }): checked like make_music (no plugins in the cloud), then the next version */
   app.post('/api/motion/muser/:taskId', { preHandler: requireUser }, async (req, reply) => {
     const user = req.user!;
-    const t = ownTask(user, (req.params as { taskId: string }).taskId);
+    const t = await ownTask(user, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
-    const src = arrangementOf(t);
+    const src = await arrangementOf(t);
     if ('error' in src) return reply.code(400).send({ error: src.error });
     const text = (req.body as { text?: unknown } | null)?.text;
     if (typeof text !== 'string' || !text.trim())
@@ -170,7 +168,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     const natural = projectSeconds(arrangement);
     const seconds = natural ? Math.min(900, Math.max(6, Math.round(natural))) : undefined;
     try {
-      return { ok: true, taskId: nextVersion(t, user.id, src.graph, src.node.id, arrangement, seconds) };
+      return { ok: true, taskId: await nextVersion(t, user.id, src.graph, src.node.id, arrangement, seconds) };
     } catch (e) {
       const err = e as Error & { statusCode?: number };
       return reply.code(err.statusCode === 400 ? 400 : 500).send({ error: err.message });
@@ -207,7 +205,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     if (b.dirs !== undefined && (!Array.isArray(b.dirs) || b.dirs.some((d) => typeof d !== 'string')))
       return reply.code(400).send({ error: 'dirs must be a list of folder paths' });
     try {
-      savePluginSettings({
+      await savePluginSettings({
         enabled: typeof b.enabled === 'boolean' ? b.enabled : undefined,
         dirs: b.dirs as string[] | undefined,
         acknowledge: b.acknowledge === true,

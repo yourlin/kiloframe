@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { workspaceDir } from './acp/manager.ts';
-import { get } from './db.ts';
+import { repo } from './repo/index.ts';
 import { ll, userIdLang } from './lang.ts';
 
 const MAX_BYTES = 200_000;
@@ -73,8 +73,8 @@ export function directorOf(projectId: string, slug: string): Director | null {
 }
 
 /** Import / overwrite a director persona. Adds name / description frontmatter when missing (required by Claude Code skills) */
-export function saveDirector(projectId: string, input: { name?: string; content: string }) {
-  const lang = userIdLang(get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', projectId)?.owner_id);
+export async function saveDirector(projectId: string, input: { name?: string; content: string }) {
+  const lang = await userIdLang((await repo.projects.get(projectId))?.owner_id);
   const content = String(input.content ?? '');
   if (!content.trim()) throw Object.assign(new Error(ll(lang, '文件内容为空', 'The file is empty')), { statusCode: 400 });
   if (Buffer.byteLength(content) > MAX_BYTES)

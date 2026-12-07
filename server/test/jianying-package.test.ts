@@ -20,6 +20,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-jy-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { ASSETS_DIR } = await import('../src/config.ts');
 const { rewriteDraftPaths, zipDir, packageDraft, jianyingDraftsDir } = await import('../src/jianying.ts');
@@ -208,15 +209,15 @@ test('route: package when there is no JianYing here or when asked; download for 
   await app.register(cookie);
   await app.register(multipart);
   await registerRoutes(app, { jianying: { available: () => true, draftsDir: () => draftsDir, writeDraft: stubWriter } });
-  const as = (who: string) => ({ cookie: `kf_sid=${createSession(who)}` });
+  const as = async (who: string) => ({ cookie: `kf_sid=${await createSession(who)}` });
 
-  assert.deepEqual((await app.inject({ url: '/api/jianying', headers: as('owner') })).json(), {
+  assert.deepEqual((await app.inject({ url: '/api/jianying', headers: await as('owner') })).json(), {
     available: true,
     local: false,
     package: true,
   });
   calls.length = 0;
-  const res = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: as('owner'), payload: {} });
+  const res = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: await as('owner'), payload: {} });
   assert.equal(res.statusCode, 200, res.body);
   const body = res.json();
   assert.equal(body.mode, 'package');
@@ -224,28 +225,31 @@ test('route: package when there is no JianYing here or when asked; download for 
   assert.ok(calls[0].draftsRoot, 'written into a scratch folder');
   assert.match(body.url, /^\/media\/p\/p1\/exports\/t1-/);
 
-  const dl = await app.inject({ url: body.url, headers: as('owner') });
+  const dl = await app.inject({ url: body.url, headers: await as('owner') });
   assert.equal(dl.statusCode, 200);
   assert.match(String(dl.headers['content-disposition']), /attachment/);
   assert.ok(readZip(dl.rawPayload).size > 0);
-  assert.equal((await app.inject({ url: body.url, headers: as('boss') })).statusCode, 200, 'admin');
-  assert.equal((await app.inject({ url: body.url, headers: as('other') })).statusCode, 404, 'another user');
+  assert.equal((await app.inject({ url: body.url, headers: await as('boss') })).statusCode, 200, 'admin');
+  assert.equal((await app.inject({ url: body.url, headers: await as('other') })).statusCode, 404, 'another user');
   assert.equal((await app.inject({ url: body.url })).statusCode, 401, 'signed out');
-  assert.equal((await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: as('other'), payload: {} })).statusCode, 404);
+  assert.equal(
+    (await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: await as('other'), payload: {} })).statusCode,
+    404,
+  );
 
   // JianYing on this machine: straight into its drafts folder, unless a package is asked for
   draftsDir = path.join(TEST_DATA, 'jianying-drafts');
   fs.mkdirSync(draftsDir, { recursive: true });
   calls.length = 0;
-  const local = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: as('owner'), payload: {} });
+  const local = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: await as('owner'), payload: {} });
   assert.equal(local.json().mode, 'local', local.body);
   assert.equal(calls[0].draftsRoot, undefined);
-  const asked = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: as('owner'), payload: { package: true } });
+  const asked = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: await as('owner'), payload: { package: true } });
   assert.equal(asked.json().mode, 'package', asked.body);
   await app.close();
 });
 
-test('drafts folder: the one set or found on this machine, null when it does not exist', () => {
+test('drafts folder: the one set or found on this machine, null when it does not exist', async () => {
   process.env.KILOFRAME_JIANYING_DRAFTS_DIR = path.join(TEST_DATA, 'missing');
   assert.equal(jianyingDraftsDir(), null);
   process.env.KILOFRAME_JIANYING_DRAFTS_DIR = TEST_DATA;
@@ -257,7 +261,7 @@ test('route: unavailable when jianying-pro is not installed', async () => {
   const app = Fastify();
   await app.register(cookie);
   await registerRoutes(app, { jianying: { available: () => false, draftsDir: () => null, writeDraft: stubWriter } });
-  const h = { cookie: `kf_sid=${createSession('owner')}` };
+  const h = { cookie: `kf_sid=${await createSession('owner')}` };
   assert.equal((await app.inject({ url: '/api/jianying', headers: h })).json().available, false);
   const r = await app.inject({ method: 'POST', url: '/api/tasks/t1/jianying', headers: h, payload: {} });
   assert.equal(r.statusCode, 400);

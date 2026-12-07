@@ -59,15 +59,17 @@ export class Data extends Construct {
     this.table = new dynamodb.TableV2(this, 'Table', {
       partitionKey: { name: 'PK', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'SK', type: dynamodb.AttributeType.STRING },
-      globalSecondaryIndexes: [
-        {
-          indexName: 'GSI1',
-          partitionKey: { name: 'GSI1PK', type: dynamodb.AttributeType.STRING },
-          sortKey: { name: 'GSI1SK', type: dynamodb.AttributeType.STRING },
-        },
-      ],
+      // The repository's indexes (server/src/repo/dynamo.ts): GSI1 = an item's main parent (a project's tasks, a user's
+      // projects), GSI2 = a second one (a workflow's tasks and chats, a task's assets), GSI3 = a third (a chat's tasks,
+      // a user's chats); sort keys start with the zero-padded creation time
+      globalSecondaryIndexes: (['GSI1', 'GSI2', 'GSI3'] as const).map((indexName) => ({
+        indexName,
+        partitionKey: { name: `${indexName}PK`, type: dynamodb.AttributeType.STRING },
+        sortKey: { name: `${indexName}SK`, type: dynamodb.AttributeType.STRING },
+      })),
       billing: dynamodb.Billing.onDemand(),
-      timeToLiveAttribute: 'ttl',
+      // Epoch seconds: sessions, semaphore places, tool tokens (DynamoDB deletes them some time after)
+      timeToLiveAttribute: 'expiresAt',
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       deletionProtection: true,
       removalPolicy: RemovalPolicy.RETAIN,

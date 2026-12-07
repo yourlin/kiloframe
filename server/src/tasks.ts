@@ -32,7 +32,7 @@ import {
   IMAGE_MODELS,
   imageSize,
 } from '@kiloframe/shared';
-import { all, get, run, now, uid, json } from './db.ts';
+import { repo, now, uid, json, inProject } from './repo/index.ts';
 import { emit } from './events.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
@@ -61,7 +61,7 @@ import {
   type ProviderResult,
 } from './providers/types.ts';
 import { agentComplete } from './acp/manager.ts';
-import { ll, tl, userIdLang, taskLang } from './lang.ts';
+import { ll, tl, userIdLang, taskLang, loadTaskLang } from './lang.ts';
 import { qualityNode, reviewNode, setOnWaitingChange, waitingTasks, RetryUpstreamError, type HumanCtx } from './human.ts';
 import {
   lyricsPrompt,
@@ -128,44 +128,59 @@ export function taskView(t: TaskRow) {
   };
 }
 
-const ownerOf = (projectId: string) => get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', projectId)?.owner_id;
+// A project's owner and a task's project never change: cached, since every progress push and log line names them
+const owners = new Map<string, string | undefined>();
+const ownerOf = async (projectId: string) => {
+  if (!owners.has(projectId)) {
+    const owner = (await repo.projects.get(projectId))?.owner_id;
+    if (!owner) return undefined;
+    owners.set(projectId, owner);
+  }
+  return owners.get(projectId);
+};
+const taskProjects = new Map<string, string>();
+const projectOfTask = async (taskId: string) => {
+  let pid = taskProjects.get(taskId);
+  if (!pid) {
+    pid = (await repo.tasks.get(taskId))?.project_id;
+    if (pid) taskProjects.set(taskId, pid);
+  }
+  return pid;
+};
 
-function emitTask(id: string) {
-  const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id);
-  if (t) emit({ type: 'task', projectId: t.project_id, userId: ownerOf(t.project_id), data: taskView(t) });
+async function emitTask(id: string) {
+  const t = await repo.tasks.get(id);
+  if (t) emit({ type: 'task', projectId: t.project_id, userId: await ownerOf(t.project_id), data: taskView(t) });
 }
 
-export function log(taskId: string, message: string, level: 'info' | 'warn' | 'error' = 'info', nodeId?: string) {
-  run(
-    'INSERT INTO task_logs (task_id, ts, level, node_id, message) VALUES (?, ?, ?, ?, ?)',
-    taskId,
-    now(),
-    level,
-    nodeId ?? null,
-    message.slice(0, 8000),
-  );
-  const t = get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id = ?', taskId);
-  if (t)
-    emit({ type: 'task.log', projectId: t.project_id, userId: ownerOf(t.project_id), data: { taskId, ts: now(), level, nodeId, message } });
+/** Write a task log line (in call order) and push it; never rejects, so callers may leave it running */
+export function log(taskId: string, message: string, level: 'info' | 'warn' | 'error' = 'info', nodeId?: string): Promise<void> {
+  const ts = now();
+  const line = { ts, level, nodeId: nodeId ?? null, message: message.slice(0, 8000) };
+  return (async () => {
+    await repo.taskLogs.add(taskId, line);
+    const pid = await projectOfTask(taskId);
+    if (pid) emit({ type: 'task.log', projectId: pid, userId: await ownerOf(pid), data: { taskId, ts, level, nodeId, message } });
+  })().catch((e) => console.error(`[tasks] log for ${taskId} not written: ${(e as Error).message}`));
 }
 
 /** In-app notification (bell) + browser notification (the frontend pops it on the SSE 'notify' event). */
-export function notify(
+export async function notify(
   userId: string,
   n: { projectId?: string; taskId?: string; level: 'success' | 'error' | 'info'; title: string; body?: string },
 ) {
   const id = uid();
-  run(
-    'INSERT INTO notifications (id, user_id, project_id, task_id, level, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  await repo.notifications.create({
     id,
-    userId,
-    n.projectId ?? null,
-    n.taskId ?? null,
-    n.level,
-    n.title.slice(0, 200),
-    (n.body ?? '').slice(0, 1000),
-    now(),
-  );
+    user_id: userId,
+    project_id: n.projectId ?? null,
+    task_id: n.taskId ?? null,
+    level: n.level,
+    title: n.title.slice(0, 200),
+    body: (n.body ?? '').slice(0, 1000),
+    read: 0,
+    created_at: now(),
+  });
   emit({ type: 'notify', userId, projectId: n.projectId, data: { id, ...n, createdAt: now() } });
 }
 
@@ -177,7 +192,7 @@ function inferModule(graph: WorkflowGraph): ModuleKind | null {
   return mods.size === 1 ? [...mods][0] : null;
 }
 
-export function createTask(opts: {
+export async function createTask(opts: {
   projectId: string;
   graph: WorkflowGraph;
   title: string;
@@ -188,34 +203,34 @@ export function createTask(opts: {
   batchId?: string | null;
   /** Keep the results of unchanged paid steps from earlier runs of the workflow (agent re-runs); `regenerate` = make these again anyway */
   reuse?: { regenerate?: string[] };
-}) {
-  const lang = userIdLang(opts.userId);
+}): Promise<string> {
+  const lang = await userIdLang(opts.userId);
   const issues = validateGraph(opts.graph, lang);
   if (issues.length) throw Object.assign(new Error(issues.map((i) => i.message).join(ll(lang, '；', '; '))), { statusCode: 400, issues });
   const id = uid();
   const states: Record<string, NodeRunState> = Object.fromEntries(opts.graph.nodes.map((n) => [n.id, { status: 'pending' }]));
   if (opts.reuse && opts.workflowId)
-    Object.assign(states, reusable(opts.projectId, opts.workflowId, opts.graph, opts.reuse.regenerate).states);
+    Object.assign(states, (await reusable(opts.projectId, opts.workflowId, opts.graph, opts.reuse.regenerate)).states);
   const s = getSettings();
   const providers = { image: s.modules.image.provider, video: s.modules.video.provider, music: s.modules.music.provider };
-  run(
-    `INSERT INTO tasks (id, project_id, workflow_id, chat_id, title, source, module, status, progress, graph_json, node_states_json, provider, created_by, created_at, batch_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?)`,
+  await repo.tasks.create({
     id,
-    opts.projectId,
-    opts.workflowId ?? null,
-    opts.chatId ?? null,
-    opts.title.slice(0, 200),
-    opts.source,
-    inferModule(opts.graph) ?? 'workflow',
-    JSON.stringify(opts.graph),
-    JSON.stringify(states),
-    JSON.stringify(providers),
-    opts.userId,
-    now(),
-    opts.batchId ?? null,
-  );
-  emitTask(id);
+    project_id: opts.projectId,
+    workflow_id: opts.workflowId ?? null,
+    chat_id: opts.chatId ?? null,
+    title: opts.title.slice(0, 200),
+    source: opts.source,
+    module: inferModule(opts.graph) ?? 'workflow',
+    status: 'queued',
+    progress: 0,
+    graph_json: JSON.stringify(opts.graph),
+    node_states_json: JSON.stringify(states),
+    provider: JSON.stringify(providers),
+    created_by: opts.userId,
+    created_at: now(),
+    batch_id: opts.batchId ?? null,
+  });
+  await emitTask(id);
   schedule();
   return id;
 }
@@ -224,36 +239,66 @@ export function createTask(opts: {
 const controllers = new Map<string, AbortController>();
 setOnWaitingChange(() => schedule());
 
-export function schedule() {
-  const max = Math.max(1, getSettings().maxConcurrentTasks);
-  // Tasks waiting for human review don't take a concurrency slot; otherwise one unattended review would block everything after it
-  while (controllers.size - [...waitingTasks].filter((id) => controllers.has(id)).length < max) {
-    const next = get<TaskRow>("SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at LIMIT 1");
-    if (!next) return;
-    const ac = new AbortController();
-    controllers.set(next.id, ac);
-    run("UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?", now(), next.id);
-    executeTask(next.id, ac.signal).finally(() => {
-      controllers.delete(next.id);
-      schedule();
-    });
+// One scheduling pass at a time: a pass reads the free slots and claims queued tasks, and claiming is a storage round
+// trip now. A call during a pass makes the pass go round once more instead of starting a second one that would see
+// the same free slots.
+let scheduling = false;
+let scheduleAgain = false;
+/** Cancels that arrived while a claim was in flight (the task may be ours before its controller exists) */
+const cancelRequested = new Set<string>();
+
+export function schedule(): void {
+  if (scheduling) {
+    scheduleAgain = true;
+    return;
   }
+  scheduling = true;
+  void (async () => {
+    try {
+      do {
+        scheduleAgain = false;
+        const max = Math.max(1, getSettings().maxConcurrentTasks);
+        // Tasks waiting for human review don't take a concurrency slot; otherwise one unattended review would block everything after it
+        while (controllers.size - [...waitingTasks].filter((id) => controllers.has(id)).length < max) {
+          // Atomic: the oldest queued task becomes running here, so no other pass (or instance) takes it too
+          const next = await repo.tasks.claimNextQueued(now());
+          if (!next) break;
+          const ac = new AbortController();
+          controllers.set(next.id, ac);
+          if (cancelRequested.delete(next.id)) ac.abort();
+          executeTask(next.id, ac.signal)
+            .catch((e) => console.error(`[tasks] ${next.id}: ${(e as Error).message}`))
+            .finally(() => {
+              controllers.delete(next.id);
+              schedule();
+            });
+        }
+      } while (scheduleAgain);
+    } catch (e) {
+      console.error(`[tasks] scheduling failed: ${(e as Error).message}`);
+    } finally {
+      cancelRequested.clear();
+      scheduling = false;
+    }
+  })();
 }
 
-export function cancelTask(id: string) {
-  const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id);
+export async function cancelTask(id: string) {
+  const t = await repo.tasks.get(id);
   if (!t) return false;
-  if (t.status === 'queued') {
-    run("UPDATE tasks SET status = 'cancelled', finished_at = ? WHERE id = ?", now(), id);
-    emitTask(id);
+  // Only from queued: when the scheduler claimed it meanwhile, it is cancelled as a running task below
+  if (t.status === 'queued' && (await repo.tasks.transition(id, ['queued'], { status: 'cancelled', finished_at: now() }))) {
+    await emitTask(id);
     return true;
   }
-  controllers.get(id)?.abort();
+  const c = controllers.get(id);
+  if (c) c.abort();
+  else if (scheduling) cancelRequested.add(id);
   return true;
 }
 
-export function retryTask(id: string) {
-  const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id);
+export async function retryTask(id: string) {
+  const t = await repo.tasks.get(id);
   if (!t || t.status === 'running' || t.status === 'queued') return false;
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
   for (const [k, s] of Object.entries(states)) {
@@ -269,27 +314,32 @@ export function retryTask(id: string) {
     states[k] = offline ? { status: 'pending', resume: s.resume } : { status: 'pending' };
   }
   const lastRun = t.started_at && t.finished_at ? t.finished_at - t.started_at : 0;
-  run(
-    "UPDATE tasks SET status = 'queued', error = NULL, finished_at = NULL, started_at = NULL, prior_run_ms = COALESCE(prior_run_ms, 0) + ?, node_states_json = ? WHERE id = ?",
-    lastRun,
-    JSON.stringify(states),
-    id,
-  );
-  emitTask(id);
+  // Only from the status read above: a second retry at the same time finds it queued and does nothing
+  const ok = await repo.tasks.transition(id, [t.status], {
+    status: 'queued',
+    error: null,
+    finished_at: null,
+    started_at: null,
+    prior_run_ms: (t.prior_run_ms ?? 0) + lastRun,
+    node_states_json: JSON.stringify(states),
+  });
+  if (!ok) return false;
+  await emitTask(id);
   schedule();
   return true;
 }
 
 /** On startup: re-queue running tasks; cloud nodes re-attach via their saved InferenceId and are not resubmitted. */
-export function recoverTasks() {
-  for (const t of all<TaskRow>("SELECT * FROM tasks WHERE status = 'running'")) {
+export async function recoverTasks() {
+  for (const t of await repo.tasks.listByStatus('running')) {
+    await loadTaskLang(t.id);
     const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
     for (const s of Object.values(states))
       if (s.status === 'running') {
         s.status = 'pending';
         s.message = tl(t.id, '服务重启后恢复', 'Resumed after server restart');
       }
-    run("UPDATE tasks SET status = 'queued', node_states_json = ? WHERE id = ?", JSON.stringify(states), t.id);
+    await repo.tasks.transition(t.id, ['running'], { status: 'queued', node_states_json: JSON.stringify(states) });
   }
   schedule();
 }
@@ -357,7 +407,16 @@ export function resolveRefs(params: Record<string, unknown>, states: Record<stri
 }
 
 async function executeTask(taskId: string, signal: AbortSignal) {
-  const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', taskId)!;
+  const t = (await repo.tasks.get(taskId))!;
+  await loadTaskLang(taskId);
+  const owner = await ownerOf(t.project_id);
+  // This run's writes to its task row, one after another in call order: the progress writes are throttled and not
+  // awaited, so without the queue a slow earlier write could land after a later one and roll the node states back
+  let writes: Promise<void> = Promise.resolve();
+  const write = (fn: () => Promise<void>) => {
+    writes = writes.then(fn).catch((e) => console.error(`[tasks] ${taskId}: write failed: ${(e as Error).message}`));
+    return writes;
+  };
   const graph = json<WorkflowGraph>(t.graph_json, { nodes: [], edges: [] });
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
   const providers = json<Record<string, string>>(t.provider, {});
@@ -385,22 +444,23 @@ async function executeTask(taskId: string, signal: AbortSignal) {
     let skipped = false;
     if (force || ts - lastPersist > 1000) {
       lastPersist = ts;
-      run('UPDATE tasks SET node_states_json = ?, progress = ? WHERE id = ?', JSON.stringify(states), progress, taskId);
+      const node_states_json = JSON.stringify(states);
+      void write(() => repo.tasks.update(taskId, { node_states_json, progress }));
     } else skipped = true;
     if (force || ts - lastEmit > 300) {
       lastEmit = ts;
       emit({
         type: 'task.progress',
         projectId: t.project_id,
-        userId: ownerOf(t.project_id),
+        userId: owner,
         data: { taskId, progress, nodeStates: states },
       });
     } else skipped = true;
     // An update skipped by the throttle must be written later, or the last state (e.g. "waiting for review") is lost
     if (skipped) trailing = setTimeout(() => persist(true), 1100);
   };
-  log(taskId, tl(taskId, `任务开始（${order.length} 个节点）`, `Task started (${order.length} nodes)`));
-  emitTask(taskId);
+  void log(taskId, tl(taskId, `任务开始（${order.length} 个节点）`, `Task started (${order.length} nodes)`));
+  await emitTask(taskId);
   let outcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
   let errMsg: string | null = null;
   try {
@@ -419,7 +479,7 @@ async function executeTask(taskId: string, signal: AbortSignal) {
       const { params: resolvedParams, mediaRefs } = resolveRefs(node.data.params ?? {}, states);
       if (mediaRefs.length) inputs.__refs = mediaRefs;
       Object.assign(st, { status: 'running', startedAt: now(), progress: 0, error: undefined });
-      run('UPDATE tasks SET current_node = ? WHERE id = ?', nodeId, taskId);
+      void write(() => repo.tasks.update(taskId, { current_node: nodeId }));
       persist(true);
       const exec = Object.hasOwn(EXECUTORS, node.type) ? EXECUTORS[node.type] : undefined;
       try {
@@ -438,7 +498,7 @@ async function executeTask(taskId: string, signal: AbortSignal) {
             Object.assign(st, patch);
             persist();
           },
-          log: (m, level) => log(taskId, m, level, nodeId),
+          log: (m, level) => void log(taskId, m, level, nodeId),
         });
         Object.assign(st, { status: 'succeeded', progress: 1, outputs, finishedAt: now() });
         persist(true);
@@ -486,13 +546,14 @@ async function executeTask(taskId: string, signal: AbortSignal) {
       for (const g of gens) for (const e of graph.edges.filter((x) => x.target === g && x.targetHandle === 'seed')) reset.add(e.source);
       const reseeded = reseedGraph(graph, reset);
       for (const n of graph.nodes) if (reset.has(n.id)) n.data.params = reseeded.nodes.find((x) => x.id === n.id)!.data.params;
-      run('UPDATE tasks SET graph_json = ? WHERE id = ?', JSON.stringify(graph), taskId);
+      const graph_json = JSON.stringify(graph);
+      void write(() => repo.tasks.update(taskId, { graph_json }));
       for (const id of reset)
         states[id] =
           id === qcId
             ? { status: 'pending', attempts: err.attempt, message: tl(taskId, `第 ${err.attempt} 次重抽`, `Re-roll ${err.attempt}`) }
             : { status: 'pending' };
-      log(
+      void log(
         taskId,
         tl(
           taskId,
@@ -534,24 +595,32 @@ async function executeTask(taskId: string, signal: AbortSignal) {
     }
     if (failure) throw failure;
     persist(true);
-    run("UPDATE tasks SET status = 'succeeded', progress = 1, current_node = NULL, finished_at = ? WHERE id = ?", now(), taskId);
-    log(taskId, tl(taskId, '任务完成', 'Task completed'));
+    const finishedAt = now();
+    await write(async () => {
+      await repo.tasks.transition(taskId, ['running'], { status: 'succeeded', progress: 1, current_node: null, finished_at: finishedAt });
+    });
+    void log(taskId, tl(taskId, '任务完成', 'Task completed'));
   } catch (e) {
     for (const s of Object.values(states)) if (s.status === 'pending' || s.status === 'running') s.status = 'skipped';
     persist(true);
     outcome = e instanceof CancelledError || signal.aborted ? 'cancelled' : 'failed';
     errMsg = outcome === 'failed' ? (e as Error).message : null;
-    run('UPDATE tasks SET status = ?, error = ?, finished_at = ? WHERE id = ?', outcome, errMsg, now(), taskId);
-    log(
+    const finishedAt = now();
+    const failed = { status: outcome, error: errMsg, finished_at: finishedAt } as const;
+    await write(async () => {
+      await repo.tasks.transition(taskId, ['running'], failed);
+    });
+    void log(
       taskId,
       outcome === 'cancelled' ? tl(taskId, '任务已取消', 'Task cancelled') : tl(taskId, `任务失败：${errMsg}`, `Task failed: ${errMsg}`),
       outcome === 'cancelled' ? 'warn' : 'error',
     );
   }
-  emitTask(taskId);
+  await writes;
+  await emitTask(taskId);
   if (outcome !== 'cancelled' && t.created_by) {
-    const assets = get<{ c: number }>('SELECT COUNT(*) AS c FROM assets WHERE task_id = ?', taskId)!.c;
-    notify(
+    const assets = await repo.assets.countByTask(taskId);
+    await notify(
       t.created_by,
       outcome === 'succeeded'
         ? {
@@ -593,7 +662,7 @@ const MIME: Record<string, string> = {
 /** Content type by file extension (never the client-supplied type: an uploaded SVG / HTML must not be served as such). */
 export const mimeOf = (fmt: string) => MIME[fmt.toLowerCase()] ?? 'application/octet-stream';
 
-export function createAsset(a: {
+export async function createAsset(a: {
   projectId: string;
   taskId?: string;
   nodeId?: string;
@@ -603,46 +672,41 @@ export function createAsset(a: {
   mime?: string;
   text?: string;
   meta?: unknown;
-}) {
+}): Promise<string> {
   const id = uid();
   const size = a.filePath ? fs.statSync(a.filePath).size : a.text ? Buffer.byteLength(a.text) : 0;
-  run(
-    `INSERT INTO assets (id, project_id, task_id, node_id, kind, name, file_path, mime, size, text_content, meta_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  await repo.assets.create({
     id,
-    a.projectId,
-    a.taskId ?? null,
-    a.nodeId ?? null,
-    a.kind,
-    a.name.slice(0, 200),
-    a.filePath ?? null,
-    a.mime ?? null,
+    project_id: a.projectId,
+    task_id: a.taskId ?? null,
+    node_id: a.nodeId ?? null,
+    kind: a.kind,
+    name: a.name.slice(0, 200),
+    file_path: a.filePath ?? null,
+    mime: a.mime ?? null,
     size,
-    a.text ?? null,
-    JSON.stringify(a.meta ?? {}),
-    now(),
-  );
-  emit({ type: 'asset', projectId: a.projectId, userId: ownerOf(a.projectId), data: { id } });
-  if (a.filePath) thumbOnSave(id);
+    text_content: a.text ?? null,
+    meta_json: JSON.stringify(a.meta ?? {}),
+    favorite: 0,
+    created_at: now(),
+  });
+  emit({ type: 'asset', projectId: a.projectId, userId: await ownerOf(a.projectId), data: { id } });
+  if (a.filePath) thumbOnSave(id).catch(() => {});
   return id;
 }
 
-function assetFile(projectId: string, ref: unknown, kind: 'image' | 'video' | 'audio'): { path: string; id: string } | null {
+async function assetFile(projectId: string, ref: unknown, kind: 'image' | 'video' | 'audio'): Promise<{ path: string; id: string } | null> {
   const id = typeof ref === 'string' ? ref : (ref as MediaRef | undefined)?.assetId;
   if (!id) return null;
-  const a = get<{ file_path: string | null; kind: string }>(
-    'SELECT file_path, kind FROM assets WHERE id = ? AND project_id = ?',
-    id,
-    projectId,
-  );
-  if (!a?.file_path || !fs.existsSync(a.file_path)) throw new Error(pl(projectId, `找不到素材 ${id}`, `Asset ${id} not found`));
+  const a = inProject(await repo.assets.get(id), projectId);
+  if (!a?.file_path || !fs.existsSync(a.file_path)) throw new Error(await pl(projectId, `找不到素材 ${id}`, `Asset ${id} not found`));
   if (a.kind !== kind)
-    throw new Error(pl(projectId, `素材 ${id} 类型为 ${a.kind}，需要 ${kind}`, `Asset ${id} is ${a.kind}, expected ${kind}`));
+    throw new Error(await pl(projectId, `素材 ${id} 类型为 ${a.kind}，需要 ${kind}`, `Asset ${id} is ${a.kind}, expected ${kind}`));
   return { path: a.file_path, id };
 }
 
 /** Pick by the language of the project owner (when only a project id is at hand). */
-const pl = (projectId: string, zh: string, en: string) => ll(userIdLang(ownerOf(projectId)), zh, en);
+const pl = async (projectId: string, zh: string, en: string) => ll(await userIdLang(await ownerOf(projectId)), zh, en);
 
 const str = (v: unknown, d = '') => (typeof v === 'string' ? v : v == null ? d : String(v));
 const num = (v: unknown, d: number) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? d : Number(v));
@@ -655,7 +719,8 @@ const seedOf = (ctx: ExecCtx, d: number) => {
 
 type Executor = (ctx: ExecCtx) => Promise<Record<string, unknown>>;
 
-async function agentNode(ctx: ExecCtx, prompt: string) {
+async function agentNode(ctx: ExecCtx, promptIn: string | Promise<string>) {
+  const prompt = await promptIn;
   ctx.update({ stage: 'agent', message: tl(ctx.taskId, '等待本地 Agent…', 'Waiting for the local agent…'), progress: 0.05 });
   let chars = 0;
   const text = await agentComplete(prompt, {
@@ -679,8 +744,8 @@ async function agentNode(ctx: ExecCtx, prompt: string) {
 /** Shared cloud generation node: take a slot -> provider.run -> store the results */
 type JobInput = ProviderJob extends infer J ? (J extends ProviderJob ? Omit<J, 'jobId' | 'outDir' | 'resume'> : never) : never;
 /** Type of a node within a task (used by multi-endpoint routing) */
-const nodeTypeOf = (taskId: string, nodeId: string) => {
-  const g = json<WorkflowGraph>(get<{ graph_json: string }>('SELECT graph_json FROM tasks WHERE id = ?', taskId)?.graph_json ?? '{}', {
+const nodeTypeOf = async (taskId: string, nodeId: string) => {
+  const g = json<WorkflowGraph>((await repo.tasks.get(taskId))?.graph_json ?? '{}', {
     nodes: [],
     edges: [],
   });
@@ -753,7 +818,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
   // falls back to the image endpoint); switch to the module chosen by the task's routing
   let module = moduleIn;
   if (!ctx.state.route && ctx.providers[moduleIn] === 'sagemaker') {
-    const { graph, type } = nodeTypeOf(ctx.taskId, ctx.nodeId);
+    const { graph, type } = await nodeTypeOf(ctx.taskId, ctx.nodeId);
     const r = (await routeFor(ctx.taskId, graph)).routes[ctx.nodeId];
     if (r && r.module !== moduleIn && NODE_CAPS[type]?.some((o) => o.module === r.module) && ctx.providers[r.module] === 'sagemaker')
       module = r.module;
@@ -781,7 +846,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
     if (provider.kind === 'sagemaker') {
       // Multi-endpoint: route by the whole task's capability needs (stored in the node state, reused after restart)
       if (!ctx.state.route) {
-        const { graph } = nodeTypeOf(ctx.taskId, ctx.nodeId);
+        const { graph } = await nodeTypeOf(ctx.taskId, ctx.nodeId);
         const plan = await routeFor(ctx.taskId, graph);
         const r = plan.routes[ctx.nodeId];
         if (r && r.module === module) ctx.state.route = { module: r.module, endpointName: r.endpointName, cap: r.cap };
@@ -839,7 +904,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
           'warn',
         );
         releaseEndpoint?.();
-        if (costFrom) chargeCost(ctx, module, costFrom);
+        if (costFrom) await chargeCost(ctx, module, costFrom);
         endpointName = e.endpointName;
         ctx.state.route = { ...ctx.state.route, module, endpointName };
         ctx.state.resume = undefined;
@@ -856,7 +921,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
       }
     }
   } finally {
-    if (costFrom) chargeCost(ctx, module, costFrom);
+    if (costFrom) await chargeCost(ctx, module, costFrom);
     releaseEndpoint?.();
     release();
   }
@@ -891,7 +956,7 @@ async function musicNode(ctx: ExecCtx, mode: 'generate' | 'plan') {
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回音频', 'The cloud returned no audio'));
   const name = `${ctx.title} · seed ${req.seed}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -915,7 +980,7 @@ async function musicNode(ctx: ExecCtx, mode: 'generate' | 'plan') {
 
 /** Upscale: upstream image / video -> Real-ESRGAN on the image endpoint -> new asset */
 async function upscaleNode(ctx: ExecCtx, kind: 'image' | 'video') {
-  const src = assetFile(ctx.projectId, ctx.inputs[kind], kind);
+  const src = await assetFile(ctx.projectId, ctx.inputs[kind], kind);
   if (!src)
     throw new Error(
       kind === 'image'
@@ -937,15 +1002,12 @@ async function upscaleNode(ctx: ExecCtx, kind: 'image' | 'video') {
         )
       : tl(ctx.taskId, `长边 ${size.target}px`, `long edge ${size.target}px`)
     : `×${size.scale}`;
-  const srcMeta = json<Record<string, any>>(
-    get<{ meta_json: string }>('SELECT meta_json FROM assets WHERE id = ?', src.id)?.meta_json ?? '{}',
-    {},
-  );
+  const srcMeta = json<Record<string, any>>((await repo.assets.get(src.id))?.meta_json ?? '{}', {});
   const res = await cloudNode(ctx, 'image', { module: 'image', request: { task: 'upscale', kind, model, ...size }, source: src.path });
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回超分结果', 'The cloud returned no upscale result'));
   const name = `${ctx.title} · ${f.width}×${f.height}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -977,9 +1039,9 @@ async function upscaleNode(ctx: ExecCtx, kind: 'image' | 'video') {
 }
 
 async function lipsyncNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.video, 'video');
+  const src = await assetFile(ctx.projectId, ctx.inputs.video, 'video');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接要对口型的视频', 'No video connected for lip sync'));
-  const voice = assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
+  const voice = await assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
   if (!voice) throw new Error(tl(ctx.taskId, '没有连接语音 / 歌声音频', 'No speech / singing audio connected'));
   const p = ctx.params;
   const request: LipsyncRequest = {
@@ -990,15 +1052,12 @@ async function lipsyncNode(ctx: ExecCtx) {
     guidance: num(p.guidance, 1.5),
     seed: Math.round(num(p.seed, 1247)),
   };
-  const srcMeta = json<Record<string, any>>(
-    get<{ meta_json: string }>('SELECT meta_json FROM assets WHERE id = ?', src.id)?.meta_json ?? '{}',
-    {},
-  );
+  const srcMeta = json<Record<string, any>>((await repo.assets.get(src.id))?.meta_json ?? '{}', {});
   const res = await cloudNode(ctx, 'video', { module: 'video', request, source: src.path, audio: voice.path });
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回对口型结果', 'The cloud returned no lip-sync result'));
   const name = `${ctx.title} · ${tl(ctx.taskId, '对口型', 'Lip sync')}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1052,12 +1111,17 @@ export function unchargedSeconds(endpointName: string, from: number, to: number)
   return free / 1000;
 }
 
-function chargeCost(ctx: ExecCtx, module: ModuleKind, from: { at: number; endpointName: string }) {
+async function chargeCost(ctx: ExecCtx, module: ModuleKind, from: { at: number; endpointName: string }) {
   const e = moduleEndpoints(module).find((x) => x.endpointName === from.endpointName);
   if (!e) return;
-  // Kept on the node too, so the performance view can say which step cost what
-  const usd = recordTaskCost(ctx.taskId, e.instanceType, unchargedSeconds(from.endpointName, from.at, Date.now()));
-  ctx.state.costUsd = (ctx.state.costUsd ?? 0) + usd;
+  const seconds = unchargedSeconds(from.endpointName, from.at, Date.now());
+  try {
+    // Kept on the node too, so the performance view can say which step cost what
+    const usd = await recordTaskCost(ctx.taskId, e.instanceType, seconds);
+    ctx.state.costUsd = (ctx.state.costUsd ?? 0) + usd;
+  } catch (err) {
+    ctx.log(`cost not recorded: ${(err as Error).message}`, 'warn');
+  }
 }
 
 /** Output directory of a local node (same as cloud nodes: one directory per run, so re-rolls / retries don't overwrite each other) */
@@ -1070,7 +1134,7 @@ function localOutDir(ctx: ExecCtx) {
 }
 
 async function frameNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.video, 'video');
+  const src = await assetFile(ctx.projectId, ctx.inputs.video, 'video');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接视频', 'No video connected'));
   const at: FrameAt = ctx.params.at === 'first' ? 'first' : ctx.params.at === 'time' ? Math.max(0, num(ctx.params.time, 0)) : 'last';
   ctx.update({ stage: 'running', message: tl(ctx.taskId, '截取画面', 'Grabbing frame'), progress: 0.3 });
@@ -1083,7 +1147,7 @@ async function frameNode(ctx: ExecCtx) {
         ? tl(ctx.taskId, '尾帧', 'last frame')
         : `${Number(at).toFixed(1)}s`;
   const name = `${ctx.title} · ${label}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1098,7 +1162,7 @@ async function frameNode(ctx: ExecCtx) {
 }
 
 async function trimNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.video, 'video');
+  const src = await assetFile(ctx.projectId, ctx.inputs.video, 'video');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接视频', 'No video connected'));
   const start = Math.max(0, num(ctx.params.start, 0));
   const dur = Math.max(0, num(ctx.params.duration, 0));
@@ -1106,7 +1170,7 @@ async function trimNode(ctx: ExecCtx) {
   const out = path.join(localOutDir(ctx), 'clip.mp4');
   const v = await trimVideo(src.path, start, dur || undefined, out);
   const name = `${ctx.title} · ${v.start.toFixed(1)}s+${v.seconds.toFixed(1)}s`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1147,7 +1211,7 @@ async function motionNode(ctx: ExecCtx, entry: 'motionSceneNode' | 'bgmNode' = '
   });
   const m = await motionMod;
   // Whether this node feeds a film as its music bed (then its length must match the film)
-  const g = json<WorkflowGraph>(get<{ graph_json: string }>('SELECT graph_json FROM tasks WHERE id = ?', ctx.taskId)?.graph_json, {
+  const g = json<WorkflowGraph>((await repo.tasks.get(ctx.taskId))?.graph_json, {
     nodes: [],
     edges: [],
   });
@@ -1164,14 +1228,13 @@ async function motionNode(ctx: ExecCtx, entry: 'motionSceneNode' | 'bgmNode' = '
   });
 }
 
-const taskOwner = (taskId: string) =>
-  get<{ created_by: string | null }>('SELECT created_by FROM tasks WHERE id = ?', taskId)?.created_by ?? '';
+const taskOwner = async (taskId: string) => (await repo.tasks.get(taskId))?.created_by ?? '';
 
 /** Character -> appearance text + main reference image (copied into this project as an asset so it can feed first frame / reference inputs) */
 async function characterNode(ctx: ExecCtx) {
   const id = str(ctx.params.characterId);
   if (!id) throw new Error(tl(ctx.taskId, '请选择一个角色', 'Please choose a character'));
-  const r = characterRow(taskOwner(ctx.taskId), id);
+  const r = await characterRow(await taskOwner(ctx.taskId), id);
   const out: Record<string, unknown> = { text: characterText(r, taskLang(ctx.taskId)) };
   const img = mainImage(r);
   if (img && fs.existsSync(img.file)) {
@@ -1179,7 +1242,7 @@ async function characterNode(ctx: ExecCtx) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(img.file, dest);
     const name = `${r.name} · ${tl(ctx.taskId, '参考图', 'Reference')}`;
-    const assetId = createAsset({
+    const assetId = await createAsset({
       projectId: ctx.projectId,
       taskId: ctx.taskId,
       nodeId: ctx.nodeId,
@@ -1195,7 +1258,7 @@ async function characterNode(ctx: ExecCtx) {
 }
 
 async function attachNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const src = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接图片', 'No image connected'));
   const id = str(ctx.params.characterId);
   if (!id) throw new Error(tl(ctx.taskId, '请选择要存入的角色', 'Please choose the character to save to'));
@@ -1203,7 +1266,7 @@ async function attachNode(ctx: ExecCtx) {
     ['main', 'turnaround', 'expressions', 'other'].includes(str(ctx.params.role)) ? str(ctx.params.role) : 'other'
   ) as CharImageRole;
   const ref = ctx.inputs.image as MediaRef;
-  const c = addCharacterImage(taskOwner(ctx.taskId), id, src.path, role, { width: ref.width, height: ref.height });
+  const c = await addCharacterImage(await taskOwner(ctx.taskId), id, src.path, role, { width: ref.width, height: ref.height });
   ctx.log(tl(ctx.taskId, `已存入角色「${c.name}」（${role}）`, `Saved to character "${c.name}" (${role})`));
   return { image: ref };
 }
@@ -1212,11 +1275,11 @@ async function composeNode(ctx: ExecCtx) {
   const p = ctx.params;
   const clips: { path: string; id: string }[] = [];
   for (let i = 1; i <= 8; i++) {
-    const f = assetFile(ctx.projectId, ctx.inputs[`clip_${i}`], 'video');
+    const f = await assetFile(ctx.projectId, ctx.inputs[`clip_${i}`], 'video');
     if (f) clips.push(f);
   }
   if (!clips.length) throw new Error(tl(ctx.taskId, '没有连接任何视频片段', 'No video clips connected'));
-  const bgm = assetFile(ctx.projectId, ctx.inputs.bgm, 'audio');
+  const bgm = await assetFile(ctx.projectId, ctx.inputs.bgm, 'audio');
   const mode = str(p.audio, 'duck');
   const lens = clips.map((c) => probeVideo(c.path).seconds);
   const total = lens.reduce((a, s) => a + s, 0);
@@ -1225,9 +1288,10 @@ async function composeNode(ctx: ExecCtx) {
   if (!subtitles.length) {
     const overlap = p.transition === 'fade' ? num(p.transition_seconds, 0.5) : 0;
     let at = 0;
+    const metaOf = new Map((await Promise.all(clips.map((c) => repo.assets.get(c.id)))).map((x, i) => [clips[i].id, x?.meta_json]));
     clips.forEach((c, i) => {
       const meta = json<{ motion?: { soft?: boolean; cues?: { start: number; end: number; text: string }[] } }>(
-        get<{ meta_json: string }>('SELECT meta_json FROM assets WHERE id = ?', c.id)?.meta_json ?? '{}',
+        metaOf.get(c.id) ?? '{}',
         {},
       );
       for (const q of meta.motion?.soft ? (meta.motion.cues ?? []) : [])
@@ -1264,7 +1328,7 @@ async function composeNode(ctx: ExecCtx) {
     },
   );
   const name = `${ctx.title} · ${tl(ctx.taskId, '成片', 'Final cut')} ${v.seconds.toFixed(1)}s`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1283,7 +1347,7 @@ async function composeNode(ctx: ExecCtx) {
     },
   });
   if (v.srt)
-    createAsset({
+    await createAsset({
       projectId: ctx.projectId,
       taskId: ctx.taskId,
       nodeId: ctx.nodeId,
@@ -1304,7 +1368,7 @@ async function composeNode(ctx: ExecCtx) {
 }
 
 async function gridSplitNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const src = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接宫格图', 'No grid image connected'));
   const m = /^(\d)x(\d)$/.exec(str(ctx.params.grid, '3x3'));
   const rows = Math.min(5, Math.max(1, Number(m?.[1] ?? 3))),
@@ -1316,7 +1380,7 @@ async function gridSplitNode(ctx: ExecCtx) {
   let chosen: MediaRef | null = null;
   for (const [i, c] of cells.entries()) {
     const name = `${ctx.title} · ${tl(ctx.taskId, `第 ${i + 1} 格`, `Cell ${i + 1}`)}`;
-    const assetId = createAsset({
+    const assetId = await createAsset({
       projectId: ctx.projectId,
       taskId: ctx.taskId,
       nodeId: ctx.nodeId,
@@ -1343,7 +1407,7 @@ async function wanNode(ctx: ExecCtx) {
   const p = ctx.params;
   const prompt = textOf(ctx.inputs, 'prompt', p).trim();
   if (!prompt) throw new Error(tl(ctx.taskId, '提示词为空', 'Prompt is empty'));
-  const first = assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
+  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
   const conds: LocalCondition[] = first ? [{ type: 'image', role: 'keyframe', frame_index: 0, localPath: first.path }] : [];
   const duration = Math.max(1, Math.min(5, num(p.duration_seconds, 5)));
   const request = {
@@ -1368,7 +1432,7 @@ async function wanNode(ctx: ExecCtx) {
   const res = await cloudNode(ctx, 'video', { module: 'video', request, conditions: conds } as any);
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回视频', 'The cloud returned no video'));
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1403,9 +1467,9 @@ async function wanNode(ctx: ExecCtx) {
 
 /** Digital human: portrait + voice -> talking / singing video (the `avatar` capability of the "Video · digital human" endpoint) */
 async function avatarNode(ctx: ExecCtx) {
-  const img = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const img = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   if (!img) throw new Error(tl(ctx.taskId, '没有连接人像', 'No portrait connected'));
-  const voice = assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
+  const voice = await assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
   if (!voice) throw new Error(tl(ctx.taskId, '没有连接语音 / 歌声', 'No speech / singing connected'));
   const request: AvatarRequest = {
     task: 'avatar',
@@ -1419,7 +1483,7 @@ async function avatarNode(ctx: ExecCtx) {
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回视频', 'The cloud returned no video'));
   const name = `${ctx.title} · ${tl(ctx.taskId, '数字人', 'Digital human')}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1445,7 +1509,7 @@ async function avatarNode(ctx: ExecCtx) {
 
 /** Stem separation: each stem is saved as an audio asset and output on the port of the same name */
 async function separateNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
+  const src = await assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接歌曲', 'No song connected'));
   const mode = ctx.params.mode === '4stems' ? '4stems' : 'vocals';
   const res = await cloudNode(ctx, 'video', { module: 'video', request: { task: 'separate', mode } as SeparateRequest, source: src.path });
@@ -1457,7 +1521,7 @@ async function separateNode(ctx: ExecCtx) {
   for (const f of res.files) {
     const n = f.name ?? 'audio';
     const name = `${ctx.title} · ${label[n] ?? n}`;
-    const assetId = createAsset({
+    const assetId = await createAsset({
       projectId: ctx.projectId,
       taskId: ctx.taskId,
       nodeId: ctx.nodeId,
@@ -1483,10 +1547,10 @@ async function ttsNode(ctx: ExecCtx) {
   const text = textOf(ctx.inputs, 'text', ctx.params).trim();
   if (!text) throw new Error(tl(ctx.taskId, '没有要配音的文字', 'No text to voice'));
   const cid = str(ctx.params.characterId);
-  const owner = taskOwner(ctx.taskId);
-  const ch = cid ? characterRow(owner, cid) : null;
+  const owner = await taskOwner(ctx.taskId);
+  const ch = cid ? await characterRow(owner, cid) : null;
   // Voice source: connected reference audio > character's voice sample > character's preset voice > node's preset voice
-  const refAsset = assetFile(ctx.projectId, ctx.inputs.ref, 'audio');
+  const refAsset = await assetFile(ctx.projectId, ctx.inputs.ref, 'audio');
   const refPath = refAsset?.path ?? (ch?.voice_sample && fs.existsSync(ch.voice_sample) ? ch.voice_sample : undefined);
   const refText = str(ctx.params.ref_text).trim() || (!refAsset && ch?.voice_text) || '';
   const voice = ch?.voice || str(ctx.params.voice, TTS_VOICES[0].value);
@@ -1519,11 +1583,11 @@ async function ttsNode(ctx: ExecCtx) {
       'warn',
     );
   // The character sample's transcript was auto-detected: write it back to the character so it isn't re-detected next time
-  if (ch && !refAsset && !ch.voice_text && typeof res.meta?.refText === 'string') setVoiceText(owner, ch.id, res.meta.refText);
+  if (ch && !refAsset && !ch.voice_text && typeof res.meta?.refText === 'string') await setVoiceText(owner, ch.id, res.meta.refText);
   const f = res.files.find((x) => x.kind === 'audio');
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回语音', 'The cloud returned no speech'));
   const name = `${ctx.title} · ${tl(ctx.taskId, '配音', 'Voice-over')}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1570,7 +1634,7 @@ async function pollyNode(ctx: ExecCtx) {
   });
   const seconds = probeVideo(out).seconds;
   const name = `${ctx.title} · ${tl(ctx.taskId, '配音', 'Voice-over')}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1598,14 +1662,14 @@ async function pollyNode(ctx: ExecCtx) {
 
 /** Speech recognition -> subtitles (the `asr` capability of the video endpoint) */
 async function transcribeNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.video, 'video') ?? assetFile(ctx.projectId, ctx.inputs.audio, 'audio');
+  const src = (await assetFile(ctx.projectId, ctx.inputs.video, 'video')) ?? (await assetFile(ctx.projectId, ctx.inputs.audio, 'audio'));
   if (!src) throw new Error(tl(ctx.taskId, '没有连接视频或音频', 'No video or audio connected'));
   const lang = str(ctx.params.language, 'auto');
   const request: AsrRequest = { task: 'asr', language: lang === 'auto' ? null : lang };
   const res = await cloudNode(ctx, 'video', { module: 'video', request, source: src.path });
   const tr = res.meta?.transcript as { text: string; srt: string; language?: string; segments?: unknown[] } | undefined;
   if (!tr) throw new Error(tl(ctx.taskId, '云端未返回识别结果', 'The cloud returned no transcription'));
-  createAsset({
+  await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1625,7 +1689,7 @@ async function transcribeNode(ctx: ExecCtx) {
 
 /** Cutout: outputs a transparent PNG (the `cutout` capability of the image endpoint) */
 async function cutoutNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const src = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接图片', 'No image connected'));
   const res = await cloudNode(ctx, 'image', {
     module: 'image',
@@ -1635,7 +1699,7 @@ async function cutoutNode(ctx: ExecCtx) {
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回抠图结果', 'The cloud returned no cutout result'));
   const name = `${ctx.title} · ${tl(ctx.taskId, '抠图', 'Cutout')}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1650,7 +1714,7 @@ async function cutoutNode(ctx: ExecCtx) {
 
 /** Outpaint: center the source on a canvas of the target aspect locally (gray border) -> the image-edit model fills it in */
 async function outpaintNode(ctx: ExecCtx) {
-  const src = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const src = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   if (!src) throw new Error(tl(ctx.taskId, '没有连接图片', 'No image connected'));
   const preset = IMAGE_MODELS.find((m) => m.supportsEdit);
   if (!preset) throw new Error(tl(ctx.taskId, '没有支持图像编辑的模型', 'No model supports image editing'));
@@ -1680,7 +1744,7 @@ async function outpaintNode(ctx: ExecCtx) {
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回扩图结果', 'The cloud returned no outpaint result'));
   const name = `${ctx.title} · ${tl(ctx.taskId, '扩图', 'Outpaint')} ${aspectKey}`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1707,7 +1771,7 @@ async function imageNode(ctx: ExecCtx) {
   const prompt = textOf(ctx.inputs, 'prompt', p).trim();
   if (!prompt) throw new Error(tl(ctx.taskId, '提示词为空', 'Prompt is empty'));
   const [width, height] = imageSize(str(p.aspect, '1:1'), Math.min(Number(p.long_edge) || 1328, preset.maxEdge));
-  const edit = assetFile(ctx.projectId, ctx.inputs.image, 'image');
+  const edit = await assetFile(ctx.projectId, ctx.inputs.image, 'image');
   const external = !!str(p.source);
   if (edit && !preset.supportsEdit && !external)
     ctx.log(
@@ -1735,9 +1799,10 @@ async function imageNode(ctx: ExecCtx) {
     editImage: edit && (preset.supportsEdit || external) ? edit.path : undefined,
   });
   if (!res.files.length) throw new Error(tl(ctx.taskId, '云端未返回图片', 'The cloud returned no image'));
-  const refs = res.files.map((f, i) => {
+  const refs: MediaRef[] = [];
+  for (const [i, f] of res.files.entries()) {
     const name = `${ctx.title}${res.files.length > 1 ? ` #${i + 1}` : ''}`;
-    const assetId = createAsset({
+    const assetId = await createAsset({
       projectId: ctx.projectId,
       taskId: ctx.taskId,
       nodeId: ctx.nodeId,
@@ -1755,8 +1820,8 @@ async function imageNode(ctx: ExecCtx) {
         ...res.meta,
       },
     });
-    return { assetId, kind: 'image', name, width: f.width, height: f.height, format: f.format } satisfies MediaRef;
-  });
+    refs.push({ assetId, kind: 'image', name, width: f.width, height: f.height, format: f.format } satisfies MediaRef);
+  }
   return { image: refs[0], images: refs };
 }
 
@@ -1764,7 +1829,7 @@ async function imageNode(ctx: ExecCtx) {
 async function routedVideoCap(ctx: ExecCtx): Promise<Capability | undefined> {
   if (ctx.state.route?.cap) return ctx.state.route.cap;
   if (ctx.providers.video !== 'sagemaker') return undefined;
-  const { graph } = nodeTypeOf(ctx.taskId, ctx.nodeId);
+  const { graph } = await nodeTypeOf(ctx.taskId, ctx.nodeId);
   return (await routeFor(ctx.taskId, graph)).routes[ctx.nodeId]?.cap;
 }
 
@@ -1799,20 +1864,20 @@ async function videoNode(ctx: ExecCtx) {
     return wanNode(ctx);
   }
   const conds: LocalCondition[] = [];
-  const first = assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
-  const last = assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
+  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
+  const last = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
   const duration = Math.max(4, Math.min(15, Number(p.duration_seconds) || 8));
   if (first) conds.push({ type: 'image', role: 'keyframe', frame_index: 0, localPath: first.path });
   if (last) conds.push({ type: 'image', role: 'keyframe', frame_index: Math.round(duration * 24) - 1, localPath: last.path });
-  const refImg = assetFile(ctx.projectId, ctx.inputs.ref_image, 'image');
-  const refVid = assetFile(ctx.projectId, ctx.inputs.ref_video, 'video');
-  const refAud = assetFile(ctx.projectId, ctx.inputs.ref_audio, 'audio');
+  const refImg = await assetFile(ctx.projectId, ctx.inputs.ref_image, 'image');
+  const refVid = await assetFile(ctx.projectId, ctx.inputs.ref_video, 'video');
+  const refAud = await assetFile(ctx.projectId, ctx.inputs.ref_audio, 'audio');
   if (refImg) conds.push({ type: 'image', role: 'reference', localPath: refImg.path });
   if (refVid) conds.push({ type: 'video', role: 'reference', localPath: refVid.path });
   if (refAud) conds.push({ type: 'audio', role: 'reference', localPath: refAud.path });
   // Images / videos / audio @-referenced in the prompt: multimodal references (same order as "reference image N" in the prompt)
   for (const r of (ctx.inputs.__refs as MediaRef[] | undefined) ?? []) {
-    const f = assetFile(ctx.projectId, r, r.kind as 'image' | 'video' | 'audio');
+    const f = await assetFile(ctx.projectId, r, r.kind as 'image' | 'video' | 'audio');
     if (f) conds.push({ type: r.kind as 'image' | 'video' | 'audio', role: 'reference', localPath: f.path });
   }
   let task = str(p.task, 'auto') as 'auto' | 't2va' | 'fl2va' | 'ref2va';
@@ -1834,7 +1899,7 @@ async function videoNode(ctx: ExecCtx) {
   const res = await cloudNode(ctx, 'video', { module: 'video', request, conditions: conds });
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回视频', 'The cloud returned no video'));
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1860,7 +1925,7 @@ async function videoNode(ctx: ExecCtx) {
 /** Video extend: the previous clip's last frame is the first frame of the next -> joined with the previous clip (locally with ffmpeg) */
 async function extendNode(ctx: ExecCtx) {
   const p = ctx.params;
-  const prev = assetFile(ctx.projectId, ctx.inputs.video, 'video');
+  const prev = await assetFile(ctx.projectId, ctx.inputs.video, 'video');
   if (!prev) throw new Error(tl(ctx.taskId, '没有连接上一段视频', 'No previous video connected'));
   const prompt = textOf(ctx.inputs, 'prompt', p).trim();
   if (!prompt) throw new Error(tl(ctx.taskId, '请描述接下来发生什么（提示词为空）', 'Describe what happens next (prompt is empty)'));
@@ -1873,7 +1938,7 @@ async function extendNode(ctx: ExecCtx) {
   const wan = (await routedVideoCap(ctx)) === 'wan';
   const duration = wan ? Math.max(1, Math.min(5, num(p.duration_seconds, 5))) : Math.max(4, Math.min(15, num(p.duration_seconds, 6)));
   const conds: LocalCondition[] = [{ type: 'image', role: 'keyframe', frame_index: 0, localPath: tail }];
-  const end = assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
+  const end = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
   if (end && wan)
     ctx.log(tl(ctx.taskId, '当前视频模型不支持指定结束帧，已忽略', "This video model doesn't support an end frame; ignored"), 'warn');
   else if (end) conds.push({ type: 'image', role: 'keyframe', frame_index: Math.round(duration * 24) - 1, localPath: end.path });
@@ -1908,7 +1973,7 @@ async function extendNode(ctx: ExecCtx) {
   const f = res.files[0];
   if (!f) throw new Error(tl(ctx.taskId, '云端未返回视频', 'The cloud returned no video'));
   const segName = `${ctx.title} · ${tl(ctx.taskId, '续写段', 'Extension')}`;
-  const segId = createAsset({
+  const segId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1942,7 +2007,7 @@ async function extendNode(ctx: ExecCtx) {
   const out = path.join(dir, 'joined.mp4');
   const j = await concatVideos([prev.path, f.path], out, { skipFirstFrame: true });
   const name = `${ctx.title} · ${j.seconds.toFixed(1)}s`;
-  const assetId = createAsset({
+  const assetId = await createAsset({
     projectId: ctx.projectId,
     taskId: ctx.taskId,
     nodeId: ctx.nodeId,
@@ -1986,14 +2051,10 @@ async function waitTaskAsset(
   const until = Date.now() + 90 * 60_000;
   let said = false;
   for (;;) {
-    const t = get<{ status: string; title: string }>(
-      'SELECT status, title FROM tasks WHERE id = ? AND project_id = ?',
-      fromTaskId,
-      projectId,
-    );
+    const t = inProject(await repo.tasks.get(fromTaskId), projectId);
     if (!t) throw new Error(tl(taskId, `找不到任务 ${fromTaskId}`, `Task ${fromTaskId} not found`));
     if (t.status === 'succeeded') {
-      const a = get<{ id: string }>('SELECT id FROM assets WHERE task_id = ? AND kind = ? ORDER BY created_at LIMIT 1', fromTaskId, kind);
+      const a = (await repo.assets.listByTask(fromTaskId)).find((x) => x.kind === kind);
       if (!a) throw new Error(tl(taskId, `任务「${t.title}」没有产出${kind}`, `Task "${t.title}" produced no ${kind}`));
       return a.id;
     }
@@ -2016,28 +2077,30 @@ const inputMedia =
     if (!params.assetId && typeof params.fromTaskId === 'string' && params.fromTaskId) {
       params = { ...params, assetId: await waitTaskAsset(projectId, params.fromTaskId, kind, signal, log, taskId) };
     }
-    const a = assetFile(projectId, params.assetId, kind);
+    const a = await assetFile(projectId, params.assetId, kind);
     if (!a)
       throw new Error(
-        pl(
+        await pl(
           projectId,
           `请选择${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}素材`,
           `Please choose ${kind === 'image' ? 'an image' : kind === 'video' ? 'a video' : 'an audio'} asset`,
         ),
       );
-    const row = get<{ name: string; meta_json: string }>('SELECT name, meta_json FROM assets WHERE id = ?', a.id)!;
+    const row = (await repo.assets.get(a.id))!;
     const m = json<any>(row.meta_json, {});
     return { [kind]: { assetId: a.id, kind, name: row.name, seconds: m.seconds, width: m.width, height: m.height } satisfies MediaRef };
   };
 
-function humanCtx(ctx: ExecCtx): HumanCtx {
-  const createdBy = get<{ created_by: string | null }>('SELECT created_by FROM tasks WHERE id = ?', ctx.taskId)?.created_by;
+async function humanCtx(ctx: ExecCtx): Promise<HumanCtx> {
+  const createdBy = (await repo.tasks.get(ctx.taskId))?.created_by;
   return {
     ...ctx,
     attempt: ctx.state.attempts ?? 0,
     createdBy,
     update: (patch) => ctx.update(patch as Partial<NodeRunState>),
-    notify: (n) => createdBy && notify(createdBy, { ...n, projectId: ctx.projectId, taskId: ctx.taskId }),
+    notify: (n) => {
+      if (createdBy) void notify(createdBy, { ...n, projectId: ctx.projectId, taskId: ctx.taskId }).catch(() => {});
+    },
   };
 }
 
@@ -2116,8 +2179,8 @@ export const EXECUTORS: Record<string, Executor> = {
   'video.generate': videoNode,
   'music.plan': (ctx) => musicNode(ctx, 'plan'),
   'music.generate': (ctx) => musicNode(ctx, 'generate'),
-  'human.review': (ctx) => reviewNode(humanCtx(ctx)),
-  'quality.check': (ctx) => qualityNode(humanCtx(ctx)),
+  'human.review': async (ctx) => reviewNode(await humanCtx(ctx)),
+  'quality.check': async (ctx) => qualityNode(await humanCtx(ctx)),
   'image.upscale': (ctx) => upscaleNode(ctx, 'image'),
   'video.upscale': (ctx) => upscaleNode(ctx, 'video'),
   'video.lipsync': lipsyncNode,
@@ -2142,7 +2205,7 @@ export const EXECUTORS: Record<string, Executor> = {
     const m = inputs.media as MediaRef | undefined;
     if (!m?.assetId) throw new Error(tl(taskId, '没有连接作品', 'No result connected'));
     const name = str(params.name).trim();
-    run("UPDATE assets SET name = COALESCE(NULLIF(?, ''), name), favorite = 1 WHERE id = ?", name, m.assetId);
+    await repo.assets.update(m.assetId, { ...(name ? { name } : {}), favorite: 1 });
     return { media: { ...m, name: name || m.name } };
   },
   'output.text': async ({ inputs, params, projectId, taskId, nodeId, title }) => {
@@ -2150,7 +2213,7 @@ export const EXECUTORS: Record<string, Executor> = {
     let assetId: string | undefined;
     if (params.save && value) {
       const kind = /^X:\s*\d/m.test(value) ? 'abc' : /\[(verse|chorus)\]/i.test(value) ? 'lyrics' : 'text';
-      assetId = createAsset({ projectId, taskId, nodeId, kind, name: `${title} · ${kind}`, text: value });
+      assetId = await createAsset({ projectId, taskId, nodeId, kind, name: `${title} · ${kind}`, text: value });
     }
     return { value, assetId };
   },

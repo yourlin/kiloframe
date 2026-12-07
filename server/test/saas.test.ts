@@ -15,6 +15,7 @@ test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 process.env.FAL_KEY = 'test-fal-key-1234';
 process.env.KIE_API_KEY = 'test-kie-key-5678';
 const { runSaas, sourcesFor, priceOf, estimateNode, vendorStatus, CATALOG } = await import('../src/saas/index.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { fal } = await import('../src/saas/vendors/fal.ts');
 const { kie } = await import('../src/saas/vendors/kie.ts');
 const { kling } = await import('../src/saas/vendors/kling.ts');
@@ -24,7 +25,7 @@ const { nearestRatio, imageSize, areaSize } = await import('../src/saas/vendors/
 const png = path.join(process.env.MUSE_DATA_DIR, 'fixture.png');
 spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=64x36', '-frames:v', '1', png]);
 
-test('sizes and ratios', () => {
+test('sizes and ratios', async () => {
   assert.equal(nearestRatio(1920, 1080), '16:9');
   assert.equal(nearestRatio(1000, 1010), '1:1');
   assert.deepEqual(imageSize('16:9', '2K'), { width: 2048, height: 1152 });
@@ -32,7 +33,7 @@ test('sizes and ratios', () => {
   assert.equal(a.width, 2048);
 });
 
-test('vendor request bodies', () => {
+test('vendor request bodies', async () => {
   const ask = {
     kind: 'video' as const,
     prompt: 'a cat',
@@ -82,7 +83,7 @@ test('sources only for vendors with a key; key never exposed', async () => {
   assert.ok(!JSON.stringify(st).includes('test-fal-key'));
 });
 
-test('prices and estimate', () => {
+test('prices and estimate', async () => {
   assert.equal(priceOf('fal/seedream-5-lite'), 0.035);
   assert.ok(Math.abs(priceOf('kie/seedance-2', 10) - 2.05) < 1e-9);
   assert.equal(estimateNode('image.generate', { source: '' }), null);

@@ -17,6 +17,7 @@ process.env.AWS_SECRET_ACCESS_KEY = 'test';
 process.env.AWS_REGION = 'us-west-2';
 process.env.AWS_EC2_METADATA_DISABLED = 'true';
 const { db } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { updateSettings, moduleEndpoints, endpointsPatch, getSettings } = await import('../src/settings.ts');
 const { acquireEndpoint } = await import('../src/resources.ts');
 const { planRoutes, registerModels, defaultProfile } = await import('@kiloframe/shared');
@@ -57,7 +58,7 @@ const E = (endpointName: string, profile: string, instanceType = 'ml.g7.4xlarge'
   instanceType,
 });
 
-test('generate-only video -> "generate only" endpoint; generate + upscale -> the whole flow goes to "video + upscale"', () => {
+test('generate-only video -> "generate only" endpoint; generate + upscale -> the whole flow goes to "video + upscale"', async () => {
   const eps = {
     video: [E('v-basic', 'video', 'ml.g6e.xlarge'), E('v-plus', 'video-plus', 'ml.g7.4xlarge')],
     image: [E('img', 'image', 'ml.g7.2xlarge')],
@@ -72,7 +73,7 @@ test('generate-only video -> "generate only" endpoint; generate + upscale -> the
   assert.equal(warm.routes.g.endpointName, 'v-plus', 'a running endpoint wins, saving the cold start');
 });
 
-test('without a video endpoint that upscales, video upscaling falls back to the image endpoint', () => {
+test('without a video endpoint that upscales, video upscaling falls back to the image endpoint', async () => {
   const eps = { video: [E('v-basic', 'video')], image: [E('img', 'image')] };
   const p = planRoutes({ nodes: [n('g', 'video.generate'), n('u', 'video.upscale')], edges: [] }, eps, new Set());
   assert.equal(p.routes.g.endpointName, 'v-basic');
@@ -82,8 +83,8 @@ test('without a video endpoint that upscales, video upscaling falls back to the 
   assert.ok(zh.notes.some((x) => x.includes('改用 image')));
 });
 
-test('lip sync: only routed to endpoints that really have it; "generate + upscale" deployed before lip sync existed does not count', () => {
-  updateSettings({
+test('lip sync: only routed to endpoints that really have it; "generate + upscale" deployed before lip sync existed does not count', async () => {
+  await updateSettings({
     modules: {
       ...getSettings().modules,
       video: endpointsPatch('video', [
@@ -100,11 +101,11 @@ test('lip sync: only routed to endpoints that really have it; "generate + upscal
   const none = planRoutes({ nodes: [n('l', 'video.lipsync')], edges: [] }, { video: [eps.video[0]] }, new Set());
   assert.equal(none.routes.l, undefined);
   assert.ok(none.notes.some((x) => x.includes('lipsync')));
-  updateSettings({ modules: { ...getSettings().modules, video: endpointsPatch('video', []) } } as any);
+  await updateSettings({ modules: { ...getSettings().modules, video: endpointsPatch('video', []) } } as any);
 });
 
-test('legacy single-endpoint config is treated as a one-item list; writing back syncs the primary endpoint', () => {
-  updateSettings({
+test('legacy single-endpoint config is treated as a one-item list; writing back syncs the primary endpoint', async () => {
+  await updateSettings({
     modules: {
       ...getSettings().modules,
       video: {
@@ -128,7 +129,7 @@ test('legacy single-endpoint config is treated as a one-item list; writing back 
 
 test('module max parallelism 1: a second endpoint waits for the first to be released; the same endpoint is not limited', async () => {
   const s = getSettings();
-  updateSettings({
+  await updateSettings({
     modules: { ...s.modules, video: { ...endpointsPatch('video', [E('va', 'video'), E('vb', 'video-plus')], s), maxParallel: 1 } },
     aws: { ...s.aws, instanceQuotas: { 'ml.g7.4xlarge': 3 } },
   } as any);
@@ -153,7 +154,7 @@ test('module max parallelism 1: a second endpoint waits for the first to be rele
 
 test('instance quota: queue when instances of the same type reach the quota (counted across modules); zh task gets a zh reason', async () => {
   const s = getSettings();
-  updateSettings({
+  await updateSettings({
     modules: {
       ...s.modules,
       video: { ...endpointsPatch('video', [E('q1', 'video')], s), maxParallel: 5 },
@@ -173,7 +174,7 @@ test('instance quota: queue when instances of the same type reach the quota (cou
 
 test.after(() => db.close());
 
-test('node pins a model variant -> only endpoints with that variant; unpinned -> automatic as before', () => {
+test('node pins a model variant -> only endpoints with that variant; unpinned -> automatic as before', async () => {
   const q8 = {
     endpointName: 'wan-q8',
     profile: 'video-wan',
@@ -199,7 +200,7 @@ test('node pins a model variant -> only endpoints with that variant; unpinned ->
   assert.ok(missing.notes.some((x) => x.includes('nope')));
 });
 
-test('generic video nodes: with only Wan endpoints use the wan capability; with both prefer generate', () => {
+test('generic video nodes: with only Wan endpoints use the wan capability; with both prefer generate', async () => {
   const wanOnly = { video: [E('v-wan', 'video-wan')] };
   const r = planRoutes({ nodes: [n('g', 'video.generate'), n('x', 'video.extend')], edges: [] }, wanOnly, new Set());
   assert.deepEqual([r.routes.g.endpointName, r.routes.g.cap], ['v-wan', 'wan']);

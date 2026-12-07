@@ -10,6 +10,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-reuse-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { fingerprints, reusable } = await import('../src/reuse.ts');
 
 run(
@@ -77,7 +78,7 @@ function addRun(id: string, graph: WorkflowGraph, at: number, ok: string[]) {
   );
 }
 
-test('fingerprints: same settings in any key order match; a changed upstream input changes the steps after it', () => {
+test('fingerprints: same settings in any key order match; a changed upstream input changes the steps after it', async () => {
   const a = fingerprints(film('hello', 'river'));
   const b = fingerprints(film('hello', 'river'));
   const g = film('hello', 'river');
@@ -90,12 +91,12 @@ test('fingerprints: same settings in any key order match; a changed upstream inp
   assert.equal(c.get('shot'), a.get('shot'), 'the shot does not depend on the narration');
 });
 
-test('reusable: keeps unchanged paid steps (from a failed run too), remakes changed ones and those asked for', () => {
+test('reusable: keeps unchanged paid steps (from a failed run too), remakes changed ones and those asked for', async () => {
   addRun('t1', film('hello', 'river'), 1000, ['line', 'voice', 'shot', 'song', 'cut']);
   // A later run that failed after its voice-over was made with new narration
   addRun('t2', film('hello again', 'river'), 2000, ['line', 'voice']);
 
-  const r = reusable('p1', 'w1', film('hello again', 'river'));
+  const r = await reusable('p1', 'w1', film('hello again', 'river'));
   assert.deepEqual(Object.keys(r.states).sort(), ['shot', 'voice']);
   assert.equal(r.from.voice, 't2', 'the newest matching result wins');
   assert.equal(r.from.shot, 't1');
@@ -104,11 +105,11 @@ test('reusable: keeps unchanged paid steps (from a failed run too), remakes chan
   assert.ok(!r.states.song, 'song refers to the changed narration');
   assert.ok(!r.states.cut && !r.states.line, 'local steps run again');
 
-  assert.ok(!reusable('p1', 'w1', film('hello again', 'river'), ['shot']).states.shot, 'regenerate makes it again');
-  assert.ok(!reusable('p1', 'w1', film('hello again', 'sea')).states.shot, 'a changed prompt makes it again');
+  assert.ok(!(await reusable('p1', 'w1', film('hello again', 'river'), ['shot'])).states.shot, 'regenerate makes it again');
+  assert.ok(!(await reusable('p1', 'w1', film('hello again', 'sea'))).states.shot, 'a changed prompt makes it again');
 
   run("DELETE FROM assets WHERE id = 't1-shot'");
-  assert.ok(!reusable('p1', 'w1', film('hello again', 'river')).states.shot, 'a deleted result is not reused');
+  assert.ok(!(await reusable('p1', 'w1', film('hello again', 'river'))).states.shot, 'a deleted result is not reused');
 });
 
 test('instance time on one endpoint is charged once across steps waiting at the same time', async () => {

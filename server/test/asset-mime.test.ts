@@ -16,6 +16,7 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-asset-mime-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now, get } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createSession } = await import('../src/auth.ts');
 const { registerRoutes } = await import('../src/routes.ts');
 const { registerExtraRoutes } = await import('../src/routes-extra.ts');
@@ -37,7 +38,7 @@ test('an upload claiming image/svg+xml is stored and served by its extension, wi
   await app.register(multipart);
   await registerRoutes(app);
   await registerExtraRoutes(app);
-  const headers = { cookie: `kf_sid=${createSession('u1')}` };
+  const headers = { cookie: `kf_sid=${await createSession('u1')}` };
   const boundary = '----kf-test-boundary';
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
   const body =

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 
 process.env.MUSE_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-test-'));
 const { db, get, run, now, uid } = await import('../src/db.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { createTask } = await import('../src/tasks.ts');
 const { submitReview } = await import('../src/human.ts');
 const { reseedGraph } = await import('@kiloframe/shared');
@@ -87,7 +88,7 @@ test('QC fails -> auto re-roll N times (new seeds) -> escalated to human -> appr
     ],
     edges: [edge('gen', 'image', 'qc', 'value'), edge('qc', 'value', 'out', 'media')],
   };
-  const id = createTask({ projectId, graph: graph as any, title: 't', source: 'test', userId });
+  const id = await createTask({ projectId, graph: graph as any, title: 't', source: 'test', userId });
   await until(() => states(id).qc?.review?.status === 'waiting');
   const st = states(id);
   assert.equal(st.qc.attempts, 2, 'should auto re-roll twice');
@@ -107,19 +108,19 @@ test('human review rejected -> task fails (English by default, Chinese for a zh 
     ],
     edges: [edge('text', 'text', 'rv', 'value')],
   };
-  const id = createTask({ projectId, graph: graph as any, title: 't2', source: 'test', userId });
+  const id = await createTask({ projectId, graph: graph as any, title: 't2', source: 'test', userId });
   await until(() => states(id).rv?.review?.status === 'waiting');
   assert.ok(submitReview(id, 'rv', { decision: 'reject', comment: 'no good' }));
   await until(() => task(id).status === 'failed');
   assert.match(task(id).error, /Rejected by reviewer: no good/);
-  const zid = createTask({ projectId: zhProjectId, graph: graph as any, title: 't2z', source: 'test', userId: zhUserId });
+  const zid = await createTask({ projectId: zhProjectId, graph: graph as any, title: 't2z', source: 'test', userId: zhUserId });
   await until(() => states(zid).rv?.review?.status === 'waiting');
   assert.ok(submitReview(zid, 'rv', { decision: 'reject', comment: '不行' }));
   await until(() => task(zid).status === 'failed');
   assert.match(task(zid).error, /人工驳回：不行/);
 });
 
-test('reseedGraph only changes nodes that have a seed', () => {
+test('reseedGraph only changes nodes that have a seed', async () => {
   const g = { nodes: [node('a', 'image.generate', { seed: 1 }), node('b', 'input.text', { text: 'x' })], edges: [] } as any;
   const r = reseedGraph(g);
   assert.notEqual(r.nodes[0].data.params.seed, 1);
@@ -143,7 +144,9 @@ test('batch curation: keep 1, delete the rest (files + records), fully emptied t
     edges: [edge('gen', 'image', 'out', 'media')],
   };
   const batchId = uid();
-  const ids = [0, 1, 2].map(() => createTask({ projectId, graph: reseedGraph(graph as any), title: 'b', source: 'test', userId, batchId }));
+  const ids = await Promise.all(
+    [0, 1, 2].map(() => createTask({ projectId, graph: reseedGraph(graph as any), title: 'b', source: 'test', userId, batchId })),
+  );
   await until(() => ids.every((id) => task(id).status === 'succeeded'), 60_000);
   const assets = ids.map((id) => get<any>("SELECT * FROM assets WHERE task_id = ? AND kind = 'image'", id));
   assert.equal(get<{ c: number }>('SELECT COUNT(*) AS c FROM tasks WHERE batch_id = ?', batchId)!.c, 3);
@@ -175,7 +178,7 @@ test('upscale nodes: generate -> image upscale ×2 / video upscale ×2 (demo-mod
     ],
     edges: [edge('img', 'image', 'up', 'image'), edge('vid', 'video', 'vup', 'video')],
   };
-  const id = createTask({ projectId, graph: graph as any, title: 'sr', source: 'test', userId });
+  const id = await createTask({ projectId, graph: graph as any, title: 'sr', source: 'test', userId });
   await until(() => ['succeeded', 'failed'].includes(task(id).status), 120_000);
   assert.equal(task(id).status, 'succeeded', task(id).error);
   const st = states(id);
@@ -189,7 +192,7 @@ test('upscale nodes: generate -> image upscale ×2 / video upscale ×2 (demo-mod
   assert.equal(JSON.parse(v.meta_json).height, JSON.parse(vsrc.meta_json).height * 2);
 });
 
-test('thumbs-down reasons -> injected into the matching skill prompt; thumbs-up and unrelated reasons are not', () => {
+test('thumbs-down reasons -> injected into the matching skill prompt; thumbs-up and unrelated reasons are not', async () => {
   const mk = (module: string) => {
     const id = uid();
     run(
@@ -202,15 +205,19 @@ test('thumbs-down reasons -> injected into the matching skill prompt; thumbs-up 
     );
     return get<any>('SELECT * FROM tasks WHERE id = ?', id);
   };
-  assert.equal(lessonsBlock('image'), '', 'no thumbs-down leaves the prompt unchanged');
-  setFeedback(mk('image'), userId, { rating: 'down', reasons: ['text_wrong', 'blurry', 'bogus'], comment: 'the sign text is misspelled' });
-  setFeedback(mk('image'), userId, { rating: 'down', reasons: ['text_wrong'] });
-  setFeedback(mk('image'), userId, { rating: 'up' });
-  const p = prompts.imagePrompt('convenience store on a rainy night');
+  assert.equal(await lessonsBlock('image'), '', 'no thumbs-down leaves the prompt unchanged');
+  await setFeedback(mk('image'), userId, {
+    rating: 'down',
+    reasons: ['text_wrong', 'blurry', 'bogus'],
+    comment: 'the sign text is misspelled',
+  });
+  await setFeedback(mk('image'), userId, { rating: 'down', reasons: ['text_wrong'] });
+  await setFeedback(mk('image'), userId, { rating: 'up' });
+  const p = await prompts.imagePrompt('convenience store on a rainy night');
   assert.match(p, /quote the exact wording.*\(Wrong text, 2×\)/s);
   assert.doesNotMatch(p, /Blurry/, 'image-quality reasons are only counted, not injected');
-  assert.equal(lessonsBlock('video'), '', 'other modules are unaffected');
-  const sum = feedbackSummary('image', { userId, admin: true });
+  assert.equal(await lessonsBlock('video'), '', 'other modules are unaffected');
+  const sum = await feedbackSummary('image', { userId, admin: true });
   assert.equal(sum.up, 1);
   assert.equal(sum.down, 2);
   assert.equal(sum.reasons[0].id, 'text_wrong');
@@ -221,16 +228,16 @@ test('thumbs-down reasons -> injected into the matching skill prompt; thumbs-up 
   );
   assert.equal(sum.recent[0].comment === 'the sign text is misspelled' || sum.recent[1].comment === 'the sign text is misspelled', true);
   // Music: pronunciation issues go to "AI lyrics", style issues to "AI style"
-  setFeedback(mk('music'), userId, { rating: 'down', reasons: ['pronunciation', 'style_off'] });
-  assert.match(prompts.lyricsPrompt({ theme: 'x', language: 'zh', structure: 'Verse' }), /ambiguous-pronunciation/);
-  assert.match(prompts.stylePrompt('x'), /1–2 core genres/);
-  assert.doesNotMatch(prompts.stylePrompt('x'), /ambiguous-pronunciation/);
+  await setFeedback(mk('music'), userId, { rating: 'down', reasons: ['pronunciation', 'style_off'] });
+  assert.match(await prompts.lyricsPrompt({ theme: 'x', language: 'zh', structure: 'Verse' }), /ambiguous-pronunciation/);
+  assert.match(await prompts.stylePrompt('x'), /1–2 core genres/);
+  assert.doesNotMatch(await prompts.stylePrompt('x'), /ambiguous-pronunciation/);
   // Clearing the rating
   const t = mk('video');
-  setFeedback(t, userId, { rating: 'down', reasons: ['motion'] });
-  assert.match(lessonsBlock('video'), /physically plausible/);
-  setFeedback(t, userId, { rating: null });
-  assert.equal(lessonsBlock('video'), '');
+  await setFeedback(t, userId, { rating: 'down', reasons: ['motion'] });
+  assert.match(await lessonsBlock('video'), /physically plausible/);
+  await setFeedback(t, userId, { rating: null });
+  assert.equal(await lessonsBlock('video'), '');
 });
 
 test.after(() => db.close());

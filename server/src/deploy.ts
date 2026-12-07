@@ -37,7 +37,7 @@ import { instanceQuota } from './resources.ts';
 import { emit } from './events.ts';
 import { scheduler } from './scheduler.ts';
 import { smClient } from './providers/aws.ts';
-import { get } from './db.ts';
+import { repo } from './repo/index.ts';
 import { blobs } from './blob.ts';
 
 /**
@@ -343,7 +343,7 @@ async function runPrepare(log: (l: string) => void) {
     log,
     credEnv(),
   );
-  updateSettings({
+  await updateSettings({
     aws: {
       ...s.aws,
       region: result.region ?? s.aws.region,
@@ -449,7 +449,7 @@ export function startDeploy(
       log,
       credEnv(),
     );
-    updateSettings({
+    await updateSettings({
       deploy: { ...getSettings().deploy, images: { ...(getSettings().deploy.images ?? {}), [plan.flavor]: built.result.image_uri } },
     } as any);
     extra.push('--image-uri', built.result.image_uri);
@@ -487,7 +487,7 @@ export function startDeploy(
       log,
       credEnv(),
     );
-    updateSettings({
+    await updateSettings({
       deploy: {
         ...getSettings().deploy,
         weights: { ...(getSettings().deploy.weights ?? {}), [plan.weightsKey]: staged.result.weights_s3_uri },
@@ -603,7 +603,7 @@ export function startDeploy(
       ...(fallbacks.length ? { instancePools: [usedInstance, ...fallbacks] } : {}),
     };
     const next = stampPrefix(oldEntry ? list.map((x) => (x === oldEntry ? entry : x)) : [...list, entry], cur.modules[module].prefix);
-    updateSettings({
+    await updateSettings({
       modules: {
         ...cur.modules,
         [module]: { ...endpointsPatch(module, next, cur), prefix: result.s3_prefix ?? cur.modules[module].prefix },
@@ -614,8 +614,7 @@ export function startDeploy(
     // A redeploy creates a new Endpoint (timestamped name); after switching, clean up the old Endpoint of the same profile.
     const old = oldEntry?.endpointName;
     if (opts.replaceOld !== false && old && old !== result.endpoint_name && STUDIO_ENDPOINT_RE.test(old)) {
-      const busyTasks =
-        get<{ c: number }>("SELECT COUNT(*) AS c FROM tasks WHERE module = ? AND status IN ('queued','running')", module)?.c ?? 0;
+      const busyTasks = await repo.tasks.countActiveByModule(module);
       if (busyTasks > 0) {
         log(
           `Old Endpoint ${old} may still have ${busyTasks} running task(s); not deleting it now. You can delete it later in the AWS console`,
@@ -687,7 +686,7 @@ export function startAdopt(
       createdAt: Date.now(),
       prefix: result.s3_prefix,
     };
-    updateSettings({
+    await updateSettings({
       modules: {
         ...cur.modules,
         [module]: {
@@ -742,7 +741,7 @@ export function startDelete(module: ModuleKind, endpointName?: string) {
     const cur = getSettings();
     // Remove only this Endpoint; once all are gone the module switches back to demo mode.
     const rest = moduleEndpoints(module, cur).filter((x) => x.endpointName !== name);
-    updateSettings({ modules: { ...cur.modules, [module]: endpointsPatch(module, rest, cur) } } as any);
+    await updateSettings({ modules: { ...cur.modules, [module]: endpointsPatch(module, rest, cur) } } as any);
     emit({ type: 'settings', data: {} });
     c.done();
     return result;
@@ -945,7 +944,7 @@ export function startStage(key: string, custom?: { repo: string; module: ModuleK
     ];
     const { result } = await runProc(py, args, log, credEnv());
     cacheList = null;
-    updateSettings({
+    await updateSettings({
       deploy: { ...getSettings().deploy, weights: { ...(getSettings().deploy.weights ?? {}), [key]: result.weights_s3_uri } },
     } as any);
     if (result.skipped) b.skip();
@@ -976,7 +975,7 @@ export function startPurge(key: string) {
     cacheList = null;
     const w = { ...(getSettings().deploy.weights ?? {}) };
     delete w[key];
-    updateSettings({ deploy: { ...getSettings().deploy, weights: w } } as any);
+    await updateSettings({ deploy: { ...getSettings().deploy, weights: w } } as any);
     b.done();
     return result;
   });

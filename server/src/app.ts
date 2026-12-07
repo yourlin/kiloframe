@@ -13,6 +13,7 @@ import { registerRoutes } from './routes.ts';
 import { registerExtraRoutes } from './routes-extra.ts';
 import { registerWorkflowCoverRoutes } from './workflow-covers.ts';
 import { registerUiRoutes } from './routes-ui.ts';
+import { refreshSettings } from './settings.ts';
 import type { Mode } from './mode.ts';
 
 /** Liveness route for the ALB target group and the Lambda Web Adapter readiness check (cloud mode only) */
@@ -86,6 +87,12 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (mode === 'cloud' && (pathname === '/media' || pathname.startsWith('/media/'))) return reply.code(404).send({ error: 'not found' });
   });
 
+  // Cloud: instances share the settings; a change made on another one arrives within a few seconds
+  if (mode === 'cloud')
+    app.addHook('onRequest', async (req) => {
+      if (req.url.split('?')[0] !== HEALTH_PATH) await refreshSettings(5000);
+    });
+
   app.setErrorHandler((err: any, req, reply) => {
     const code = err.statusCode ?? 500;
     if (code >= 500) req.log.error(err);
@@ -129,7 +136,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
 /** What index.ts runs once before listening */
 export interface StartupJobs {
   ensureDefaultAdmin(): Promise<void>;
-  recoverTasks(): void;
+  recoverTasks(): Promise<void>;
   startNotificationLoop(): void;
   resumeInterruptedDeploys(): void;
   startIdleSweep(): void;
@@ -151,7 +158,7 @@ export interface StartupJobs {
 export async function startup(mode: Mode, jobs: StartupJobs): Promise<void> {
   if (mode === 'cloud') return;
   await jobs.ensureDefaultAdmin();
-  jobs.recoverTasks();
+  await jobs.recoverTasks();
   jobs.startNotificationLoop();
   jobs.resumeInterruptedDeploys();
   jobs.startIdleSweep();

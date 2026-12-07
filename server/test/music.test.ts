@@ -16,6 +16,7 @@ delete process.env.KILOFRAME_MUSER_BIN;
 delete process.env.MUSE_MUSER_BIN;
 const { BGM_MOODS, moodProject, chordOf, parseKey, parseArrangement, segments } = await import('../src/motion/music.ts');
 const muser = await import('../src/motion/muser.ts');
+await (await import('../src/repo/index.ts')).repo.init();
 const { parseCueTimes } = await import('../src/motion/index.ts');
 
 /** Seconds a generated project lasts: sum of bars × beats per bar × 60 / tempo, as muser plays it */
@@ -23,7 +24,7 @@ function length(p: ReturnType<typeof moodProject>) {
   return p.sections.reduce((t, s) => t + (s.bars * s.beats * 60) / s.tempo, 0);
 }
 
-test('every mood: sections, form and tracks; exactly the requested length; ends on the tonic', () => {
+test('every mood: sections, form and tracks; exactly the requested length; ends on the tonic', async () => {
   for (const mood of BGM_MOODS)
     for (const seconds of [6, 20, 47, 180]) {
       const g = moodProject({ seconds, mood, seed: 3 });
@@ -49,7 +50,7 @@ test('every mood: sections, form and tracks; exactly the requested length; ends 
     }
 });
 
-test('longer pieces get intro, lift (B), outro; lift_at moves the B section; same seed same project', () => {
+test('longer pieces get intro, lift (B), outro; lift_at moves the B section; same seed same project', async () => {
   const g = moodProject({ seconds: 60, mood: 'hopeful', seed: 1 });
   const kinds = g.sections.map((s) => s.kind);
   assert.deepEqual([kinds[0], kinds.at(-2), kinds.at(-1)], ['intro', 'outro', 'end']);
@@ -64,7 +65,7 @@ test('longer pieces get intro, lift (B), outro; lift_at moves the B section; sam
   assert.ok(Object.keys(drums.parts).every((k) => k.startsWith('b')));
 });
 
-test('key, tempo and chords: given key used, numerals → chord symbols', () => {
+test('key, tempo and chords: given key used, numerals → chord symbols', async () => {
   assert.deepEqual(parseKey('F#m'), { root: 6, minor: true });
   assert.deepEqual(parseKey('Bb'), { root: 10, minor: false });
   assert.equal(parseKey('H'), null);
@@ -77,7 +78,7 @@ test('key, tempo and chords: given key used, numerals → chord symbols', () => 
   assert.ok(Math.abs(g.bpm - 70) < 6);
 });
 
-test('scene cues: kept cues are section starts (downbeats), tempo per segment within 8%', () => {
+test('scene cues: kept cues are section starts (downbeats), tempo per segment within 8%', async () => {
   const cues = [0, 4.2, 9.6, 15.1, 21.3];
   const segs = segments(27, 90, cues);
   for (const s of segs) assert.ok(Math.abs(s.tempo / segs[0].tempo - 1) < 0.2);
@@ -97,7 +98,7 @@ test('scene cues: kept cues are section starts (downbeats), tempo per segment wi
   assert.ok(Math.abs(length(tight) - 12) < 0.01);
 });
 
-test('parameter validation', () => {
+test('parameter validation', async () => {
   assert.throws(() => moodProject({ seconds: 20, mood: 'happy' }), /Unknown mood/);
   assert.throws(() => moodProject({ seconds: 3, mood: 'calm' }), /6–900/);
   assert.throws(() => moodProject({ seconds: 20, mood: 'calm', key: 'X#' }), /Invalid key/);
@@ -109,7 +110,7 @@ test('parameter validation', () => {
   assert.throws(() => parseArrangement('{bad'));
 });
 
-test('manifest: pinned version, https release URLs and sha256 for every platform; Linux is headless', () => {
+test('manifest: pinned version, https release URLs and sha256 for every platform; Linux is headless', async () => {
   const m = muser.manifest();
   assert.match(m.version, /^\d+\.\d+\.\d+$/);
   for (const k of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']) {
@@ -136,7 +137,7 @@ test('download: a package whose sha256 does not match is rejected and nothing is
   }
 });
 
-test('old versions: the pinned one and the newest other are kept', () => {
+test('old versions: the pinned one and the newest other are kept', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-muser-v-'));
   ['0.5.0', '0.6.0', '0.7.0', '0.7.1'].forEach((v, i) => {
     fs.mkdirSync(path.join(root, v));
@@ -147,26 +148,26 @@ test('old versions: the pinned one and the newest other are kept', () => {
   assert.deepEqual(fs.readdirSync(root).sort(), ['0.7.0', '0.7.1', 'cache']);
 });
 
-test('plugins: off by default; enabling needs the notice confirmed; folders must exist and be absolute', () => {
+test('plugins: off by default; enabling needs the notice confirmed; folders must exist and be absolute', async () => {
   const s = muser.pluginSettings();
   assert.equal(s.enabled, false);
   assert.deepEqual(s.dirs, []);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-plugins-'));
-  assert.throws(() => muser.savePluginSettings({ dirs: ['relative/dir'] }), /absolute/);
-  assert.throws(() => muser.savePluginSettings({ dirs: [path.join(dir, 'missing')] }), /absolute folder/);
-  assert.throws(() => muser.savePluginSettings({ enabled: true, dirs: [dir] }), /security notice/);
+  await assert.rejects(async () => await muser.savePluginSettings({ dirs: ['relative/dir'] }), /absolute/);
+  await assert.rejects(async () => await muser.savePluginSettings({ dirs: [path.join(dir, 'missing')] }), /absolute folder/);
+  await assert.rejects(async () => await muser.savePluginSettings({ enabled: true, dirs: [dir] }), /security notice/);
   assert.equal(muser.pluginSettings().enabled, false);
-  const on = muser.savePluginSettings({ enabled: true, dirs: [dir, dir + '/'], acknowledge: true });
+  const on = await muser.savePluginSettings({ enabled: true, dirs: [dir, dir + '/'], acknowledge: true });
   assert.equal(on.enabled, true);
   assert.deepEqual(on.dirs, [path.resolve(dir)]);
   assert.ok(on.acknowledgedAt);
-  const off = muser.savePluginSettings({ enabled: false });
+  const off = await muser.savePluginSettings({ enabled: false });
   assert.equal(off.enabled, false);
   assert.deepEqual(off.dirs, [path.resolve(dir)], 'folders are kept when switched off');
   for (const d of muser.defaultPluginDirs()) assert.ok(fs.statSync(d).isDirectory());
 });
 
-test('project checks: no plugins while off, only listed + scanned ones while on; no file references ever', () => {
+test('project checks: no plugins while off, only listed + scanned ones while on; no file references ever', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-plugins-'));
   const plug = path.join(dir, 'Synth.clap');
   const song = (instrument: string, effects: unknown[] = []) => ({ schema_version: 1, tracks: [{ name: 'x', instrument, effects }] });
@@ -185,7 +186,7 @@ test('project checks: no plugins while off, only listed + scanned ones while on;
   assert.deepEqual(muser.projectProblems([]), ['the project must be a JSON object']);
 });
 
-test('macOS sandbox profile: offline, home and system plugin folders unreadable, writes only to the work dir', () => {
+test('macOS sandbox profile: offline, home and system plugin folders unreadable, writes only to the work dir', async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-work-'));
   const p = muser.macProfile(work, '/opt/muser/bin/muser', []);
   assert.match(p, /\(deny network\*\)/);

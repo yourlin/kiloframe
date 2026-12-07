@@ -17,7 +17,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR, ROOT_DIR, envVar } from '../config.ts';
 import { MODE } from '../mode.ts';
-import { all, now, run } from '../db.ts';
+import { now } from '../repo/index.ts';
+import { putSettingRow, settingRow } from '../settings.ts';
 import { sha256 } from './runtime.ts';
 
 const MANIFEST_FILE = path.join(ROOT_DIR, 'server', 'motion-muser', 'manifest.json');
@@ -164,9 +165,9 @@ const SETTINGS_KEY = 'motionAudioPlugins';
 export function pluginSettings(): PluginSettings {
   // Cloud: no third-party plugins at all, whatever is stored (an uploaded project must use built-in sounds)
   if (MODE === 'cloud') return { enabled: false, dirs: [], acknowledgedAt: null };
-  const row = all<{ value: string }>('SELECT value FROM settings WHERE key = ?', SETTINGS_KEY)[0];
+  const row = settingRow(SETTINGS_KEY);
   try {
-    const v = row ? JSON.parse(row.value) : {};
+    const v = row ? JSON.parse(row) : {};
     return {
       enabled: v.enabled === true && !!v.acknowledgedAt,
       dirs: Array.isArray(v.dirs) ? v.dirs.filter((d: unknown) => typeof d === 'string') : [],
@@ -177,7 +178,7 @@ export function pluginSettings(): PluginSettings {
   }
 }
 /** Validate and store: absolute, existing directories only; enabling requires the security notice to be confirmed */
-export function savePluginSettings(next: { enabled?: boolean; dirs?: string[]; acknowledge?: boolean }): PluginSettings {
+export async function savePluginSettings(next: { enabled?: boolean; dirs?: string[]; acknowledge?: boolean }): Promise<PluginSettings> {
   if (MODE === 'cloud' && next.enabled) throw new Error('Third-party plugins are not available in the cloud');
   const cur = pluginSettings();
   const dirs = (next.dirs ?? cur.dirs).map((d) => d.trim()).filter(Boolean);
@@ -188,12 +189,7 @@ export function savePluginSettings(next: { enabled?: boolean; dirs?: string[]; a
   const enabled = next.enabled ?? cur.enabled;
   if (enabled && !acknowledgedAt) throw new Error('Confirm the security notice before enabling third-party plugins');
   const v: PluginSettings = { enabled, dirs: unique, acknowledgedAt };
-  run(
-    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
-    SETTINGS_KEY,
-    JSON.stringify(v),
-    now(),
-  );
+  await putSettingRow(SETTINGS_KEY, JSON.stringify(v));
   // scan results from folders no longer listed are dropped
   const scan = scannedPlugins();
   if (scan.plugins.some((p) => !within(p.path, unique)))

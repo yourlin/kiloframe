@@ -54,7 +54,10 @@ export function readModelMeta(dir: string): Model3dMeta {
 }
 
 /** "m01 <asset id>" lines -> the scene's models (code + look of each saved asset) */
-export function sceneModels(text: string, host: { assetPath?(id: string): string | null }): SceneModel[] {
+export async function sceneModels(
+  text: string,
+  host: { assetPath?(id: string): string | null | Promise<string | null> },
+): Promise<SceneModel[]> {
   const out: SceneModel[] = [];
   for (const line of text
     .split('\n')
@@ -64,7 +67,7 @@ export function sceneModels(text: string, host: { assetPath?(id: string): string
     // nosemgrep: html-in-template-string -- plain-text tool error for the agent; "<asset id>" is a placeholder, nothing renders it as HTML
     if (!MODEL_ID_RE.test(id ?? '') || !assetId) throw new ToolError(`3D assets: "${line}" should be "m01 <asset id>"`);
     if (out.some((m) => m.id === id)) throw new ToolError(`3D assets: ${id} is listed twice`);
-    const dir = modelDirOf(host.assetPath?.(assetId));
+    const dir = modelDirOf(await host.assetPath?.(assetId));
     if (!dir) throw new ToolError(`3D assets: ${assetId} is not a saved 3D asset of this project`);
     const meta = readModelMeta(dir);
     out.push({ id, name: meta.name, style: meta.look, code: fs.readFileSync(path.join(dir, MODEL3D_FILES.code), 'utf8') });
@@ -208,7 +211,7 @@ async function run(tool: Model3dTool, a: Record<string, any>, host: MotionToolHo
       // Revising an asset: replace that asset's files in place (rendered films keep their own frames)
       let replaceDir: string | null = null;
       if (a.replace_asset_id) {
-        replaceDir = modelDirOf(host.assetPath?.(String(a.replace_asset_id)));
+        replaceDir = modelDirOf(await host.assetPath?.(String(a.replace_asset_id)));
         if (!replaceDir || !host.updateAsset)
           throw new ToolError(`replace_asset_id: ${a.replace_asset_id} is not a saved 3D asset of this project`);
       }
@@ -261,8 +264,8 @@ async function run(tool: Model3dTool, a: Record<string, any>, host: MotionToolHo
       if (replaceDir) {
         assetId = String(a.replace_asset_id);
         // posterV: the library's thumbnail URL changes, so browsers drop the old picture
-        host.updateAsset!(assetId, { name, filePath: file, meta: { ...assetMeta, posterV: Date.now() } });
-      } else assetId = host.saveAsset({ kind: 'video', name, filePath: file, mime: 'video/mp4', meta: assetMeta });
+        await host.updateAsset!(assetId, { name, filePath: file, meta: { ...assetMeta, posterV: Date.now() } });
+      } else assetId = await host.saveAsset({ kind: 'video', name, filePath: file, mime: 'video/mp4', meta: assetMeta });
       resetBudget(host.scopeKey ?? 'default');
       return {
         reply: {
