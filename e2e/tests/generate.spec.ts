@@ -61,6 +61,13 @@ test('@events cancel a running task, then retry it to the end', async ({ page },
     await expect(page).toHaveURL(/\/works\/[\w-]+$/);
     const steps = page.getByRole('complementary').getByRole('listitem');
     await expect(steps.filter({ hasText: 'Generate Image' }).getByRole('progressbar')).toBeVisible();
+    // The brief is the text the image was made from (the image node's own prompt is overridden by the wire), the
+    // heading is named by the title, and no step claims the agent wrote the text the user put on the canvas
+    await expect(page.locator('.kf-task-brief')).toContainText('a blue door');
+    await expect(steps.filter({ hasText: 'Text' }).first()).toBeVisible();
+    await expect(page.getByText('Written by the agent')).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: 'E2E cancel and retry' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Edit title' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Stop' }).click();
     await page.getByRole('tooltip').getByRole('button', { name: 'OK' }).click();

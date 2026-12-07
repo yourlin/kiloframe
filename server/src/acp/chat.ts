@@ -281,7 +281,7 @@ export async function turnPrompt(chat: ChatRow, text: string, lang: string, newA
   const langNote = lang.startsWith('zh')
     ? '<studio-language>整轮都用简体中文回复用户（包括调用工具之后）。</studio-language>'
     : '<studio-language>Reply to the user in English for the whole turn, including after tool calls.</studio-language>';
-  const notes = `${langNote}\n${turnNotes(fresh)}`;
+  const notes = `${langNote}\n${await turnNotes(fresh)}`;
   if (notes) prompt = `${notes}\n${prompt}`;
   if (newAgent) {
     const project = await repo.projects.get(chat.project_id);
@@ -741,7 +741,7 @@ async function estimateTool(tool: CostlyTool, a: Record<string, any>, projectId:
     return null;
   }
 }
-function turnNotes(c: ChatRow) {
+async function turnNotes(c: ChatRow) {
   const out: string[] = [];
   out.push(
     "<studio-mode>Get the user's confirmation before creating, once for the whole plan: before the first paid step (create_image / create_video / compose_song / run_workflow, or anything that runs cloud nodes), " +
@@ -754,7 +754,7 @@ function turnNotes(c: ChatRow) {
         : '') +
       '</studio-mode>',
   );
-  const d = c.director ? directorOf(c.project_id, c.director) : null;
+  const d = c.director ? await directorOf(c.project_id, c.director) : null;
   if (d)
     out.push(
       // nosemgrep: html-in-template-string -- agent prompt text with tag-style delimiters, never rendered as HTML

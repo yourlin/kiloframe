@@ -141,7 +141,8 @@ export class AgentRuntime extends Construct {
 
     const invokeRuntime = () =>
       new iam.PolicyStatement({
-        actions: ['bedrock-agentcore:InvokeAgentRuntime'],
+        // Invoke for every agent run; StopRuntimeSession ends a one-shot run's session (server/src/acp/oneshot.ts)
+        actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'],
         // The runtime and its endpoints (DEFAULT or a qualifier), nothing else
         resources: [this.runtime.attrAgentRuntimeArn, `${this.runtime.attrAgentRuntimeArn}/runtime-endpoint/*`],
       });

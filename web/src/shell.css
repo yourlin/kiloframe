@@ -2205,11 +2205,6 @@ button.kf-pref {
   order: 1;
   flex-basis: auto;
 }
-.kf-step-by {
-  color: var(--ink-3);
-  font-size: 12px;
-}
-
 /* "All workflows" dialog: a grid of cover cards, the list scrolls inside the dialog body */
 .kf-wfpick-modal .ant-modal-body {
   height: min(820px, calc(100vh - 160px));

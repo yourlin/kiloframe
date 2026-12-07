@@ -25,7 +25,6 @@ registerStrings({
       wall: '从提需求到完成 {{t}}',
       agentStep: 'Agent 规划与写稿',
       agentStepSub: '从你发出需求到开始制作：理解需求、查资料、写文案和场景代码、准备素材',
-      byAgent: 'Agent 写的',
       reused: '复用「{{title}}」，当时生成用了 {{t}}',
       reusedShort: '原 {{t}}',
     },
@@ -53,7 +52,6 @@ registerStrings({
       agentStep: 'Agent planning and writing',
       agentStepSub:
         'From your request to the start of the run: understanding it, research, writing the script and scene code, preparing media',
-      byAgent: 'Written by the agent',
       reused: 'Reused from "{{title}}", which took {{t}} to make',
       reusedShort: 'took {{t}}',
     },
@@ -71,11 +69,16 @@ export function useNow(active: boolean) {
   return now;
 }
 
-/** The user's words: the brief / prompt / lyrics written on the graph (input nodes first); style tags only from a style input */
+/**
+ * The user's words: the brief / prompt / lyrics written on the graph (input nodes first); style tags only from a style input.
+ * A param with an edge into the same-named input is not what ran (the engine takes the wired value), so it is skipped.
+ */
 export function briefOf(task: Task) {
   const nodes = [...task.graph.nodes].sort((a, b) => Number(!a.type.startsWith('input.')) - Number(!b.type.startsWith('input.')));
+  const wired = new Set(task.graph.edges.map((e) => `${e.target}\0${e.targetHandle}`));
   for (const k of ['brief', 'prompt', 'text', 'narration', 'lyrics'])
     for (const n of nodes) {
+      if (wired.has(`${n.id}\0${k}`)) continue;
       const v = n.data?.params?.[k];
       if (typeof v === 'string' && v.trim()) return v.trim();
     }
