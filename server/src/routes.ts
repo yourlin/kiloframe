@@ -1850,7 +1850,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
     // Built-in agent: a per-session temporary token; external agent (local Claude Code / Codex): an access token created in settings
     const scope: { userId: string; projectId: string; chatId?: string; allowCostly?: boolean } | undefined =
-      scopeFromToolToken(bearer) ?? scopeFromAgentToken(bearer);
+      (await scopeFromToolToken(bearer)) ?? scopeFromAgentToken(bearer);
     if (!scope) return reply.code(401).send({ error: 'invalid agent token' });
     const user = get<User>('SELECT * FROM users WHERE id = ?', scope.userId);
     if (!user || user.disabled) return reply.code(401).send({ error: 'user disabled' });

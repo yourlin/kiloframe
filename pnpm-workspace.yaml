@@ -2,6 +2,7 @@ packages:
   - server
   - web
   - shared
+  - agentcore
   - deploy/cdk
 
 # Security patches for transitive dependencies (pnpm audit)

@@ -41,6 +41,28 @@ importers:
         specifier: 8.72.1
         version: 8.72.1(eslint@10.14.0)(typescript@6.0.3)
 
+  agentcore:
+    dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 2.2.0
+        version: 2.2.0(zod@4.6.7)
+      '@aws-sdk/client-s3':
+        specifier: 3.1161.0
+        version: 3.1161.0
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
   deploy/cdk:
     dependencies:
       aws-cdk-lib:
@@ -69,6 +91,9 @@ importers:
         specifier: 2.2.0
         version: 2.2.0(zod@4.6.7)
       '@aws-sdk/client-application-auto-scaling':
+        specifier: 3.1161.0
+        version: 3.1161.0
+      '@aws-sdk/client-bedrock-agentcore':
         specifier: 3.1161.0
         version: 3.1161.0
       '@aws-sdk/client-cloudwatch':
@@ -319,6 +344,10 @@ packages:
 
   '@aws-sdk/client-application-auto-scaling@3.1161.0':
     resolution: {integrity: sha512-tAsWJQ/CI9dQ7RPA6rP3VmYEicdv7RHhYzrXmTChYveXdntNTbshdwP8cfzy1kZDVij75qIw1+wiYdwDZWGgOQ==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-bedrock-agentcore@3.1161.0':
+    resolution: {integrity: sha512-7E7dVGItFXwwyw88XyvawvdwSPonLc/jli1ZZEgyuEMN8um2lEWTLSxk+f1kxb9w4zPs/+3TAuMXh0d3a4/zgw==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-cloudwatch@3.1161.0':
@@ -3696,10 +3725,10 @@ snapshots:
 
   '@aws-sdk/checksums@3.1002.1':
     dependencies:
-      '@aws-sdk/core': 3.979.1
-      '@aws-sdk/types': 3.975.0
-      '@smithy/core': 3.38.1
-      '@smithy/types': 4.19.0
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/client-application-auto-scaling@3.1161.0':
@@ -3711,6 +3740,17 @@ snapshots:
       '@smithy/fetch-http-handler': 5.8.0
       '@smithy/node-http-handler': 4.14.1
       '@smithy/types': 4.19.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-bedrock-agentcore@3.1161.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/client-cloudwatch@3.1161.0':
@@ -3776,15 +3816,15 @@ snapshots:
   '@aws-sdk/client-s3@3.1161.0':
     dependencies:
       '@aws-sdk/checksums': 3.1002.1
-      '@aws-sdk/core': 3.979.1
-      '@aws-sdk/credential-provider-node': 3.972.92
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/credential-provider-node': 3.972.100
       '@aws-sdk/middleware-sdk-s3': 3.972.85
-      '@aws-sdk/signature-v4-multi-region': 3.996.51
-      '@aws-sdk/types': 3.975.0
-      '@smithy/core': 3.38.1
-      '@smithy/fetch-http-handler': 5.8.0
-      '@smithy/node-http-handler': 4.14.1
-      '@smithy/types': 4.19.0
+      '@aws-sdk/signature-v4-multi-region': 3.996.52
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/client-sagemaker-runtime@3.1161.0':
@@ -4119,11 +4159,11 @@ snapshots:
 
   '@aws-sdk/middleware-sdk-s3@3.972.85':
     dependencies:
-      '@aws-sdk/core': 3.979.1
-      '@aws-sdk/signature-v4-multi-region': 3.996.51
-      '@aws-sdk/types': 3.975.0
-      '@smithy/core': 3.38.1
-      '@smithy/types': 4.19.0
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/signature-v4-multi-region': 3.996.52
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/middleware-sdk-sqs@3.972.48':
