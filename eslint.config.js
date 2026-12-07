@@ -40,6 +40,7 @@ export default tseslint.config(
       'scripts/**/*.{js,mjs}',
       'shared/**/*.ts',
       'deploy/cdk/**/*.ts',
+      'e2e/**/*.{ts,mjs}',
       '*.js',
     ],
     languageOptions: { globals: { ...globals.node } },
