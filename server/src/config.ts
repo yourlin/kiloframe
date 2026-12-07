@@ -21,16 +21,6 @@ export const SAGEMAKER_DIR = path.join(ROOT_DIR, 'sagemaker');
 export const HOST = envVar('HOST') ?? '127.0.0.1';
 export const PORT = Number(envVar('PORT') ?? 8787);
 
-/** Where the studio runs: 'local' (this machine, the default) or 'cloud' (KILOFRAME_MODE=cloud). */
-export const MODE: 'local' | 'cloud' = envVar('MODE') === 'cloud' ? 'cloud' : 'local';
-/**
- * How browsers receive events: 'sse' (one EventSource on /api/events) or 'poll' (short polling /api/events/poll).
- * KILOFRAME_EVENT_TRANSPORT overrides; otherwise SSE locally and polling in the cloud (Lambda cannot hold a stream).
- */
-const transportEnv = envVar('EVENT_TRANSPORT');
-export const EVENT_TRANSPORT: 'sse' | 'poll' =
-  transportEnv === 'sse' || transportEnv === 'poll' ? transportEnv : MODE === 'cloud' ? 'poll' : 'sse';
-
 for (const d of [DATA_DIR, ASSETS_DIR, WORKSPACES_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
 if (!fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB))
   for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(LEGACY_DB + ext)) fs.renameSync(LEGACY_DB + ext, DB_PATH + ext);

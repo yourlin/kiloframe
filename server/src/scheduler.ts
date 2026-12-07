@@ -1,7 +1,7 @@
 // Periodic jobs behind one interface, so the same studio runs on this machine (timers in this process) and, later, in
 // the cloud (EventBridge Scheduler invokes a Lambda that calls runScheduled(name)). Jobs register once at module load
 // or startup; they never start timers themselves.
-import { MODE } from './config.ts';
+import { MODE } from './mode.ts';
 
 export type ScheduledJob = () => unknown;
 

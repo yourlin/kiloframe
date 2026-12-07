@@ -15,6 +15,8 @@ import multipart from '@fastify/multipart';
 
 const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-events-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
+// The studio-wide bus only buffers events for polling when browsers poll
+process.env.KILOFRAME_EVENT_TRANSPORT = 'poll';
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
 const { createSession } = await import('../src/auth.ts');
@@ -55,9 +57,9 @@ test('poll needs a signed-in user', async () => {
   assert.equal((await app.inject({ url: '/api/events/poll' })).statusCode, 401);
 });
 
-test('local default transport is SSE', async () => {
+test('/api/system reports the configured transport (KILOFRAME_EVENT_TRANSPORT=poll here; SSE is the local default)', async () => {
   const res = await app.inject({ url: '/api/system', headers: as('alice') });
-  assert.equal(res.json().eventTransport, 'sse');
+  assert.equal(res.json().eventTransport, 'poll');
 });
 
 test('poll: the first call only hands out a cursor; later calls get what this user may see, in order', async () => {
@@ -175,4 +177,14 @@ test('bus.poll filters by viewer', async () => {
     (await bus.poll({ userId: 'x', isAdmin: true }, c)).events.map((e) => e.type),
     ['a', 'b'],
   );
+});
+
+test('a bus without buffering (SSE transport) keeps nothing but still delivers to subscribers', async () => {
+  const bus = new LocalEventBus(new MemoryEventStore(), false);
+  const got: string[] = [];
+  bus.subscribe((e) => got.push(e.type), { userId: 'u1', isAdmin: false });
+  const c = (await bus.poll({ userId: 'u1', isAdmin: false }, undefined)).cursor;
+  bus.emit({ type: 'a', userId: 'u1', data: 1 });
+  assert.deepEqual(got, ['a']);
+  assert.deepEqual((await bus.poll({ userId: 'u1', isAdmin: false }, c)).events, []);
 });

@@ -1,5 +1,5 @@
 import { ReceiveMessageCommand, DeleteMessageBatchCommand, SQSClient } from '@aws-sdk/client-sqs';
-import { MODE } from '../config.ts';
+import { MODE } from '../mode.ts';
 import { getSetting } from '../settings.ts';
 import { awsClientConfig } from './aws.ts';
 

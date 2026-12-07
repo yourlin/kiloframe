@@ -126,7 +126,8 @@ import {
 import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
-import { ASSETS_DIR, EVENT_TRANSPORT, PORT } from './config.ts';
+import { ASSETS_DIR, PORT } from './config.ts';
+import { EVENT_TRANSPORT } from './mode.ts';
 import { assetUrls, blobs, parseProjectKey, sendLocalFile, validKey } from './blob.ts';
 import { submitReview } from './human.ts';
 import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';

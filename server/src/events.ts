@@ -6,6 +6,7 @@
 // seen by everyone signed in.
 import { randomBytes } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { EVENT_TRANSPORT } from './mode.ts';
 
 export interface StudioEvent {
   type: string;
@@ -90,14 +91,22 @@ export interface EventBus {
 export class LocalEventBus implements EventBus {
   private readonly listeners = new Set<{ viewer: Viewer; send: (e: StudioEvent) => void }>();
 
-  constructor(readonly store: EventStore = new MemoryEventStore()) {}
+  /**
+   * `buffer`: keep events for /api/events/poll. Off when browsers use SSE (the local default): chat drafts push a
+   * full snapshot about every 80 ms, which would otherwise sit in memory for nobody.
+   */
+  constructor(
+    readonly store: EventStore = new MemoryEventStore(),
+    private readonly buffer = true,
+  ) {}
 
   emit(e: StudioEvent) {
-    try {
-      this.store.append(e);
-    } catch {
-      /* polling misses it; SSE still gets it */
-    }
+    if (this.buffer)
+      try {
+        this.store.append(e);
+      } catch {
+        /* polling misses it; SSE still gets it */
+      }
     for (const l of this.listeners) {
       if (!canSee(e, l.viewer)) continue;
       try {
@@ -122,7 +131,7 @@ export class LocalEventBus implements EventBus {
   }
 }
 
-export const bus: EventBus = new LocalEventBus();
+export const bus: EventBus = new LocalEventBus(new MemoryEventStore(), EVENT_TRANSPORT === 'poll');
 
 /** Broadcast to every connected browser that may see the event (owner or admin). */
 export function emit(e: StudioEvent) {
