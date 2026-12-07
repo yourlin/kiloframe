@@ -67,7 +67,6 @@ export interface Model3dMeta {
   actionsVideo: boolean;
 }
 export const model3dOf = (a: Asset): Model3dMeta | null => (a.meta?.model3d && typeof a.meta.model3d === 'object' ? a.meta.model3d : null);
-const fileOf = (a: Asset, f: string) => `/api/motion/model3d/${a.id}/${f}`;
 const ANGLES = ['35', '0', '90', '180', '270'];
 
 /** Turntable video scrubbed by dragging: one full turn across the width of the picture */
@@ -123,6 +122,8 @@ export function Model3DModal({ a, open, onClose }: { a: Asset; open: boolean; on
   const { t } = useTranslation();
   const { message } = AntApp.useApp();
   const m = model3dOf(a);
+  // Media URLs of the model's files, sent by the server with the asset
+  const u = a.model3dUrls;
   const setOpen = (o: boolean) => !o && onClose();
   const [tab, setTab] = useState<string | null>(null);
   if (!m) return null;
@@ -145,7 +146,7 @@ export function Model3DModal({ a, open, onClose }: { a: Asset; open: boolean; on
         {cur === 'webgl' && (
           <>
             <Suspense fallback={<Spin style={{ display: 'block', margin: '120px auto' }} />}>
-              <GlbViewer url={fileOf(a, 'model.glb')} look={m.look} />
+              <GlbViewer url={u?.glb ?? ''} look={m.look} />
             </Suspense>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {t('ui.model3d.webglHint')}
@@ -164,20 +165,13 @@ export function Model3DModal({ a, open, onClose }: { a: Asset; open: boolean; on
           <Image.PreviewGroup>
             <Flex wrap gap={8}>
               {ANGLES.filter((x) => m.views.includes(x)).map((x) => (
-                <Image key={x} width={150} src={fileOf(a, `view-${x}.png`)} alt={`${x}°`} />
+                <Image key={x} width={150} src={u?.views[x]} alt={`${x}°`} />
               ))}
             </Flex>
           </Image.PreviewGroup>
         )}
         {cur === 'actions' && (
-          <video
-            src={fileOf(a, 'actions.mp4')}
-            controls
-            autoPlay
-            loop
-            muted
-            style={{ width: '100%', maxHeight: 520, background: '#111' }}
-          />
+          <video src={u?.actions ?? undefined} controls autoPlay loop muted style={{ width: '100%', maxHeight: 520, background: '#111' }} />
         )}
         <Descriptions
           size="small"
@@ -208,7 +202,7 @@ export function Model3DModal({ a, open, onClose }: { a: Asset; open: boolean; on
         />
         <Flex gap={8} style={{ marginTop: 12 }}>
           {m.glb && (
-            <Button icon={<DownloadOutlined />} href={fileOf(a, 'model.glb')}>
+            <Button icon={<DownloadOutlined />} href={u?.glbDownload ?? undefined}>
               {t('ui.model3d.glb')}
             </Button>
           )}

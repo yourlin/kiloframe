@@ -2,9 +2,10 @@
 // server binds 127.0.0.1 by default (config.ts HOST).
 import fs from 'node:fs';
 import path from 'node:path';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from '../auth.ts';
 import { DATA_DIR } from '../config.ts';
+import { blobs, userKey } from '../blob.ts';
 import { renderScene } from './render.ts';
 import { fontDownloads, prefetchFonts } from './fonts.ts';
 import { pruneBundleCache } from './runtime.ts';
@@ -26,32 +27,6 @@ import { createTask } from '../tasks.ts';
 import { emit } from '../events.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
 import { deskStatus, openDesk, stopDesk } from './muser-view.ts';
-import { MODEL3D_FILES, modelDirOf } from './model3d-agent.ts';
-
-const CACHE_DIR = path.join(DATA_DIR, 'motion-cache');
-
-function sendVideo(req: FastifyRequest, reply: FastifyReply, file: string, type = 'video/mp4') {
-  const stat = fs.statSync(file);
-  reply
-    .header('Accept-Ranges', 'bytes')
-    .header('Content-Type', type)
-    .header('X-Content-Type-Options', 'nosniff')
-    .header('Content-Security-Policy', "sandbox; default-src 'none'")
-    .header('Cache-Control', 'private, max-age=86400');
-  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range ?? '');
-  if (m) {
-    const start = m[1] ? Number(m[1]) : 0;
-    const end = m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
-    if (start > end || start >= stat.size) return reply.code(416).header('Content-Range', `bytes */${stat.size}`).send();
-    reply
-      .code(206)
-      .header('Content-Range', `bytes ${start}-${end}/${stat.size}`)
-      .header('Content-Length', end - start + 1);
-    return reply.send(fs.createReadStream(file, { start, end }));
-  }
-  reply.header('Content-Length', stat.size);
-  return reply.send(fs.createReadStream(file));
-}
 
 /** A work the user may open: its task and project (owner or admin), else null */
 function ownTask(user: { id: string; role?: string }, taskId: string) {
@@ -67,6 +42,17 @@ function ownTask(user: { id: string; role?: string }, taskId: string) {
   if (!t) return null;
   const p = get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', t.project_id);
   return p && (p.owner_id === user.id || user.role === 'admin') ? { ...t, owner: p.owner_id } : null;
+}
+
+/**
+ * Media URL of a rendered style demo for one user. The render cache is shared by every user and project, so the clip is
+ * hard-linked (else copied) into the user's own blob space and served from there (/media/u/<userId>/style-previews/);
+ * no URL reaches the shared cache. Demos are built-in code, so the clip holds nothing of another user.
+ */
+export function stylePreviewUrl(userId: string, cacheFile: string) {
+  const key = userKey(userId, 'style-previews', path.basename(cacheFile));
+  if (!blobs.exists(key)) blobs.putFile(key, cacheFile, { link: true });
+  return blobs.url(key);
 }
 
 export function registerMotionRoutes(app: FastifyInstance) {
@@ -186,6 +172,8 @@ export function registerMotionRoutes(app: FastifyInstance) {
     })),
   }));
 
+  // Built-in style thumbnails are read-only files of the repository (server/motion-styles/<id>/thumb.jpg), the same for
+  // every user and not user data, so they stay on this route rather than in the blob store
   app.get('/api/motion/styles/:id/thumb', { preHandler: requireUser }, async (req, reply) => {
     const s = getStyle((req.params as { id: string }).id);
     const f = s && path.join(s.dir, 'thumb.jpg');
@@ -213,25 +201,7 @@ export function registerMotionRoutes(app: FastifyInstance) {
       { engine: 'remotion', code: demoCode(s, demo), width: 1280, height: 720, fps: 30, seconds: d.seconds, style: s.id },
       { signal: ac.signal },
     );
-    return { url: `/api/motion/cache/${path.basename(r.file, '.mp4')}`, cached: r.cached, seconds: r.seconds };
-  });
-
-  // Files of a saved 3D asset next to its turntable video: views/<angle>.png, actions.mp4, model.glb (owner / admin only)
-  app.get('/api/motion/model3d/:id/:file', { preHandler: requireUser }, async (req, reply) => {
-    const { id, file } = req.params as { id: string; file: string };
-    const a = get<{ file_path: string | null; owner_id: string }>(
-      'SELECT a.file_path, p.owner_id FROM assets a JOIN projects p ON p.id = a.project_id WHERE a.id = ?',
-      id,
-    );
-    const user = req.user!;
-    if (!a || (a.owner_id !== user.id && user.role !== 'admin')) return reply.code(404).send({ error: 'not found' });
-    const dir = modelDirOf(a.file_path);
-    const m = /^(?:view-(0|35|90|180|270)\.png|actions\.mp4|model\.glb)$/.exec(file);
-    if (!dir || !m) return reply.code(404).send({ error: 'not found' });
-    const f = m[1] ? path.join(dir, MODEL3D_FILES.views, `${m[1]}.png`) : path.join(dir, file);
-    if (!fs.existsSync(f)) return reply.code(404).send({ error: 'not found' });
-    if (file === 'model.glb') reply.header('Content-Disposition', `attachment; filename="model.glb"`);
-    return sendVideo(req, reply, f, file.endsWith('.png') ? 'image/png' : file.endsWith('.glb') ? 'model/gltf-binary' : 'video/mp4');
+    return { url: stylePreviewUrl(req.user!.id, r.file), cached: r.cached, seconds: r.seconds };
   });
 
   // Scene preview stills (motion_preview) for the guided view: only still-N.png files inside the stills cache
@@ -250,13 +220,5 @@ export function registerMotionRoutes(app: FastifyInstance) {
     if (!roots.some((r) => f.startsWith(r + path.sep)) || !/^still-\d+\.png$/.test(path.basename(f)))
       return reply.code(404).send({ error: 'not found' });
     return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(f));
-  });
-
-  app.get('/api/motion/cache/:key', { preHandler: requireUser }, async (req, reply) => {
-    const key = (req.params as { key: string }).key;
-    if (!/^[0-9a-f]{64}$/.test(key)) return reply.code(400).send({ error: 'bad key' });
-    const f = path.join(CACHE_DIR, `${key}.mp4`);
-    if (!fs.existsSync(f)) return reply.code(404).send({ error: 'not found' });
-    return sendVideo(req, reply, f);
   });
 }

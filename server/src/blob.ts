@@ -2,12 +2,15 @@
 // the cloud (S3 behind CloudFront). Callers work with object keys and media URLs, never with how they are stored.
 //
 // Key layout (also the URL layout, served under /media/):
-//   p/<projectId>/...   files of one project (today: everything under ASSETS_DIR/<projectId>/)
-// Access is decided per key prefix: a p/<projectId>/ key is readable by the project owner and admins.
+//   p/<projectId>/...   files of one project (everything under ASSETS_DIR/<projectId>/)
+//   u/<userId>/...      files of one user, outside any project (USERS_DIR/<userId>/): character images, covers
+//   admin/...           files only admins may read (ADMIN_DIR/): deploy logs
+// Access is decided per key prefix: p/ by the project owner and admins, u/<userId>/ by that user and admins,
+// admin/ by admins only. The owner is part of the key, so a key names whose file it is.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { ASSETS_DIR } from './config.ts';
+import { ADMIN_DIR, ASSETS_DIR, USERS_DIR } from './config.ts';
 
 export interface BlobStat {
   size: number;
@@ -23,6 +26,20 @@ export interface BlobStore {
   localPath(key: string): string;
   exists(key: string): boolean;
   stat(key: string): BlobStat | null;
+  /** Store bytes under a key (replaces an existing object) */
+  put(key: string, data: Buffer | string): void;
+  /** Store a local file under a key; `link` hard-links it when the store can (same disk), else copies */
+  putFile(key: string, src: string, opts?: { link?: boolean }): void;
+}
+
+export type KeyScope = 'p' | 'u' | 'admin';
+/** The scope of a key, its owner (project id for p/, user id for u/, '' for admin/) and the rest of it */
+export function parseKey(key: string): { scope: KeyScope; owner: string; rest: string } | null {
+  if (!validKey(key)) return null;
+  const m = /^(p|u)\/([^/]+)\/(.+)$/.exec(key);
+  if (m) return { scope: m[1] as KeyScope, owner: m[2], rest: m[3] };
+  const a = /^admin\/(.+)$/.exec(key);
+  return a ? { scope: 'admin', owner: '', rest: a[1] } : null;
 }
 
 /** A project key and the rest of it, or null for keys that are not project files */
@@ -39,15 +56,24 @@ export function validKey(key: string): boolean {
 
 const encodeKey = (key: string) => key.split('/').map(encodeURIComponent).join('/');
 
+/** Key of a user's file: u/<userId>/<parts...> (each part one or more path segments) */
+export const userKey = (userId: string, ...parts: string[]) => ['u', userId, ...parts].join('/');
+
 export class LocalBlobStore implements BlobStore {
-  constructor(private readonly assetsDir: string = ASSETS_DIR) {}
+  private readonly roots: Record<KeyScope, string>;
+  constructor(roots: Partial<Record<KeyScope, string>> = {}) {
+    this.roots = { p: ASSETS_DIR, u: USERS_DIR, admin: ADMIN_DIR, ...roots };
+  }
 
   keyOf(file: string): string | null {
-    const root = path.resolve(this.assetsDir) + path.sep;
     const abs = path.resolve(file);
-    if (!abs.startsWith(root)) return null;
-    const key = 'p/' + abs.slice(root.length).split(path.sep).join('/');
-    return validKey(key) && parseProjectKey(key) ? key : null;
+    for (const scope of ['p', 'u', 'admin'] as const) {
+      const root = path.resolve(this.roots[scope]) + path.sep;
+      if (!abs.startsWith(root)) continue;
+      const key = `${scope}/` + abs.slice(root.length).split(path.sep).join('/');
+      return parseKey(key) ? key : null;
+    }
+    return null;
   }
 
   url(key: string, opts: { download?: string } = {}): string {
@@ -56,9 +82,9 @@ export class LocalBlobStore implements BlobStore {
   }
 
   localPath(key: string): string {
-    const p = parseProjectKey(key);
-    if (!p || !validKey(key)) throw Object.assign(new Error('invalid key'), { statusCode: 400 });
-    return path.join(this.assetsDir, p.projectId, ...p.rest.split('/'));
+    const k = parseKey(key);
+    if (!k) throw Object.assign(new Error('invalid key'), { statusCode: 400 });
+    return path.join(this.roots[k.scope], ...(k.owner ? [k.owner] : []), ...k.rest.split('/'));
   }
 
   exists(key: string): boolean {
@@ -72,6 +98,27 @@ export class LocalBlobStore implements BlobStore {
     } catch {
       return null;
     }
+  }
+
+  put(key: string, data: Buffer | string) {
+    const file = this.localPath(key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, data);
+  }
+
+  putFile(key: string, src: string, opts: { link?: boolean } = {}) {
+    const file = this.localPath(key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (path.resolve(src) === path.resolve(file)) return;
+    fs.rmSync(file, { force: true });
+    if (opts.link)
+      try {
+        fs.linkSync(src, file);
+        return;
+      } catch {
+        /* another disk, or links not supported: copy */
+      }
+    fs.copyFileSync(src, file);
   }
 }
 

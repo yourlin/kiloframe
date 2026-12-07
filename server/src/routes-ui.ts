@@ -8,7 +8,7 @@
 import type { FastifyInstance } from 'fastify';
 import { all, get, json, now, run, uid } from './db.ts';
 import { requireUser, type User } from './auth.ts';
-import { assetUrls } from './blob.ts';
+import { assetMediaUrls } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 
@@ -176,7 +176,7 @@ export function assetHistory(
       meta: json(a.meta_json, {}),
       favorite: !!a.favorite,
       createdAt: a.created_at,
-      ...assetUrls(a),
+      ...assetMediaUrls(a),
       stars: a.stars ?? 0,
     })),
     total,

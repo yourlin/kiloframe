@@ -24,7 +24,7 @@ export function CharacterSelect({ value, onChange }: { value: string | null; onC
           title: c.name,
           label: (
             <Space size={6}>
-              <Avatar size={20} shape="square" src={m ? charImageUrl(c.id, m.id) : undefined} icon={<UserOutlined />} />
+              <Avatar size={20} shape="square" src={m ? charImageUrl(m) : undefined} icon={<UserOutlined />} />
               {c.name}
             </Space>
           ),

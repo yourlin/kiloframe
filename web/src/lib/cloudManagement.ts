@@ -14,6 +14,7 @@ export interface CloudJob {
   params?: Record<string, any>;
   error?: string;
   hint?: string;
+  logUrl?: string;
   startedAt: number;
   finishedAt?: number;
 }
