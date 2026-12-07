@@ -600,6 +600,155 @@ test('VPC endpoints: S3 + DynamoDB gateways and the configured interface endpoin
   none.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Interface' }, 0);
 });
 
+// The Network construct's resources with egressAllowedDomains unset, as main had them before the egress firewall.
+// Regenerate after an intended network change: KILOFRAME_UPDATE_SNAPSHOT=1 pnpm --filter @kiloframe/cdk test
+const NETWORK_SNAPSHOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'network-off.snapshot.json');
+const networkResources = (tpl: Template) =>
+  Object.fromEntries(
+    Object.entries(tpl.toJSON().Resources as Record<string, unknown>)
+      .filter(([id]) => id.startsWith('Network'))
+      .sort(),
+  );
+
+test('egress allowlist off (default): no Network Firewall, the network matches the snapshot', () => {
+  for (const type of ['Firewall', 'FirewallPolicy', 'RuleGroup', 'LoggingConfiguration', 'TLSInspectionConfiguration'])
+    t.resourceCountIs(`AWS::NetworkFirewall::${type}`, 0);
+  assert.deepEqual(
+    Object.keys(t.toJSON().Resources).filter((id) => id.includes('Egress') || id.includes('firewall')),
+    [],
+  );
+  if (process.env.KILOFRAME_UPDATE_SNAPSHOT === '1')
+    fs.writeFileSync(NETWORK_SNAPSHOT, JSON.stringify(networkResources(t), null, 2) + '\n');
+  assert.deepEqual(networkResources(t), JSON.parse(fs.readFileSync(NETWORK_SNAPSHOT, 'utf8')));
+});
+
+test('egress allowlist on: per-AZ firewall, domain rule group, private -> firewall -> NAT, symmetric return', () => {
+  const domains = ['.fal.run', 'api.kie.ai', 'API-Singapore.KlingAI.com'];
+  const { t: on } = synth({ egressAllowedDomains: domains.join(',') });
+  const res = (type: string) => on.findResources(type) as Record<string, any>;
+  const subnetsOf = (tier: string) =>
+    Object.entries(res('AWS::EC2::Subnet')).filter(([id]) => id.includes(`${tier}Subnet`)) as [string, any][];
+  const tableOf = (subnetId: string) =>
+    (Object.values(res('AWS::EC2::SubnetRouteTableAssociation')).find((a: any) => a.Properties.SubnetId.Ref === subnetId) as any).Properties
+      .RouteTableId.Ref;
+  const routesIn = (table: string) => Object.values(res('AWS::EC2::Route')).filter((r: any) => r.Properties.RouteTableId.Ref === table);
+  const endpointOf = (fw: string) => ({
+    'Fn::Select': [1, { 'Fn::Split': [':', { 'Fn::Select': [0, { 'Fn::GetAtt': [fw, 'EndpointIds'] }] }] }],
+  });
+
+  // Rule group: stateful ALLOWLIST on SNI + Host, the domains lower-cased; policy: strict order, drop + alert by default
+  on.resourceCountIs('AWS::NetworkFirewall::RuleGroup', 1);
+  on.hasResourceProperties('AWS::NetworkFirewall::RuleGroup', {
+    Type: 'STATEFUL',
+    RuleGroup: {
+      StatefulRuleOptions: { RuleOrder: 'STRICT_ORDER' },
+      RulesSource: {
+        RulesSourceList: {
+          GeneratedRulesType: 'ALLOWLIST',
+          TargetTypes: ['TLS_SNI', 'HTTP_HOST'],
+          Targets: ['.fal.run', 'api.kie.ai', 'api-singapore.klingai.com'],
+        },
+      },
+    },
+  });
+  on.hasResourceProperties('AWS::NetworkFirewall::FirewallPolicy', {
+    FirewallPolicy: Match.objectLike({
+      StatefulEngineOptions: { RuleOrder: 'STRICT_ORDER' },
+      StatefulDefaultActions: ['aws:drop_established', 'aws:alert_established'],
+      StatelessDefaultActions: ['aws:forward_to_sfe'],
+    }),
+  });
+  // Alerts to CloudWatch Logs with a retention
+  const [logGroup] = Object.entries(res('AWS::Logs::LogGroup')).filter(([id]) => id.startsWith('NetworkEgress'));
+  assert.equal(logGroup[1].Properties.RetentionInDays, 30);
+  on.resourceCountIs('AWS::NetworkFirewall::LoggingConfiguration', 2);
+  on.hasResourceProperties('AWS::NetworkFirewall::LoggingConfiguration', {
+    LoggingConfiguration: {
+      LogDestinationConfigs: [
+        { LogType: 'ALERT', LogDestinationType: 'CloudWatchLogs', LogDestination: { logGroup: { Ref: logGroup[0] } } },
+      ],
+    },
+  });
+
+  // One firewall per AZ, each in that AZ's firewall subnet
+  const fwSubnets = subnetsOf('firewall');
+  assert.equal(fwSubnets.length, 2);
+  const firewalls = Object.entries(res('AWS::NetworkFirewall::Firewall'));
+  assert.equal(firewalls.length, 2);
+  const fwByAz = new Map<string, string>();
+  for (const [id, fw] of firewalls) {
+    assert.equal(fw.Properties.SubnetMappings.length, 1);
+    const sub = fwSubnets.find(([sid]) => sid === fw.Properties.SubnetMappings[0].SubnetId.Ref)!;
+    fwByAz.set(sub[1].Properties.AvailabilityZone, id);
+  }
+  assert.deepEqual([...fwByAz.keys()].sort(), [`${REGION}a`, `${REGION}b`]);
+
+  // private 0.0.0.0/0 -> the firewall endpoint of its AZ, no NAT route left
+  const nats = Object.keys(res('AWS::EC2::NatGateway'));
+  assert.equal(nats.length, 1);
+  for (const [id, sub] of subnetsOf('private')) {
+    const routes = routesIn(tableOf(id)) as any[];
+    const dflt = routes.filter((r) => r.Properties.DestinationCidrBlock === '0.0.0.0/0');
+    assert.equal(dflt.length, 1);
+    assert.deepEqual(dflt[0].Properties.VpcEndpointId, endpointOf(fwByAz.get(sub.Properties.AvailabilityZone)!));
+    assert.ok(routes.every((r) => !r.Properties.NatGatewayId && !r.Properties.GatewayId));
+  }
+  // firewall subnet 0.0.0.0/0 -> NAT
+  for (const [id] of fwSubnets) {
+    const routes = routesIn(tableOf(id)) as any[];
+    assert.deepEqual(
+      routes.map((r) => [r.Properties.DestinationCidrBlock, r.Properties.NatGatewayId]),
+      [['0.0.0.0/0', { Ref: nats[0] }]],
+    );
+  }
+  // public subnets: <private CIDR> -> that AZ's firewall endpoint (return path), 0.0.0.0/0 still -> IGW
+  for (const [id] of subnetsOf('public')) {
+    const routes = routesIn(tableOf(id)) as any[];
+    assert.ok(routes.some((r) => r.Properties.DestinationCidrBlock === '0.0.0.0/0' && r.Properties.GatewayId));
+    for (const [, sub] of subnetsOf('private')) {
+      const back = routes.filter((r) => r.Properties.DestinationCidrBlock === sub.Properties.CidrBlock);
+      assert.equal(back.length, 1);
+      assert.deepEqual(back[0].Properties.VpcEndpointId, endpointOf(fwByAz.get(sub.Properties.AvailabilityZone)!));
+    }
+  }
+  // render subnets: still no default route; the S3 gateway endpoint still serves them and the private subnets
+  for (const [id] of subnetsOf('render')) {
+    assert.ok((routesIn(tableOf(id)) as any[]).every((r) => r.Properties.DestinationCidrBlock !== '0.0.0.0/0'));
+  }
+  const s3 = Object.values(res('AWS::EC2::VPCEndpoint')).find((e: any) => JSON.stringify(e.Properties.ServiceName).includes('s3')) as any;
+  assert.deepEqual(
+    s3.Properties.RouteTableIds.map((r: any) => r.Ref).sort(),
+    [...subnetsOf('private'), ...subnetsOf('render')].map(([id]) => tableOf(id)).sort(),
+  );
+  // Interface endpoints stay in the private subnets (VPC-local route, never through the firewall)
+  for (const e of Object.values(res('AWS::EC2::VPCEndpoint')).filter((e: any) => e.Properties.VpcEndpointType === 'Interface') as any[])
+    assert.deepEqual(
+      e.Properties.SubnetIds.map((s: any) => s.Ref).sort(),
+      subnetsOf('private')
+        .map(([id]) => id)
+        .sort(),
+    );
+
+  // Turning it on only adds resources and retargets the two private default routes
+  const off = networkResources(t);
+  const onNet = networkResources(on);
+  for (const [id, r] of Object.entries(off)) {
+    if (/privateSubnet\dDefaultRoute/.test(id)) continue;
+    assert.deepEqual(onNet[id], r, id);
+  }
+});
+
+test('egressAllowedDomains: malformed or too many entries fail synth', () => {
+  for (const bad of ['https://fal.run', 'fal.run/path', '*.fal.run', 'fal', 'fal.run:443'])
+    assert.throws(() => loadConfig(params({ egressAllowedDomains: bad })), /egressAllowedDomains: .* is not a domain/, bad);
+  const many = Array.from({ length: 501 }, (_, i) => `d${i}.example.com`).join(',');
+  assert.throws(() => loadConfig(params({ egressAllowedDomains: many })), /at most 500/);
+  assert.deepEqual(loadConfig(params({ egressAllowedDomains: 'a.example.com, .Example.com,a.example.com' })).egressAllowedDomains, [
+    'a.example.com',
+    '.example.com',
+  ]);
+});
+
 test('AgentCore Runtime (L1 CfnRuntime) in VPC mode; omitted without an image', () => {
   t.hasResourceProperties('AWS::BedrockAgentCore::Runtime', {
     NetworkConfiguration: { NetworkMode: 'VPC', NetworkModeConfig: Match.objectLike({ Subnets: Match.anyValue() }) },

@@ -1,0 +1,1235 @@
+{
+  "NetworkVpc7FB7348F": {
+    "Type": "AWS::EC2::VPC",
+    "Properties": {
+      "CidrBlock": "10.0.0.0/16",
+      "EnableDnsHostnames": true,
+      "EnableDnsSupport": true,
+      "InstanceTenancy": "default",
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ]
+    }
+  },
+  "NetworkVpcDynamoDbCF49C09B": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "RouteTableIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1RouteTableABBAAF01"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2RouteTable53A5479A"
+        }
+      ],
+      "ServiceName": {
+        "Fn::Join": [
+          "",
+          [
+            "com.amazonaws.",
+            {
+              "Ref": "AWS::Region"
+            },
+            ".dynamodb"
+          ]
+        ]
+      },
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Gateway",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcIGW6BEA7B02": {
+    "Type": "AWS::EC2::InternetGateway",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ]
+    }
+  },
+  "NetworkVpcS334FC449B": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "RouteTableIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1RouteTableABBAAF01"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2RouteTable53A5479A"
+        },
+        {
+          "Ref": "NetworkVpcrenderSubnet1RouteTable10A52E33"
+        },
+        {
+          "Ref": "NetworkVpcrenderSubnet2RouteTable85C73B51"
+        }
+      ],
+      "ServiceName": {
+        "Fn::Join": [
+          "",
+          [
+            "com.amazonaws.",
+            {
+              "Ref": "AWS::Region"
+            },
+            ".s3"
+          ]
+        ]
+      },
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Gateway",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcVPCGW8F3799B5": {
+    "Type": "AWS::EC2::VPCGatewayAttachment",
+    "Properties": {
+      "InternetGatewayId": {
+        "Ref": "NetworkVpcIGW6BEA7B02"
+      },
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcbedrockagentcore390FECDC": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcbedrockagentcoreSecurityGroupB6C2360C", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.bedrock-agentcore",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcbedrockagentcoreSecurityGroupB6C2360C": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/bedrockagentcore/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcbedrockruntime8D276E9C": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcbedrockruntimeSecurityGroup63F10E77", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.bedrock-runtime",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcbedrockruntimeSecurityGroup63F10E77": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/bedrockruntime/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpclogs6A3C3398": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpclogsSecurityGroupD07494B8", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.logs",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpclogsSecurityGroupD07494B8": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/logs/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcmonitoring79B72F60": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcmonitoringSecurityGroup53775B45", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.monitoring",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcmonitoringSecurityGroup53775B45": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/monitoring/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet1DefaultRoute026EC3C9": {
+    "Type": "AWS::EC2::Route",
+    "Properties": {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "NatGatewayId": {
+        "Ref": "NetworkVpcpublicSubnet1NATGateway939C8F7E"
+      },
+      "RouteTableId": {
+        "Ref": "NetworkVpcprivateSubnet1RouteTableABBAAF01"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet1RouteTableABBAAF01": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/privateSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet1RouteTableAssociation4A0BC0F2": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcprivateSubnet1RouteTableABBAAF01"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet1Subnet9EC58498": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1a",
+      "CidrBlock": "10.0.16.0/20",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "private"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Private"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/privateSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet2DefaultRoute85168916": {
+    "Type": "AWS::EC2::Route",
+    "Properties": {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "NatGatewayId": {
+        "Ref": "NetworkVpcpublicSubnet1NATGateway939C8F7E"
+      },
+      "RouteTableId": {
+        "Ref": "NetworkVpcprivateSubnet2RouteTable53A5479A"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet2RouteTable53A5479A": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/privateSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet2RouteTableAssociation22F8344A": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcprivateSubnet2RouteTable53A5479A"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+      }
+    }
+  },
+  "NetworkVpcprivateSubnet2Subnet6E5E8804": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1b",
+      "CidrBlock": "10.0.32.0/20",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "private"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Private"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/privateSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet1DefaultRoute19622567": {
+    "Type": "AWS::EC2::Route",
+    "Properties": {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "GatewayId": {
+        "Ref": "NetworkVpcIGW6BEA7B02"
+      },
+      "RouteTableId": {
+        "Ref": "NetworkVpcpublicSubnet1RouteTableDFE49ED6"
+      }
+    },
+    "DependsOn": ["NetworkVpcVPCGW8F3799B5"]
+  },
+  "NetworkVpcpublicSubnet1EIPC41EF705": {
+    "Type": "AWS::EC2::EIP",
+    "Properties": {
+      "Domain": "vpc",
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet1"
+        }
+      ]
+    }
+  },
+  "NetworkVpcpublicSubnet1NATGateway939C8F7E": {
+    "Type": "AWS::EC2::NatGateway",
+    "Properties": {
+      "AllocationId": {
+        "Fn::GetAtt": ["NetworkVpcpublicSubnet1EIPC41EF705", "AllocationId"]
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcpublicSubnet1Subnet00617657"
+      },
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet1"
+        }
+      ]
+    },
+    "DependsOn": ["NetworkVpcpublicSubnet1DefaultRoute19622567", "NetworkVpcpublicSubnet1RouteTableAssociation203B743E"]
+  },
+  "NetworkVpcpublicSubnet1RouteTableAssociation203B743E": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcpublicSubnet1RouteTableDFE49ED6"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcpublicSubnet1Subnet00617657"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet1RouteTableDFE49ED6": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet1Subnet00617657": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1a",
+      "CidrBlock": "10.0.0.0/24",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "public"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Public"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet2DefaultRouteF6C22611": {
+    "Type": "AWS::EC2::Route",
+    "Properties": {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "GatewayId": {
+        "Ref": "NetworkVpcIGW6BEA7B02"
+      },
+      "RouteTableId": {
+        "Ref": "NetworkVpcpublicSubnet2RouteTable216E89B0"
+      }
+    },
+    "DependsOn": ["NetworkVpcVPCGW8F3799B5"]
+  },
+  "NetworkVpcpublicSubnet2RouteTable216E89B0": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet2RouteTableAssociationA4B52C34": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcpublicSubnet2RouteTable216E89B0"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcpublicSubnet2SubnetDCAA7C9A"
+      }
+    }
+  },
+  "NetworkVpcpublicSubnet2SubnetDCAA7C9A": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1b",
+      "CidrBlock": "10.0.1.0/24",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "public"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Public"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/publicSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet1RouteTable10A52E33": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/renderSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet1RouteTableAssociationCE8F7BD5": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcrenderSubnet1RouteTable10A52E33"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcrenderSubnet1SubnetA7A2DC10"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet1SubnetA7A2DC10": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1a",
+      "CidrBlock": "10.0.48.0/22",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "render"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Isolated"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/renderSubnet1"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet2RouteTable85C73B51": {
+    "Type": "AWS::EC2::RouteTable",
+    "Properties": {
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/renderSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet2RouteTableAssociationAAA12F9F": {
+    "Type": "AWS::EC2::SubnetRouteTableAssociation",
+    "Properties": {
+      "RouteTableId": {
+        "Ref": "NetworkVpcrenderSubnet2RouteTable85C73B51"
+      },
+      "SubnetId": {
+        "Ref": "NetworkVpcrenderSubnet2Subnet61DFCE67"
+      }
+    }
+  },
+  "NetworkVpcrenderSubnet2Subnet61DFCE67": {
+    "Type": "AWS::EC2::Subnet",
+    "Properties": {
+      "AvailabilityZone": "xx-test-1b",
+      "CidrBlock": "10.0.52.0/22",
+      "MapPublicIpOnLaunch": false,
+      "Tags": [
+        {
+          "Key": "aws-cdk:subnet-name",
+          "Value": "render"
+        },
+        {
+          "Key": "aws-cdk:subnet-type",
+          "Value": "Isolated"
+        },
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc/renderSubnet2"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsagemakerapiA78197A5": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcsagemakerapiSecurityGroup1236AAAC", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.sagemaker.api",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsagemakerapiSecurityGroup1236AAAC": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/sagemakerapi/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsagemakerruntimeEDF99E58": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcsagemakerruntimeSecurityGroup5260DA13", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.sagemaker.runtime",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsagemakerruntimeSecurityGroup5260DA13": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/sagemakerruntime/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsecretsmanagerCABAD4C6": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcsecretsmanagerSecurityGroup49B82E34", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.secretsmanager",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsecretsmanagerSecurityGroup49B82E34": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/secretsmanager/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsqs4765031C": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcsqsSecurityGroup54EE6191", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.sqs",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcsqsSecurityGroup54EE6191": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/sqs/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcstates825C13EF": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcstatesSecurityGroup0EF0E914", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.states",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcstatesSecurityGroup0EF0E914": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/states/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcstsCF3C6C94": {
+    "Type": "AWS::EC2::VPCEndpoint",
+    "Properties": {
+      "PrivateDnsEnabled": true,
+      "SecurityGroupIds": [
+        {
+          "Fn::GetAtt": ["NetworkVpcstsSecurityGroup4CDF338E", "GroupId"]
+        }
+      ],
+      "ServiceName": "com.amazonaws.xx-test-1.sts",
+      "SubnetIds": [
+        {
+          "Ref": "NetworkVpcprivateSubnet1Subnet9EC58498"
+        },
+        {
+          "Ref": "NetworkVpcprivateSubnet2Subnet6E5E8804"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcEndpointType": "Interface",
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  },
+  "NetworkVpcstsSecurityGroup4CDF338E": {
+    "Type": "AWS::EC2::SecurityGroup",
+    "Properties": {
+      "GroupDescription": "Kiloframe/Network/Vpc/sts/SecurityGroup",
+      "SecurityGroupEgress": [
+        {
+          "CidrIp": "0.0.0.0/0",
+          "Description": "Allow all outbound traffic by default",
+          "IpProtocol": "-1"
+        }
+      ],
+      "SecurityGroupIngress": [
+        {
+          "CidrIp": {
+            "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+          },
+          "Description": {
+            "Fn::Join": [
+              "",
+              [
+                "from ",
+                {
+                  "Fn::GetAtt": ["NetworkVpc7FB7348F", "CidrBlock"]
+                },
+                ":443"
+              ]
+            ]
+          },
+          "FromPort": 443,
+          "IpProtocol": "tcp",
+          "ToPort": 443
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "Kiloframe/Network/Vpc"
+        }
+      ],
+      "VpcId": {
+        "Ref": "NetworkVpc7FB7348F"
+      }
+    }
+  }
+}
