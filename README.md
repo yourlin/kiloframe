@@ -97,8 +97,8 @@ them yourself.
 
 - **MiniMax H3 Community License**: the licence applies only outside its Excluded Territories, which are the
   **European Union, the United Kingdom, the Republic of Korea and the United States**. Use, reproduction or display
-  of the model or its outputs in those territories is not licensed, so deploying it to an AWS Region in the United
-  States or the EU is not covered. It also requires written authorisation from MiniMax above US$20 million annual
+  of the model or its outputs in those territories is not licensed; check that both where you use it and where you
+  deploy it are covered. It also requires written authorisation from MiniMax above US$20 million annual
   revenue, a visible "MiniMax H3" label in commercial products, and compliance with its Acceptable Use Policy (no
   military use, no impersonation, machine-generated content must be disclosed, …). Its encoder, Qwen3-VL-32B, is
   Apache-2.0. Read the [LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) before deploying.

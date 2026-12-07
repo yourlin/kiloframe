@@ -87,31 +87,31 @@ Image tags are `src-<first 12 hex chars of the sha256 of sources + build args>`.
 ```bash
 pip install boto3==1.43.123   # the version locked in the runtime images
 # 0) Base resources: bucket, execution role, SNS topics + SQS queue (idempotent)
-python infra/prepare.py --region us-west-2 [--email you@example.com]
+python infra/prepare.py --region <region> [--email you@example.com]
 #    → MUSE_RESULT {"bucket","role_arn","success_topic_arn","error_topic_arn","queue_url","policy_version","created","reused"}
 
 # 1) Image (preloads Z-Image-Turbo by default; one endpoint can switch model_id per request, one model resident at a time)
-python image/deploy_image.py --region us-west-2 \
+python image/deploy_image.py --region <region> \
   --default-model Tongyi-MAI/Z-Image-Turbo --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 #    Upscale / cutout need the custom image: build_image.py --flavor image, then pass --image-uri <image_uri>
 
 # 2) Video Wan2.2 (image + weights + endpoint)
-python infra/build_image.py --region us-west-2 --flavor video-plus           # → MUSE_RESULT {"image_uri",...}
-python infra/stage_weights.py --region us-west-2 --key wan22-a14b-q8         # → MUSE_RESULT {"weights_s3_uri",...}
-python video/deploy_video.py --region us-west-2 --runtime sdcpp --video-model wan22 --gguf-quant Q8_0 \
+python infra/build_image.py --region <region> --flavor video-plus           # → MUSE_RESULT {"image_uri",...}
+python infra/stage_weights.py --region <region> --key wan22-a14b-q8         # → MUSE_RESULT {"weights_s3_uri",...}
+python video/deploy_video.py --region <region> --runtime sdcpp --video-model wan22 --gguf-quant Q8_0 \
   --image-uri <image_uri> --weights-s3-uri <weights_s3_uri> \
   --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 
 # 3) Digital human (InfiniteTalk)
-python infra/build_image.py --region us-west-2 --flavor avatar
-python infra/stage_weights.py --region us-west-2 --key infinitetalk
-python video/deploy_video.py --region us-west-2 --runtime avatar --image-uri <image_uri> --weights-s3-uri <weights_s3_uri> \
+python infra/build_image.py --region <region> --flavor avatar
+python infra/stage_weights.py --region <region> --key infinitetalk
+python video/deploy_video.py --region <region> --runtime avatar --image-uri <image_uri> --weights-s3-uri <weights_s3_uri> \
   --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 
 # 4) Music (ACE-Step 1.5; for XL-sft use --key ace-step-15-xl --dit-model acestep-v15-xl-sft --lm-model acestep-5Hz-lm-4B --instance-type ml.g7e.2xlarge)
-python infra/build_image.py --region us-west-2 --flavor music
-python infra/stage_weights.py --region us-west-2 --key ace-step-15
-python music/deploy_music.py --region us-west-2 --runtime ace-step --image-uri <image_uri> --weights-s3-uri <weights_s3_uri> \
+python infra/build_image.py --region <region> --flavor music
+python infra/stage_weights.py --region <region> --key ace-step-15
+python music/deploy_music.py --region <region> --runtime ace-step --image-uri <image_uri> --weights-s3-uri <weights_s3_uri> \
   --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 ```
 
@@ -319,9 +319,9 @@ The deploy scripts need broader permissions (create Model / EndpointConfig / End
 ## Cleanup
 
 ```bash
-python cleanup.py --region us-west-2 --endpoint-name <name>                 # plan: MUSE_RESULT {"plan":[...]}, deletes nothing
-python cleanup.py --region us-west-2 --endpoint-name <name> --yes           # delete endpoint, config, model, autoscaling
-python cleanup.py --region us-west-2 --notifications-prefix kiloframe --yes # delete the shared SNS topics and SQS queue
+python cleanup.py --region <region> --endpoint-name <name>                 # plan: MUSE_RESULT {"plan":[...]}, deletes nothing
+python cleanup.py --region <region> --endpoint-name <name> --yes           # delete endpoint, config, model, autoscaling
+python cleanup.py --region <region> --notifications-prefix kiloframe --yes # delete the shared SNS topics and SQS queue
 ```
 
 The shared topics are deleted only with `--notifications-prefix`; deleting a single endpoint never touches them. Data in S3 and the IAM role / bucket from `infra/prepare.py` are never deleted.
@@ -350,7 +350,7 @@ The tests use fake boto3 / sd-cli / diffusers and need no GPU, network or AWS; a
 ## Cold-start optimizations (default)
 
 With scale-to-zero enabled, every start from 0 has to prepare a fresh instance. The figures below are rough
-estimates from this sample's own deployments in us-west-2 (2026-10/11, g7 / g7e instances, weights of 10–93 GB); they
+estimates from this sample's own deployments (2026-10/11, g7 / g7e instances, weights of 10–93 GB); they
 are not benchmarks and vary with instance type, image size, weights size and region:
 
 | Phase                     | Before                                    | After          | How                                                                                                         |
@@ -364,12 +364,12 @@ are not benchmarks and vary with instance type, image size, weights size and reg
 ### Staging weights in S3: `infra/stage_weights.py`
 
 ```bash
-python infra/stage_weights.py --region us-west-2 --key zimage               # built-in: zimage flux2-klein wan22-a14b-q8 infinitetalk ace-step-15 ace-step-15-xl
-python infra/stage_weights.py --region us-west-2 --key my-model --spec-file weights.json   # weights list from a model config
-python infra/stage_weights.py --region us-west-2 --key custom-my-model --repo org/model --module image \
+python infra/stage_weights.py --region <region> --key zimage               # built-in: zimage flux2-klein wan22-a14b-q8 infinitetalk ace-step-15 ace-step-15-xl
+python infra/stage_weights.py --region <region> --key my-model --spec-file weights.json   # weights list from a model config
+python infra/stage_weights.py --region <region> --key custom-my-model --repo org/model --module image \
     --allow-patterns "*.json,*.safetensors"                                  # custom model
-python infra/stage_weights.py --region us-west-2 --list                     # list staged weights (read-only)
-python infra/stage_weights.py --region us-west-2 --delete --key zimage [--yes]
+python infra/stage_weights.py --region <region> --list                     # list staged weights (read-only)
+python infra/stage_weights.py --region <region> --delete --key zimage [--yes]
 ```
 
 - Layout: `s3://<bucket>/<image|video|music>/weights/<key>/`; on completion `_MUSE_COMPLETE.json` is written (repos, commits, size, time). Re-running with unchanged revisions is skipped (`--force` copies again). Complete copies under pre-rename prefixes are reused too.

@@ -81,7 +81,7 @@ Endpoint 由 Studio 帮你部署，空闲时**自动缩到 0**，只在生成时
 | 带音频的视频 | MiniMax-H3 | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)；GGUF [unsloth/MiniMax-H3-GGUF](https://huggingface.co/unsloth/MiniMax-H3-GGUF)；VAE [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | MiniMax H3 Community License（非 OSI） |
 | 带人声的歌曲 | YuE2 3B    | [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B)，VAE [m-a-p/YuE2-Vae](https://huggingface.co/m-a-p/YuE2-Vae)                                                                                                           | CC BY-NC 4.0（仅限非商业）             |
 
-- **MiniMax H3 Community License**：只在"排除地区"以外授权。排除地区是**欧盟、英国、韩国和美国**。在这些地区使用、复制或展示模型及其输出都不在授权范围内，所以部署到美国或欧盟的 AWS 区域不受这份许可覆盖。
+- **MiniMax H3 Community License**：只在"排除地区"以外授权。排除地区是**欧盟、英国、韩国和美国**。在这些地区使用、复制或展示模型及其输出都不在授权范围内，使用前请确认你的使用地点和部署位置都在授权范围内。
   另外，年收入超过 2000 万美元要先取得 MiniMax 书面授权；商业产品界面上要显著标明"MiniMax H3"；还要遵守它的可接受使用政策（禁止军事用途、禁止冒充他人、机器生成内容必须标明等）。
   它的编码器 Qwen3-VL-32B 是 Apache-2.0。部署前请阅读 [LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。
 - **YuE2**（CC BY-NC 4.0）：仅限非商业使用，并需署名。

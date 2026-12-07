@@ -225,7 +225,7 @@ Weight sizes are the staged S3 copy (image keys stage the whole repository excep
 - ACE-Step XL-sft runs 50 steps with CFG and is several times slower than Turbo; the 40 GB requirement leaves room
   for 10-minute songs and several candidates.
 - Cold start after scale-to-zero is roughly 5–10 minutes for image and music endpoints and 8–15 minutes for video
-  (rough estimates from this sample's own deployments in us-west-2, 2026-10/11, on g7 / g7e instances — not
+  (rough estimates from this sample's own deployments, 2026-10/11, on g7 / g7e instances — not
   benchmarks; they assume prebuilt images and staged weights and vary with instance type, image and weights size and
   region).
 

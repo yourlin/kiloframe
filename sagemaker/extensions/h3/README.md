@@ -13,9 +13,9 @@
 | `tests/`                 | `pnpm test:extensions`  | 扩展自己的测试                                                                                                                                                    |
 
 ```bash
-python infra/build_image.py --region us-west-2 --flavor h3-sglang            # → MUSE_RESULT {"image_uri",...}
-python video/deploy_video.py --region us-west-2 --runtime sglang \
-  --image-uri <acct>.dkr.ecr.us-west-2.amazonaws.com/kiloframe-h3-sglang:<tag> \
+python infra/build_image.py --region <region> --flavor h3-sglang            # → MUSE_RESULT {"image_uri",...}
+python video/deploy_video.py --region <region> --runtime sglang \
+  --image-uri <acct>.dkr.ecr.<region>.amazonaws.com/kiloframe-h3-sglang:<tag> \
   --weights-s3-uri s3://<bucket>/video/weights/<key>/ --variants fl2va \
   --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 ```
@@ -31,8 +31,8 @@ python video/deploy_video.py --region us-west-2 --runtime sglang \
 `sdcpp/ext_h3_runner.py` 在公开的视频镜像里提供低显存的 H3 运行时：[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)（`sd-cli --mode vid_gen`）加载 [unsloth/MiniMax-H3-GGUF](https://huggingface.co/unsloth/MiniMax-H3-GGUF) 的量化权重，VAE 取自 [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)。payload / result / 进度契约与 SGLang 版完全一致，result 额外带 `"variant": {"runtime": "sdcpp", "quant": "Q4_K"}`。
 
 ```bash
-python infra/build_image.py --region us-west-2 --flavor video [--sdcpp-ref <已验证的 commit>]   # 本扩展存在时自动带上 ext_h3_runner.py
-python video/deploy_video.py --region us-west-2 --runtime sdcpp --video-model h3 --gguf-quant Q4_K \
+python infra/build_image.py --region <region> --flavor video [--sdcpp-ref <已验证的 commit>]   # 本扩展存在时自动带上 ext_h3_runner.py
+python video/deploy_video.py --region <region> --runtime sdcpp --video-model h3 --gguf-quant Q4_K \
   --image-uri <上一步的 image_uri> --success-topic-arn <arn> --error-topic-arn <arn> --autoscale-to-zero
 ```
 
