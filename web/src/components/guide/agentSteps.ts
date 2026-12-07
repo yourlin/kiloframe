@@ -130,9 +130,10 @@ export interface Still {
 }
 /** Preview frames returned by motion_preview (served by the studio; paths are never shown) */
 export function stillsOf(t: ToolCall): Still[] {
-  const o = outputOf(t) as { stills?: { at: number; file: string }[] } | string;
+  const o = outputOf(t) as { stills?: { at: number; url?: string }[] } | string;
   if (!o || typeof o !== 'object' || !Array.isArray(o.stills)) return [];
-  return o.stills.map((s) => ({ at: s.at, url: `/api/motion/still?path=${encodeURIComponent(s.file)}` }));
+  // Only media URLs of the project (older replies without one are not shown)
+  return o.stills.filter((s) => typeof s.url === 'string' && s.url.startsWith('/media/')).map((s) => ({ at: s.at, url: s.url! }));
 }
 
 export interface Stage {

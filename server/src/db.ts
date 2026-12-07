@@ -131,6 +131,12 @@ const MIGRATIONS: string[] = [
   // Uploaded workflow covers are blobs (u/<userId>/covers/...): new rows keep only the object key and an empty data
   // (the column is NOT NULL); rows from before keep their image in data and are served by /api/workflow-cover-images/:id
   `ALTER TABLE workflow_cover_uploads ADD COLUMN blob_key TEXT;`,
+  // Film changes sent while the agent was busy: kept in the database (not in memory) so whichever instance ends the
+  // agent's turn sends them
+  `CREATE TABLE chat_revisions (
+     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+     msg TEXT NOT NULL, text TEXT NOT NULL, lang TEXT NOT NULL, created_at INTEGER NOT NULL);
+   CREATE INDEX chat_revisions_chat ON chat_revisions (chat_id, created_at);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   api,
+  apiPages,
   ApiError,
   type Asset,
   type Project,
@@ -43,7 +44,7 @@ export function useTasks(filter: { module?: string; status?: string; workflowId?
   return useQuery({
     queryKey: ['tasks', projectId, qs],
     enabled: !!projectId,
-    queryFn: () => api<{ tasks: Task[] }>(`/api/projects/${projectId}/tasks?${qs}`),
+    queryFn: () => apiPages<Task>(`/api/projects/${projectId}/tasks?${qs}`, 'tasks') as Promise<{ tasks: Task[] }>,
     select: (d) => d.tasks,
   });
 }
@@ -60,14 +61,14 @@ export function useAssets(filter: { kind?: string; favorite?: boolean; q?: strin
   return useQuery({
     queryKey: ['assets', projectId, qs],
     enabled: !!projectId,
-    queryFn: () => api<{ assets: Asset[] }>(`/api/projects/${projectId}/assets?${qs}`).then((r) => r.assets),
+    queryFn: () => apiPages<Asset>(`/api/projects/${projectId}/assets?${qs}`, 'assets').then((r) => r.assets),
   });
 }
 export const useTaskAssets = (taskId?: string, enabled = true) =>
   useQuery({
     queryKey: ['assets', 'task', taskId],
     enabled: !!taskId && enabled,
-    queryFn: () => api<{ assets: Asset[] }>(`/api/tasks/${taskId}/assets`).then((r) => r.assets),
+    queryFn: () => apiPages<Asset>(`/api/tasks/${taskId}/assets`, 'assets').then((r) => r.assets),
   });
 
 export function useWorkflows() {
@@ -75,7 +76,7 @@ export function useWorkflows() {
   return useQuery({
     queryKey: ['workflows', projectId],
     enabled: !!projectId,
-    queryFn: () => api<{ workflows: Workflow[] }>(`/api/projects/${projectId}/workflows`).then((r) => r.workflows),
+    queryFn: () => apiPages<Workflow>(`/api/projects/${projectId}/workflows`, 'workflows').then((r) => r.workflows),
   });
 }
 export const useNotifications = () =>
@@ -117,4 +118,19 @@ export function useModelCatalog(enabled: boolean) {
     },
   });
   return q.isSuccess || q.isError;
+}
+
+/** The whole text of a text asset: inline, or (long texts) loaded from its textUrl; the summary until it arrives */
+export function useAssetText(asset: Pick<Asset, 'text' | 'textUrl'>): string {
+  const q = useQuery({
+    queryKey: ['asset-text', asset.textUrl],
+    queryFn: async () => {
+      const r = await fetch(asset.textUrl!, { credentials: 'same-origin' });
+      if (!r.ok) throw new ApiError(r.status, `HTTP ${r.status}`);
+      return r.text();
+    },
+    enabled: !!asset.textUrl,
+    staleTime: Infinity,
+  });
+  return q.data ?? asset.text ?? '';
 }

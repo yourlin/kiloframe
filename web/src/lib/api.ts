@@ -27,6 +27,30 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return data as T;
 }
 
+/**
+ * A list route that answers in pages (`{ [key]: [...], next }`, about 768 KB each: responses behind the ALB are at most
+ * 1 MB): every page in order, joined. Rows with an id that moved to a later page while reading (newest-first lists)
+ * appear once. The first page's other fields (e.g. a chat's status) come back too.
+ */
+export async function apiPages<T, R extends object = object>(path: string, key: string): Promise<R & Record<string, T[]>> {
+  let first: Record<string, unknown> | undefined;
+  const items: T[] = [];
+  const seen = new Set<unknown>();
+  for (let offset = 0, n = 0; n < 100; n++) {
+    const r = await api<Record<string, unknown>>(offset ? `${path}${path.includes('?') ? '&' : '?'}offset=${offset}` : path);
+    first ??= r;
+    for (const x of (r[key] as T[] | undefined) ?? []) {
+      const id = (x as { id?: unknown })?.id;
+      if (id !== undefined && seen.has(id)) continue;
+      if (id !== undefined) seen.add(id);
+      items.push(x);
+    }
+    if (typeof r.next !== 'number' || r.next <= offset) break;
+    offset = r.next;
+  }
+  return { ...(first ?? {}), [key]: items } as R & Record<string, T[]>;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -82,7 +106,10 @@ export interface Asset {
   name: string;
   mime: string | null;
   size: number;
+  /** The text, or for a long one its first 200 characters (the whole text is at textUrl) */
   text: string | null;
+  /** Long texts: media URL of the whole text */
+  textUrl?: string | null;
   meta: any;
   favorite: boolean;
   createdAt: number;

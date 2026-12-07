@@ -45,7 +45,7 @@ import { useAssets } from '../lib/hooks';
 import { useProject } from '../lib/project';
 import { PageHead } from '../components/PageHead';
 import { CollectionEmpty } from '../components/PageElements';
-import { AudioWave } from '../components/MediaPreview';
+import { AssetText, AudioWave } from '../components/MediaPreview';
 import { MODULE_COLOR, PALETTE } from '../theme';
 import '../i18n/manage';
 import '../components/works/strings';
@@ -131,11 +131,6 @@ function AssetViewer({ a, open, onClose }: { a: Asset; open: boolean; onClose():
   const lyrics = typeof req.lyrics === 'string' ? req.lyrics.trim() : '';
   const style = typeof req.style === 'string' ? req.style.trim() : '';
   const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : '';
-  const text = (s: string) => (
-    <pre className="lib-viewer-text" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>
-      {s}
-    </pre>
-  );
   return (
     <Modal
       open={open}
@@ -175,7 +170,13 @@ function AssetViewer({ a, open, onClose }: { a: Asset; open: boolean; onClose():
           {prompt}
         </Typography.Paragraph>
       )}
-      {!['video', 'audio', 'image'].includes(a.kind) && <div style={{ maxHeight: '65vh', overflow: 'auto' }}>{text(a.text ?? '')}</div>}
+      {!['video', 'audio', 'image'].includes(a.kind) && (
+        <div style={{ maxHeight: '65vh', overflow: 'auto' }}>
+          <pre className="lib-viewer-text" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: 0 }}>
+            <AssetText asset={a} />
+          </pre>
+        </div>
+      )}
     </Modal>
   );
 }

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.ts';
-import { repo, json, now, uid, serialized, type CharacterRow as Row } from './repo/index.ts';
+import { repo, json, now, uid, type CharacterRow as Row } from './repo/index.ts';
 import { blobs, userKey } from './blob.ts';
 import { ll, userIdLang, type Lang } from './lang.ts';
 
@@ -91,41 +91,50 @@ export async function saveCharacter(
   return characterView(await characterRow(userId, id));
 }
 
+/**
+ * Change a character's image list: read it, apply `change`, write it back only if nobody changed it meanwhile (the
+ * repository compares the stored list), else read again. Files the new list no longer has are removed after the write.
+ */
+async function changeImages(userId: string, id: string, change: (images: CharImage[], r: Row) => CharImage[]) {
+  for (let round = 0; round < 8; round++) {
+    const r = await characterRow(userId, id);
+    const before = json<CharImage[]>(r.images_json, []);
+    const after = change(before, r);
+    if (await repo.characters.setImages(r.id, r.images_json, JSON.stringify(after), now())) {
+      const kept = new Set(after.map((x) => x.file));
+      for (const old of before) if (!kept.has(old.file)) fs.rmSync(old.file, { force: true });
+      return characterView(await characterRow(userId, r.id));
+    }
+  }
+  throw Object.assign(new Error('character changed too often at once, try again'), { statusCode: 409 });
+}
+
 /** Add an image (a library file) to a character; only one `main` is kept */
-export function addCharacterImage(
+export async function addCharacterImage(
   userId: string,
   id: string,
   src: string,
   role: CharImageRole,
   size?: { width?: number; height?: number },
 ) {
-  // images_json is read, changed and written back: one change per character at a time, or a concurrent one is lost
-  return serialized(`character:${id}`, async () => {
-    const r = await characterRow(userId, id);
-    const imgId = uid();
-    const key = charKey(r, `${imgId}${path.extname(src) || '.png'}`);
-    blobs.putFile(key, src);
-    const file = blobs.localPath(key);
-    let images = json<CharImage[]>(r.images_json, []);
-    if (role === 'main') {
-      for (const old of images.filter((x) => x.role === 'main')) fs.rmSync(old.file, { force: true });
-      images = images.filter((x) => x.role !== 'main');
-    }
-    images.push({ id: imgId, role, file, ...size });
-    await repo.characters.update(r.id, { images_json: JSON.stringify(images), updated_at: now() });
-    return characterView(await characterRow(userId, r.id));
-  });
+  const r = await characterRow(userId, id);
+  const imgId = uid();
+  const key = charKey(r, `${imgId}${path.extname(src) || '.png'}`);
+  blobs.putFile(key, src);
+  const file = blobs.localPath(key);
+  try {
+    return await changeImages(userId, id, (images) => [
+      ...(role === 'main' ? images.filter((x) => x.role !== 'main') : images),
+      { id: imgId, role, file, ...size },
+    ]);
+  } catch (e) {
+    fs.rmSync(file, { force: true });
+    throw e;
+  }
 }
 
 export function removeCharacterImage(userId: string, id: string, imageId: string) {
-  return serialized(`character:${id}`, async () => {
-    const r = await characterRow(userId, id);
-    const images = json<CharImage[]>(r.images_json, []);
-    const hit = images.find((x) => x.id === imageId);
-    if (hit) fs.rmSync(hit.file, { force: true });
-    await repo.characters.update(r.id, { images_json: JSON.stringify(images.filter((x) => x.id !== imageId)), updated_at: now() });
-    return characterView(await characterRow(userId, r.id));
-  });
+  return changeImages(userId, id, (images) => images.filter((x) => x.id !== imageId));
 }
 
 export async function deleteCharacter(userId: string, id: string) {

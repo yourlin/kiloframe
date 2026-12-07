@@ -225,3 +225,15 @@ export interface AgentTokenRow {
   last_used_at: number | null;
   allow_costly: number;
 }
+
+/** A film change the user sent while the agent was busy on the chat: sent together when its turn ends */
+export interface RevisionRow {
+  id: string;
+  chat_id: string;
+  /** The message for the agent */
+  msg: string;
+  /** What the user typed (shown in the queue) */
+  text: string;
+  lang: string;
+  created_at: number;
+}
