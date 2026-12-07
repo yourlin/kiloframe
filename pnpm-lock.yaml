@@ -46,6 +46,9 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: 2.2.0
         version: 2.2.0(zod@4.6.7)
+      '@aws-sdk/client-dynamodb':
+        specifier: 3.1161.0
+        version: 3.1161.0
       '@aws-sdk/client-s3':
         specifier: 3.1161.0
         version: 3.1161.0
@@ -124,6 +127,9 @@ importers:
         specifier: 3.1161.0
         version: 3.1161.0
       '@aws-sdk/client-service-quotas':
+        specifier: 3.1161.0
+        version: 3.1161.0
+      '@aws-sdk/client-sfn':
         specifier: 3.1161.0
         version: 3.1161.0
       '@aws-sdk/client-sqs':
@@ -391,6 +397,10 @@ packages:
 
   '@aws-sdk/client-service-quotas@3.1161.0':
     resolution: {integrity: sha512-PhPGYX0NJVaWKB++Lp44nrVU0DaewoRiOEYF5R5iecrbAQmdTZFc+XqyQVyeGXLbwWOuzz9WpC+X75ROC1PaVQ==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-sfn@3.1161.0':
+    resolution: {integrity: sha512-eTCeNuIJLedVFv9knTZjTmEYdWkODhGtIpvYZ0LWgNYX60JwIPHh8fHBdEfJC5KS7++lnixa+Xg83NKlvpCdLQ==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sqs@3.1161.0':
@@ -3872,6 +3882,17 @@ snapshots:
       '@smithy/fetch-http-handler': 5.8.0
       '@smithy/node-http-handler': 4.14.1
       '@smithy/types': 4.19.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-sfn@3.1161.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/client-sqs@3.1161.0':

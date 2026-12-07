@@ -4,7 +4,7 @@ import type * as acp from '@agentclientprotocol/sdk';
 import type { AgentConfig } from '../settings.ts';
 import { optionalCloudSetting } from '../mode.ts';
 import { AgentProcess, type PermissionDecider } from './manager.ts';
-import { AgentCoreRunner } from './agentcore.ts';
+import { AgentCoreRunner, type AgentCoreControl } from './agentcore.ts';
 import type { ToolScope } from './tokens.ts';
 
 /** One ACP session: send a prompt turn, read its updates until a `stop` message. ActiveSession of the ACP SDK is one */
@@ -40,10 +40,22 @@ export interface RunnerOptions {
   decide: PermissionDecider;
   /** The chat this runner serves: the AgentCore runtime session is bound to it */
   chatId: string;
+  /** The project whose workspace the agent works in: on AgentCore it is restored from S3 at start and saved back */
+  projectId?: string;
 }
 
 /** AgentCore runtime ARN (KILOFRAME_AGENTCORE_RUNTIME_ARN), only in cloud mode */
 export const agentCoreRuntimeArn = (env: NodeJS.ProcessEnv = process.env) => optionalCloudSetting('AGENTCORE_RUNTIME_ARN', env);
+
+/**
+ * How permission answers and cancels reach the container during a turn (KILOFRAME_AGENTCORE_CONTROL): 'relay' (the
+ * default: through the table, see acp/agentcore.ts) or 'invoke' (a second request on the same runtime session).
+ */
+export function agentCoreControl(env: NodeJS.ProcessEnv = process.env): AgentCoreControl {
+  const v = optionalCloudSetting('AGENTCORE_CONTROL', env) ?? 'relay';
+  if (v !== 'relay' && v !== 'invoke') throw new Error(`KILOFRAME_AGENTCORE_CONTROL must be relay or invoke, not ${v}`);
+  return v;
+}
 
 /** AgentCore when KILOFRAME_MODE=cloud and a runtime ARN is configured, otherwise an agent process on this machine */
 export function createAgentRunner(o: RunnerOptions, env: NodeJS.ProcessEnv = process.env): AgentRunner {
@@ -54,5 +66,7 @@ export function createAgentRunner(o: RunnerOptions, env: NodeJS.ProcessEnv = pro
     qualifier: optionalCloudSetting('AGENTCORE_QUALIFIER', env),
     chatId: o.chatId,
     decide: o.decide,
+    projectId: o.projectId,
+    control: agentCoreControl(env),
   });
 }

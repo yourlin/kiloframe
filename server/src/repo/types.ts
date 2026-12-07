@@ -237,3 +237,27 @@ export interface RevisionRow {
   lang: string;
   created_at: number;
 }
+
+/**
+ * A message for the agent container serving one AgentCore runtime session (the relay channel of acp/agentcore.ts): a
+ * permission answer or a cancel, read and removed by the container while a turn is open.
+ */
+export interface AgentControlRow {
+  /** The runtime session (runtimeSessionIdOf(chatId)) */
+  session_id: string;
+  id: string;
+  kind: 'permission' | 'cancel';
+  body_json: string;
+  created_at: number;
+}
+
+/** A Step Functions task token waiting on a SageMaker async inference (cloud task steps; see server/src/sfn) */
+export interface TaskCallbackRow {
+  inference_id: string;
+  task_id: string;
+  node_id: string;
+  token: string;
+  created_at: number;
+  /** After this the row is dropped (DynamoDB TTL; SQLite ignores and prunes it) */
+  expires_at: number;
+}

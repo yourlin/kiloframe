@@ -108,7 +108,7 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
         });
       });
     };
-    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id });
+    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id, projectId: chat.project_id });
     await proc.start();
     const { session, token } = await proc.newSession({
       userId: chat.user_id,

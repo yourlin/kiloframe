@@ -24,6 +24,8 @@
 //   cover upload    COVERUP#<id>               COVERUP                   USER#<uid>#COVERUP / created        -                              -
 //   character       CHAR#<id>                  CHAR                      USER#<uid>#CHAR / created           CHARS / created                -
 //   agent token     AGTOK#<token sha256>       AGTOK                     USER#<uid>#AGTOK / created          PROJECT#<pid>#AGTOK / created  -
+//   agent control   AGENTCTL#<runtime session> <created>#<id>              (relay to the agent container, agentcore/src/control.ts; expiresAt = TTL)
+//   task callback   TASKCB#<inference id>      TASKCB                    -  (expiresAt = TTL)
 //   (semaphore      SEM#<key>                  SLOT#<n>                  semaphore.ts; tool token TOOLTOK#<sha256> / TOKEN, acp/tokens.ts)
 //   (events         EVENTS#U#<uid> | EVENTS#PUBLIC  <ms>#<instance>#<seq>  GSI1 EVENTS#ALL, TTL; events.ts)
 //
@@ -36,6 +38,7 @@
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand, type TransactWriteItem } from '@aws-sdk/client-dynamodb';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo, type TaskQuery } from './repo.ts';
 import type {
+  AgentControlRow,
   AgentTokenRow,
   AssetRow,
   CharacterRow,
@@ -48,6 +51,7 @@ import type {
   RatingRow,
   RevisionRow,
   SessionRow,
+  TaskCallbackRow,
   TaskRow,
   TemplateCoverRow,
   UserRow,
@@ -55,7 +59,7 @@ import type {
   WorkflowRow,
   WorkflowVersionRow,
 } from './types.ts';
-import type { TaskStatus } from '@kiloframe/shared';
+import type { NodeRunState, TaskStatus } from '@kiloframe/shared';
 import {
   Expr,
   SPILL_SUFFIX,
@@ -676,6 +680,23 @@ export class DynamoRepo implements Repo {
         }
       }
       return false;
+    },
+    setNodeState: async (id, nodeId, state, opts) => {
+      // node_states_json is one attribute (and may be spilled): read, merge, write back only if no one wrote in between
+      for (let round = 0; round < RETRIES * 4; round++) {
+        const it = await this.taskItem(id);
+        if (!it) return undefined;
+        const row = (await this.rowFrom<TaskRow>(it))!;
+        if (opts?.whileRunning && row.status !== 'running') return undefined;
+        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        const v = N(it, '_v');
+        // _v moves with every write of the item, the status included
+        const unchanged = (e: Expr) => (v === undefined ? `attribute_not_exists(${e.name('_v')})` : `${e.name('_v')} = ${e.value(v)}`);
+        if (await this.update('TASK', `TASK#${id}`, 'TASK', { node_states_json: JSON.stringify(states) }, { condition: unchanged }))
+          return states;
+        await new Promise((r) => setTimeout(r, 10 + Math.random() * 20 * (round + 1)));
+      }
+      throw new Error(`tasks.setNodeState(${id}, ${nodeId}): too many concurrent writers`);
     },
     claimNextQueued: async (t) => {
       for (let round = 0; round < RETRIES; round++) {
@@ -1307,6 +1328,22 @@ export class DynamoRepo implements Repo {
     clear: async (chatId) => this.deleteItems(await this.revisionItems(chatId)),
   };
 
+  taskCallbacks: Repo['taskCallbacks'] = {
+    put: async (c) =>
+      this.t.put({
+        ...toItem(c, { PK: `TASKCB#${c.inference_id}`, SK: 'TASKCB' }),
+        expiresAt: { N: String(Math.ceil(c.expires_at / 1000)) },
+      }),
+    take: async (inferenceId, at) => {
+      const r = await this.t.client.send(
+        new DeleteItemCommand({ TableName: this.t.name, Key: key(`TASKCB#${inferenceId}`, 'TASKCB'), ReturnValues: 'ALL_OLD' }),
+      );
+      const row = r.Attributes ? rowOf<TaskCallbackRow>(r.Attributes) : undefined;
+      // TTL deletion lags: an expired row is gone now, but it does not count
+      return row && row.expires_at >= at ? row : undefined;
+    },
+  };
+
   agentTokens: Repo['agentTokens'] = {
     create: async (t) =>
       this.putRow('AGTOK', `AGTOK#${t.token_hash}`, 'AGTOK', t, {
@@ -1326,4 +1363,21 @@ export class DynamoRepo implements Repo {
       return true;
     },
   };
+
+  // The container reads these items itself (agentcore/src/control.ts): keep the layout in step with it
+  agentControl: Repo['agentControl'] = {
+    put: async (c) =>
+      this.t.put({
+        ...toItem(c, { PK: `AGENTCTL#${c.session_id}`, SK: `${pad(c.created_at)}#${c.id}` }),
+        expiresAt: { N: String(Math.ceil(c.created_at / 1000) + AGENT_CONTROL_TTL_S) },
+      }),
+    take: async (sessionId) => {
+      const items = await this.t.query({ pk: `AGENTCTL#${sessionId}` });
+      await this.t.deleteAll(items.map((it) => ({ PK: S(it, 'PK')!, SK: S(it, 'SK')! })));
+      return items.map((it) => rowOf<AgentControlRow>(it));
+    },
+  };
 }
+
+/** A control message nobody took (the turn ended first) goes with the table's TTL */
+const AGENT_CONTROL_TTL_S = 3600;
