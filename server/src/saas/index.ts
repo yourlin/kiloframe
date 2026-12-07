@@ -1,7 +1,8 @@
 // Third-party generation services as another source for the image / video / song nodes (ported from Slate's gen
 // pipeline, Apache-2.0). Optional module: loaded only when present.
 //  - Model catalog: catalog.json (Slate gen_catalog: fal.ai, kie.ai, Kling, BytePlus ModelArk).
-//  - Keys come from the environment only (never stored, logged, or shown to the agent): FAL_KEY, KIE_API_KEY,
+//  - Keys come from the SecretStore (../secrets.ts: the environment locally, Secrets Manager in the cloud; never
+//    stored, logged, or shown to the agent): FAL_KEY, KIE_API_KEY,
 //    KLING_API_KEY, ARK_API_KEY; optional base URLs KIE_BASE_URL, KLING_BASE_URL, ARK_BASE_URL (regional sites / proxies).
 //  - References are uploaded to the studio's S3 bucket and handed to the vendor as short-lived presigned URLs.
 //  - Async jobs are polled with the request id persisted in the node state, so a restart resumes instead of resubmitting.
@@ -17,7 +18,9 @@ import { s3Client } from '../providers/aws.ts';
 import { probeImage, probeVideo } from '../videotools.ts';
 import { projectBudget, recordTaskUsd } from '../cost.ts';
 import type { OutputFile, ProviderJob, ProviderResult } from '../providers/types.ts';
-import { CancelledError, sleep } from '../providers/types.ts';
+import { sleep } from '../providers/types.ts';
+import { secrets } from '../secrets.ts';
+import { semaphore } from '../semaphore.ts';
 import {
   VendorError,
   nearestRatio,
@@ -41,29 +44,32 @@ const KEY_ENV: Record<VendorName, { key: string; base?: string; label: string }>
   kling: { key: 'KLING_API_KEY', base: 'KLING_BASE_URL', label: 'Kling' },
   byteplus: { key: 'ARK_API_KEY', base: 'ARK_BASE_URL', label: 'BytePlus ModelArk' },
 };
-const keyOf = (v: VendorName) => (process.env[KEY_ENV[v].key] ?? '').trim();
-const baseOf = (v: VendorName) => (KEY_ENV[v].base ? (process.env[KEY_ENV[v].base!] ?? '').trim() : '');
+const keyOf = async (v: VendorName) => (await secrets.get(KEY_ENV[v].key)) ?? '';
+const baseOf = async (v: VendorName) => (KEY_ENV[v].base ? ((await secrets.get(KEY_ENV[v].base!)) ?? '') : '');
 
 /** Vendors and whether a key is configured (last 4 characters only) */
 export function vendorStatus() {
-  return (Object.keys(KEY_ENV) as VendorName[]).map((v) => {
-    const k = keyOf(v);
-    return {
-      id: v,
-      label: KEY_ENV[v].label,
-      env: KEY_ENV[v].key,
-      configured: !!k,
-      hint: k ? `…${k.slice(-4)}` : null,
-      baseUrl: baseOf(v) || null,
-      models: Object.values(CATALOG).filter((m) => m.provider === v).length,
-    };
-  });
+  return Promise.all(
+    (Object.keys(KEY_ENV) as VendorName[]).map(async (v) => {
+      const k = await keyOf(v);
+      return {
+        id: v,
+        label: KEY_ENV[v].label,
+        env: KEY_ENV[v].key,
+        configured: !!k,
+        hint: k ? `…${k.slice(-4)}` : null,
+        baseUrl: (await baseOf(v)) || null,
+        models: Object.values(CATALOG).filter((m) => m.provider === v).length,
+      };
+    }),
+  );
 }
 
 /** Sources offered on a node: catalog models of that kind whose vendor has a key */
-export function sourcesFor(kind: GenKind) {
+export async function sourcesFor(kind: GenKind) {
+  const has = Object.fromEntries(await Promise.all((Object.keys(KEY_ENV) as VendorName[]).map(async (v) => [v, !!(await keyOf(v))])));
   return Object.entries(CATALOG)
-    .filter(([, m]) => m.kind === kind && keyOf(m.provider))
+    .filter(([, m]) => m.kind === kind && has[m.provider])
     .map(([id, m]) => ({
       id,
       label: m.label,
@@ -107,31 +113,6 @@ export function estimateNode(type: string, params: Record<string, unknown>) {
 
 // ---------------- Concurrency (per vendor x kind) ----------------
 const CAPS: Record<GenKind, number> = { image: 10, video: 4, music: 5 };
-const active = new Map<string, number>();
-const waiters = new Map<string, (() => void)[]>();
-async function slot(key: string, kind: GenKind, signal: AbortSignal) {
-  while ((active.get(key) ?? 0) >= CAPS[kind]) {
-    await new Promise<void>((resolve, reject) => {
-      const q = waiters.get(key) ?? [];
-      waiters.set(key, q);
-      const go = () => {
-        signal.removeEventListener('abort', ab);
-        resolve();
-      };
-      const ab = () => {
-        q.splice(q.indexOf(go), 1);
-        reject(new CancelledError());
-      };
-      q.push(go);
-      signal.addEventListener('abort', ab, { once: true });
-    });
-  }
-  active.set(key, (active.get(key) ?? 0) + 1);
-  return () => {
-    active.set(key, (active.get(key) ?? 1) - 1);
-    waiters.get(key)?.shift()?.();
-  };
-}
 
 // ---------------- References (S3 presigned URLs) ----------------
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
@@ -258,7 +239,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
   const info = CATALOG[model];
   if (!info) throw new Error(ctx.tl(`不认识的外部模型：${model}`, `Unknown external model: ${model}`));
   const vendor = VENDORS[info.provider];
-  const apiKey = keyOf(info.provider);
+  const apiKey = await keyOf(info.provider);
   if (!apiKey)
     throw new Error(
       ctx.tl(
@@ -273,7 +254,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
   let rec = ctx.state.resume?.saas as (Submitted & { model: string }) | undefined;
   if (rec && rec.model !== model) rec = undefined;
 
-  const release = await slot(`${info.provider}:${info.kind}`, info.kind, ctx.signal);
+  const release = await semaphore.acquire(`saas:${info.provider}:${info.kind}`, CAPS[info.kind], ctx.signal);
   let cleanup = async () => {};
   try {
     let result: unknown;
@@ -294,7 +275,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
       ctx.log(ctx.tl(`外部服务 ${label}，预计 $${est.toFixed(3)}`, `External service ${label}, about $${est.toFixed(3)}`));
       for (let attempt = 0; ; attempt++) {
         try {
-          const s = await vendor.submit(info, endpoint, body, apiKey, baseOf(info.provider));
+          const s = await vendor.submit(info, endpoint, body, apiKey, await baseOf(info.provider));
           if (s.error) throw new VendorError(s.error);
           if (s.done !== undefined) {
             result = s.done;

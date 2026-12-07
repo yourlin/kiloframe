@@ -72,11 +72,11 @@ test('vendor request bodies', () => {
   assert.equal(inst.body.music_length_ms, 30000);
 });
 
-test('sources only for vendors with a key; key never exposed', () => {
-  const img = sourcesFor('image').map((s) => s.provider ?? s.id.split('/')[0]);
+test('sources only for vendors with a key; key never exposed', async () => {
+  const img = (await sourcesFor('image')).map((s) => s.provider ?? s.id.split('/')[0]);
   assert.ok(img.length > 0);
-  assert.ok(sourcesFor('image').every((s) => s.id.startsWith('fal/') || s.id.startsWith('kie/')));
-  const st = vendorStatus();
+  assert.ok((await sourcesFor('image')).every((s) => s.id.startsWith('fal/') || s.id.startsWith('kie/')));
+  const st = await vendorStatus();
   assert.equal(st.find((v) => v.id === 'fal')!.hint, '…1234');
   assert.equal(st.find((v) => v.id === 'kling')!.configured, false);
   assert.ok(!JSON.stringify(st).includes('test-fal-key'));
