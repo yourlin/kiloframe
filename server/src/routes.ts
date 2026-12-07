@@ -1577,7 +1577,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       title: title ?? c.title,
       agent_id: agentId ?? c.agent_id,
       ...(mode === 'auto' || mode === 'manual' ? { collab_mode: mode } : {}),
-      ...(director !== undefined ? { director: director && directorOf(c.project_id, director) ? director : null } : {}),
+      ...(director !== undefined ? { director: director && (await directorOf(c.project_id, director)) ? director : null } : {}),
     });
     if (agentId && agentId !== c.agent_id) closeLive(c.id);
     return { ok: true };
@@ -1751,7 +1751,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   // ---------------- Director personas (imported .md methodologies) ----------------
   app.get('/api/projects/:pid/directors', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
-    return { directors: listDirectors(p.id) };
+    return { directors: await listDirectors(p.id) };
   });
   app.post('/api/projects/:pid/directors', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -1761,7 +1761,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.delete('/api/projects/:pid/directors/:slug', { preHandler: requireUser }, async (req, reply) => {
     const p = await project(req.user!, (req.params as any).pid);
     const slug = String((req.params as any).slug);
-    if (!deleteDirector(p.id, slug)) return reply.code(404).send({ error: 'not found' });
+    if (!(await deleteDirector(p.id, slug))) return reply.code(404).send({ error: 'not found' });
     await repo.chats.clearDirector(p.id, slug);
     return { ok: true };
   });

@@ -939,7 +939,9 @@ function Editor() {
     return false;
   }
 
-  if (isLoading || !wf)
+  // About to redirect to another view (the effect above): render none of the canvas. Its own Guided / Workflow switch
+  // would otherwise stay on screen while the next page's code loads, and a click on "Workflow" there does nothing
+  if (isLoading || !wf || (!searchParams.toString() && preferredView(wf.id, wf.graph) !== 'canvas'))
     return (
       <Flex align="center" justify="center" style={{ height: '100%' }}>
         <Spin />

@@ -18,7 +18,7 @@
 //             not document whether one runtime session takes a second request while one is streaming
 import { createHash, randomUUID } from 'node:crypto';
 import type * as acp from '@agentclientprotocol/sdk';
-import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
+import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand, StopRuntimeSessionCommand } from '@aws-sdk/client-bedrock-agentcore';
 import type { AgentConfig } from '../settings.ts';
 import { agentApiUrl } from '../config.ts';
 import { repo, type Repo } from '../repo/index.ts';
@@ -26,7 +26,7 @@ import { hasMotion, type PermissionDecider } from './manager.ts';
 import type { AgentRunner, TurnSession } from './runner.ts';
 import { issueToolToken, type ToolScope } from './tokens.ts';
 
-/** The one SDK call this runner makes; the real client or a fake in tests */
+/** The SDK calls this runner makes (InvokeAgentRuntime, StopRuntimeSession); the real client or a fake in tests */
 export type AgentCoreSend = Pick<BedrockAgentCoreClient, 'send'>;
 
 export interface AgentCoreOptions {
@@ -199,6 +199,26 @@ export class AgentCoreRunner implements AgentRunner {
     for (const a of this.aborts) a.abort();
     // Best effort: stop the agent in the container; the runtime session itself ends on AgentCore's idle timeout
     void this.request({ type: 'close' }, true).catch(() => {});
+  }
+
+  /**
+   * End the runtime session now instead of at AgentCore's idle timeout (its microVM is billed until then). For runs that
+   * never come back to the session (workflow agent nodes, the agent test); a chat keeps its session. Best effort: a
+   * session that already ended is not an error worth failing the run for
+   */
+  async stopRuntimeSession() {
+    this.kill();
+    try {
+      await this.client.send(
+        new StopRuntimeSessionCommand({
+          agentRuntimeArn: this.opts.runtimeArn,
+          qualifier: this.opts.qualifier,
+          runtimeSessionId: this.runtimeSessionId,
+        }),
+      );
+    } catch (e) {
+      this.note(`stop runtime session failed: ${(e as Error).message}`);
+    }
   }
 
   /** Decide a permission request with the studio's logic and send the answer back on the same runtime session */

@@ -84,13 +84,13 @@ test('director personas: imported .md becomes a skill (frontmatter added), same 
   assert.match(file, /^---\nname: "Wes Anderson style"\ndescription: /);
   assert.match(file, /Symmetrical framing/);
   await saveDirector('p1', { name: 'Wes Anderson style', content: '---\nname: x\ndescription: y\n---\nNew content' });
-  assert.equal(listDirectors('p1').length, 1);
-  assert.equal(directorOf('p1', '../../etc'), null);
+  assert.equal((await listDirectors('p1')).length, 1);
+  assert.equal(await directorOf('p1', '../../etc'), null);
   // A non-ASCII (all-Chinese) name falls back to a hex slug
   assert.match(slugify('胡金铨武侠'), /^director-[0-9a-f]+$/);
   await assert.rejects(async () => await saveDirector('p1', { content: '   ' }));
-  assert.ok(deleteDirector('p1', d.slug));
-  assert.equal(listDirectors('p1').length, 0);
+  assert.ok(await deleteDirector('p1', d.slug));
+  assert.equal((await listDirectors('p1')).length, 0);
 });
 
 test('external agent tokens: only hashes stored, scope checked, revocation is immediate, forgeries invalid', async () => {

@@ -592,13 +592,14 @@ test('AgentCore wiring: runtime environment, execution role scoped to models, wo
   assert.deepEqual([ddb[0].Action].flat().sort(), ['dynamodb:DeleteItem', 'dynamodb:Query']);
   assert.deepEqual(ddb[0].Condition, { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['AGENTCTL#*'] } });
 
-  // API Lambda: the runtime ARN, the bridge URL, and InvokeAgentRuntime on this runtime only
+  // API Lambda: the runtime ARN, the bridge URL, and InvokeAgentRuntime / StopRuntimeSession on this runtime only
   const [apiId] = Object.keys(resources('AWS::Lambda::Function')).filter((k) => k.startsWith('ComputeApi'));
   const api = resources('AWS::Lambda::Function')[apiId] as any;
   assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
   assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENT_API_URL, apiUrl);
   const invoke = find(of(api.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime');
   assert.equal(invoke.length, 1);
+  assert.deepEqual(invoke[0].Action, ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession']);
   assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
 
   // Without an agent image: no runtime and nothing to invoke

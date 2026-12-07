@@ -12,17 +12,20 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { envVar } from './config.ts';
 import { cloudSetting } from './mode.ts';
-import { encodeKey, mimeOf, parseKey, type BlobStat, type BlobStore } from './blob-keys.ts';
+import { encodeKey, folderPrefix, mimeOf, parseKey, type BlobEntry, type BlobStat, type BlobStore } from './blob-keys.ts';
 import type { LocalBlobStore } from './blob.ts';
 
 /** The S3 calls this store makes: the SDK client, or a fake in tests */
 export interface S3Like {
-  send(cmd: HeadObjectCommand | GetObjectCommand | PutObjectCommand | DeleteObjectCommand | CopyObjectCommand): Promise<any>;
+  send(
+    cmd: HeadObjectCommand | GetObjectCommand | PutObjectCommand | DeleteObjectCommand | ListObjectsV2Command | CopyObjectCommand,
+  ): Promise<any>;
 }
 
 /** S3 prefix of every BlobStore key (deploy/cdk: the /media/* behavior maps the URL path onto it) */
@@ -176,6 +179,22 @@ export class S3BlobStore implements BlobStore {
     );
     this.forget(key);
     return true;
+  }
+
+  async list(prefix: string): Promise<BlobEntry[]> {
+    const base = MEDIA_PREFIX + folderPrefix(prefix);
+    const out: BlobEntry[] = [];
+    let token: string | undefined;
+    do {
+      const page = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: base, ContinuationToken: token }));
+      for (const o of page.Contents ?? []) {
+        const key = String(o.Key ?? '').slice(MEDIA_PREFIX.length);
+        if (!String(o.Key).startsWith(base) || !parseKey(key)) continue;
+        out.push({ key, size: Number(o.Size ?? 0), mtimeMs: o.LastModified ? new Date(o.LastModified).getTime() : 0 });
+      }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
   private async upload(key: string, body: Buffer | Readable, size: number) {

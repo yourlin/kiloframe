@@ -3874,19 +3874,22 @@ textarea.manuscript-text.mono {
   max-width: min(1100px, 100%);
 }
 /* Work title: edits in place */
-.kf-title-view > button {
-  all: unset;
-  cursor: text;
+.kf-title-view {
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
   max-width: 100%;
-  border-radius: 6px;
 }
-.kf-title-view > button > span {
+.kf-title-view > span {
+  cursor: text;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.kf-title-view > button {
+  all: unset;
+  cursor: pointer;
+  border-radius: 6px;
 }
 .kf-title-view > button .anticon {
   font-size: 0.5em;
@@ -3894,7 +3897,7 @@ textarea.manuscript-text.mono {
   color: var(--ink-3, #8a8478);
   transition: opacity 0.15s;
 }
-.kf-title-view > button:hover .anticon,
+.kf-title-view:hover > button .anticon,
 .kf-title-view > button:focus-visible .anticon {
   opacity: 1;
 }

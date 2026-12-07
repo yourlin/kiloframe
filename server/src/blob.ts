@@ -12,7 +12,7 @@ import path from 'node:path';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ADMIN_DIR, ASSETS_DIR, USERS_DIR } from './config.ts';
 import { MODE } from './mode.ts';
-import { encodeKey, parseKey, type BlobStat, type BlobStore, type KeyScope } from './blob-keys.ts';
+import { encodeKey, folderPrefix, parseKey, type BlobEntry, type BlobStat, type BlobStore, type KeyScope } from './blob-keys.ts';
 
 export * from './blob-keys.ts';
 
@@ -95,6 +95,24 @@ export class LocalBlobStore implements BlobStore {
   }
   async delete(key: string) {
     fs.rmSync(this.pathOf(key), { force: true });
+  }
+  async list(prefix: string): Promise<BlobEntry[]> {
+    const base = folderPrefix(prefix);
+    const out: BlobEntry[] = [];
+    // Regular files only: a symlink is never followed out of the store
+    const walk = (dir: string, rel: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const r = rel + e.name;
+        if (e.isDirectory()) walk(path.join(dir, e.name), `${r}/`);
+        else if (e.isFile() && parseKey(base + r)) {
+          const s = fs.statSync(path.join(dir, e.name));
+          out.push({ key: base + r, size: s.size, mtimeMs: s.mtimeMs });
+        }
+      }
+    };
+    const dir = this.pathOf(base.slice(0, -1));
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) walk(dir, '');
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 }
 
