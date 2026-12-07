@@ -85,7 +85,10 @@ export async function createCanvasWorkflow(request: APIRequestContext, projectId
 /** Open a workflow in the canvas view (the editor opens on the guided view) */
 export async function openCanvas(page: Page, workflowId: string) {
   await page.goto(`/workflows/${workflowId}`);
-  await page.getByText('Workflow', { exact: true }).click();
+  // A workflow never opened before redirects to its guided view; switch from there (clicking earlier races the redirect)
+  await expect(page).toHaveURL(new RegExp(`/workflows/${workflowId}/guide$`));
+  await page.locator('.kf-mode-switch').getByText('Workflow', { exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/workflows/${workflowId}$`));
   await expect(page.getByRole('application')).toBeVisible();
 }
 
