@@ -1,10 +1,12 @@
 import { ReceiveMessageCommand, DeleteMessageBatchCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { MODE } from '../config.ts';
 import { getSetting } from '../settings.ts';
 import { awsClientConfig } from './aws.ts';
 
 /**
  * SageMaker Async completion notifications: Endpoint -> SNS(success/error) -> SQS <- local long polling.
  * Outbound requests only; Studio exposes no ports. Messages are dispatched by inferenceId (= task jobId).
+ * In the cloud the queue triggers a Lambda instead, which hands each batch to handleNotificationBatch.
  */
 export interface AsyncNotification {
   inferenceId: string;
@@ -68,8 +70,28 @@ function parse(body: string): AsyncNotification | null {
   }
 }
 
+/**
+ * Dispatch one batch of SQS messages (SQS event records carry `body`). Returns how many were completion notifications;
+ * anything else is dropped, so the caller deletes the whole batch (the local loop does, an SQS-triggered Lambda does on
+ * success).
+ */
+export function handleNotificationBatch(messages: { body?: string }[]): number {
+  let n = 0;
+  for (const m of messages) {
+    const note = parse(m.body ?? '');
+    if (!note) continue;
+    n++;
+    received++;
+    recent.set(note.inferenceId, { n: note, at: Date.now() });
+    for (const w of [...(waiters.get(note.inferenceId) ?? [])]) w(note);
+  }
+  for (const [k, v] of recent) if (Date.now() - v.at > 3600_000) recent.delete(k);
+  return n;
+}
+
+/** Local mode only: long-poll the queue. In the cloud SQS invokes a Lambda that calls handleNotificationBatch */
 export function startNotificationLoop() {
-  if (running) return;
+  if (running || MODE === 'cloud') return;
   running = true;
   (async () => {
     while (true) {
@@ -85,18 +107,10 @@ export function startNotificationLoop() {
         );
         lastPollAt = Date.now();
         lastError = null;
-        const del: { Id: string; ReceiptHandle: string }[] = [];
-        for (const [i, m] of (res.Messages ?? []).entries()) {
-          const n = parse(m.Body ?? '');
-          if (n) {
-            received++;
-            recent.set(n.inferenceId, { n, at: Date.now() });
-            for (const w of [...(waiters.get(n.inferenceId) ?? [])]) w(n);
-          }
-          if (m.ReceiptHandle) del.push({ Id: String(i), ReceiptHandle: m.ReceiptHandle });
-        }
+        const msgs = res.Messages ?? [];
+        handleNotificationBatch(msgs.map((m) => ({ body: m.Body })));
+        const del = msgs.flatMap((m, i) => (m.ReceiptHandle ? [{ Id: String(i), ReceiptHandle: m.ReceiptHandle }] : []));
         if (del.length) await sqs.send(new DeleteMessageBatchCommand({ QueueUrl: s.queueUrl, Entries: del }));
-        for (const [k, v] of recent) if (Date.now() - v.at > 3600_000) recent.delete(k);
       } catch (e) {
         lastError = (e as Error).message;
         await new Promise((r) => setTimeout(r, 10_000));
