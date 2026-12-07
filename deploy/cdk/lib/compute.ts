@@ -284,6 +284,17 @@ export class Compute extends Construct {
     // SageMaker async inference of the generation nodes (resources.ts / providers/sagemaker.ts): submit, the endpoint's
     // state, scale-from-zero, and the read-only checks behind the capacity / quota messages
     const endpoints = Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint', resourceName: '*' });
+    // Endpoints made outside the stack keep their S3OutputPath / S3FailurePath in their own bucket: the result is read
+    // there (and copied into media/, task-outputs.ts importObject), the sweep looks for it there
+    const grantSageMakerOutputs = (fn: lambda.IFunction) => {
+      if (!cfg.sagemakerOutputBuckets.length) return;
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['s3:GetObject'],
+          resources: cfg.sagemakerOutputBuckets.map((b) => `arn:${Stack.of(this).partition}:s3:::${b}/*`),
+        }),
+      );
+    };
     for (const fn of [this.step, this.mediaStep]) {
       // Answer this one machine's tokens, and start queued tasks into a freed slot (sfn/runner.ts pump)
       fn.addToRolePolicy(
@@ -304,6 +315,7 @@ export class Compute extends Construct {
       }
       data.table.grantReadWriteData(fn);
       data.mainBucket.grantReadWrite(fn);
+      grantSageMakerOutputs(fn);
       fn.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ['sagemaker:InvokeEndpointAsync', 'sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],
@@ -346,6 +358,7 @@ export class Compute extends Construct {
     });
     data.table.grantReadWriteData(this.api);
     data.mainBucket.grantReadWrite(this.api);
+    grantSageMakerOutputs(this.api); // a running job's timing reads its async output (providers/sagemaker.ts cloudTiming)
     this.stateMachine.grantStartExecution(this.api);
     this.stateMachine.grantRead(this.api);
     this.stateMachine.grantExecution(this.api, 'states:StopExecution'); // cancel
@@ -429,6 +442,13 @@ export class Compute extends Construct {
       deadLetterQueue: { queue: dlq, maxReceiveCount: 5 },
     });
     this.inferenceTopic.addSubscription(new snsSubs.SqsSubscription(queue, { rawMessageDelivery: true }));
+    // Existing Endpoints notify their own topics: subscribe the queue too. Notifications of jobs this stack did not
+    // submit find no task token and are dropped (sfn/notify.ts)
+    cfg.inferenceTopicArns.forEach((arn, i) =>
+      sns.Topic.fromTopicArn(this, `ExistingInferenceTopic${i}`, arn).addSubscription(
+        new snsSubs.SqsSubscription(queue, { rawMessageDelivery: true }),
+      ),
+    );
     this.notify = tasksFn('Notify', 'notify', { timeout: Duration.seconds(30), memorySize: 1024 });
     this.notify.addEventSource(new lambdaEvents.SqsEventSource(queue, { batchSize: 10, reportBatchItemFailures: true }));
     this.stateMachine.grantTaskResponse(this.notify);
@@ -443,6 +463,7 @@ export class Compute extends Construct {
     this.stateMachine.grantStartExecution(this.scheduled);
     // The sweep only looks whether an inference's output or failure object is there
     data.mainBucket.grantRead(this.scheduled);
+    grantSageMakerOutputs(this.scheduled);
     this.scheduled.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['sagemaker:DescribeEndpoint', 'sagemaker:UpdateEndpointWeightsAndCapacities'],

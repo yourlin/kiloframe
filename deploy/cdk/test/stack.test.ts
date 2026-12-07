@@ -1184,3 +1184,37 @@ test('no concrete Region is hard-coded anywhere', () => {
     assert.equal(m, null, `template names ${m?.[0]}`);
   }
 });
+
+test('reusing existing SageMaker Endpoints: role prefixes on the main bucket, output bucket reads, extra topics', () => {
+  const role = `arn:aws:iam::${ACCOUNT}:role/ExistingSageMakerRole`;
+  const topics = [`arn:aws:sns:${REGION}:${ACCOUNT}:existing-success`, `arn:aws:sns:${REGION}:${ACCOUNT}:existing-error`];
+  const { t: on } = synth({
+    sagemakerRoleArns: role,
+    sagemakerPrefixes: 'image,video',
+    sagemakerOutputBuckets: 'existing-sagemaker-bucket',
+    inferenceTopicArns: topics.join(','),
+  });
+  const policies = Object.values(on.findResources('AWS::S3::BucketPolicy')) as any[];
+  const all = policies.flatMap((p) => statements(p.Properties.PolicyDocument));
+  const allow = all.find((s) => s.Sid === 'SageMakerEndpointsObjects');
+  assert.deepEqual(allow.Principal, { AWS: role });
+  assert.equal(allow.Resource.length, 2);
+  assert.match(JSON.stringify(allow.Resource), /\/image\/\*.*\/video\/\*/);
+  const fence = all.find((s) => s.Sid === 'DenySageMakerRolesOutsidePrefixes');
+  assert.equal(fence.Effect, 'Deny');
+  assert.deepEqual(fence.Condition, { ArnEquals: { 'aws:PrincipalArn': [role] } });
+  const vpc = all.find((s) => s.Sid === 'DenyOutsideVpcEndpointAndCloudFront');
+  assert.deepEqual(vpc.Condition.ArnNotEquals, { 'aws:PrincipalArn': [OPS_ROLE, role] });
+  // The queue is subscribed to the stack's topic and to both existing ones
+  const subs = Object.values(on.findResources('AWS::SNS::Subscription')) as any[];
+  for (const arn of topics) assert.ok(subs.some((s) => s.Properties.TopicArn === arn && s.Properties.Protocol === 'sqs'));
+  // Step, media step, API and scheduled Lambdas read the output bucket
+  const readers = Object.entries(on.findResources('AWS::IAM::Policy')).filter(([, p]: [string, any]) =>
+    JSON.stringify(p.Properties.PolicyDocument).includes('existing-sagemaker-bucket/*'),
+  );
+  assert.equal(readers.length, 4, readers.map(([id]) => id).join(','));
+  // Without the parameters none of it is there
+  const plain = (Object.values(resources('AWS::S3::BucketPolicy')) as any[]).flatMap((p) => statements(p.Properties.PolicyDocument));
+  assert.ok(!plain.some((s) => s.Sid === 'SageMakerEndpointsObjects' || s.Sid === 'DenySageMakerRolesOutsidePrefixes'));
+  assert.throws(() => synth({ sagemakerPrefixes: 'media' }), /sagemakerPrefixes/);
+});

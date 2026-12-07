@@ -207,6 +207,26 @@ group step.
 The table, the main and frontend buckets and the user pool are retained when the stack is deleted; the table also has
 deletion protection.
 
+## Reusing existing SageMaker Endpoints
+
+Endpoints a local studio already deployed (its Settings → Deploy page) can serve the cloud studio too, so the model
+weights and GPU instances are not paid twice. The cloud studio sends each job's inputs, outputs and progress through its
+own main bucket; the Endpoint keeps writing its async response to its own `S3OutputPath` and notifying its own topics.
+Four optional parameters connect the two:
+
+| Key                      | Meaning                                                                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sagemakerRoleArns`      | Comma-separated execution roles of the Endpoints' models. They may read and write `sagemakerPrefixes` of the main bucket from outside the VPC, and nothing else of it                                         |
+| `sagemakerPrefixes`      | Top-level key prefixes of those jobs, default `image,video,music` (the module prefixes of the studio's settings); never `media`, `render`, `exports` or `spill`                                               |
+| `sagemakerOutputBuckets` | Comma-separated buckets of the Endpoints' `S3OutputPath` / `S3FailurePath`; the step, media step, API and scheduled Lambdas get `s3:GetObject` on them                                                        |
+| `inferenceTopicArns`     | Comma-separated SNS topics of the Endpoints' async notifications; the stack's notification queue subscribes to them. Notifications of jobs the cloud studio did not submit find no task token and are dropped |
+
+The execution role also needs `s3:GetObject` / `s3:PutObject` on those prefixes of the main bucket in its own IAM
+policy if it is in another account; in the same account the bucket policy statement is enough. After the deploy, enter
+the Endpoint names on the cloud studio's Settings page as on a local one. The scheduled scale-down looks at the
+Endpoint's CloudWatch backlog, which counts every caller's jobs, so it does not scale an Endpoint the local studio is
+using to zero.
+
 ## NAT egress allowlist
 
 Off by default. With `egressAllowedDomains` empty the stack has no Network Firewall resource and the VPC is exactly
