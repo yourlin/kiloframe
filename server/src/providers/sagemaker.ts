@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
-import { isAsr, isCutout, isLipsync, isSeparate, isTts, isUpscale } from '@kiloframe/shared';
+import { isAsr, isCutout, isLipsync, isTts, isUpscale } from '@kiloframe/shared';
 import { alternativeEndpoint, diagnoseScaling } from '../resources.ts';
 import { InvokeEndpointAsyncCommand } from '@aws-sdk/client-sagemaker-runtime';
 import type { GenerationProgress, ModuleKind } from '@kiloframe/shared';
@@ -473,6 +473,7 @@ export const sagemakerProvider: GenerationProvider = {
                   'AWS 凭证失效超过 10 分钟，已停止跟踪。重新登录（mwinit）后点「重试」，会接上同一个云端任务，不会重新付费生成',
                   'AWS credentials expired for over 10 minutes; tracking stopped. Sign in again (mwinit) and press Retry: it picks up the same cloud job, nothing is generated again',
                 ),
+                { cause: e },
               );
             if (signal.aborted) throw new CancelledError();
             await sleep(15_000).catch(() => {});

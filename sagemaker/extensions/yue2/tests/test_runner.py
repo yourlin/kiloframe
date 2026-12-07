@@ -274,8 +274,8 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue((out_dir / "audio.flac").exists())
         self.assertTrue((out_dir / "score.abc").exists())
         self.assertTrue((out_dir / "result.json").exists())
-        self.assertTrue(all(l["type"] == "progress" for l in lines[:-1]))
-        self.assertTrue(any(l["stage"] == "semantic" for l in lines[:-1]))
+        self.assertTrue(all(line["type"] == "progress" for line in lines[:-1]))
+        self.assertTrue(any(line["stage"] == "semantic" for line in lines[:-1]))
 
     def test_local_cancel_file(self):
         out_dir = Path(self.tmp) / "out2"

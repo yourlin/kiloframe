@@ -100,7 +100,7 @@ class SeedVR2Tests(unittest.TestCase):
         for mid, spec in upscale.MODELS.items():
             if spec.get("engine") == "seedvr2":
                 self.assertIn(spec["dit"], seedvr2.WEIGHTS, mid)
-        for repo, rev, digest in seedvr2.WEIGHTS.values():
+        for _repo, rev, digest in seedvr2.WEIGHTS.values():
             self.assertRegex(rev, r"^[0-9a-f]{40}$")  # pinned revisions only
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
         img = seedvr2.build_command("/t/in.png", "/t/out.png", "seedvr2_ema_3b_fp16.safetensors", (4096, 2304), "image")

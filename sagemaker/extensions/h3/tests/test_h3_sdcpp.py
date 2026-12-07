@@ -131,7 +131,8 @@ class SdcppTests(unittest.TestCase):
                         "Comfy-Org/MiniMax-H3": ["split_files/vae/minimax_h3_video_vae_fp16.safetensors",
                                                  "split_files/vae/minimax_h3_audio_vae_fp32.safetensors"]}[repo]
             def hf_hub_download(self, repo, path, token=None, cache_dir=None):
-                self.calls.append((repo, path)); return f"/cache/{path}"
+                self.calls.append((repo, path))
+                return f"/cache/{path}"
         os.environ["H3_SDCPP_WEIGHTS_DIR"] = self.tmp
         hf = FakeHF()
         w = sd.ensure_weights("Q4_K", hf=hf)
@@ -143,14 +144,16 @@ class SdcppTests(unittest.TestCase):
         r = self.run_job(ref)
         self.assertEqual(r["status"], "failed")
         self.assertEqual(r["error"], sd.UNSUPPORTED_COND)
-        img = Path(self.tmp) / "f.png"; img.write_bytes(b"png")
+        img = Path(self.tmp) / "f.png"
+        img.write_bytes(b"png")
         kf = payload(conditions=[{"type": "image", "uri": f"file://{img}", "role": "keyframe", "frame_index": 0}])
         r = self.run_job(kf)  # fake help has no --init-img
         self.assertEqual(r["error"], sd.UNSUPPORTED_COND)
 
     def test_first_frame_when_supported(self):
         os.environ["FAKE_EXTRA_HELP"] = "  -i, --init-img PATH\n"
-        img = Path(self.tmp) / "f.png"; img.write_bytes(b"png")
+        img = Path(self.tmp) / "f.png"
+        img.write_bytes(b"png")
         r = self.run_job(payload(conditions=[{"type": "image", "uri": f"file://{img}", "role": "keyframe", "frame_index": 0}]))
         self.assertEqual(r["status"], "succeeded", r["error"])
         self.assertEqual(r["mode"], "fl2va")

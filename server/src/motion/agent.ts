@@ -315,7 +315,7 @@ export async function motionTool(tool: MotionTool, a: Record<string, any>, host:
     // Standalone instrumental from muser (no film): saved as an audio asset, rendered on this machine, free
     case 'make_music': {
       if (a.mood && !BGM_MOODS.includes(a.mood)) throw new ToolError(`mood must be one of ${BGM_MOODS.join(', ')}`);
-      let arrangement: Record<string, unknown> | null = null;
+      let arrangement: Record<string, unknown> | null;
       try {
         arrangement = parseArrangement(a.arrangement);
       } catch (e) {
