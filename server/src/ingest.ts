@@ -82,6 +82,7 @@ export async function ingestUpload(objectKey: string, ops: MediaOps = directMedi
       filePath: out,
       mime: mimeOf(rec.ext.slice(1)),
       meta: { uploaded: true, originalName: rec.name },
+      stored: true, // uploaded above
     });
     // Made here rather than left to the asset's first view; a failure leaves the thumbnail route to retry
     await Promise.allSettled([kind !== 'audio' ? ops.thumb(assetId) : null, kind !== 'image' ? ops.mediaInfo(assetId) : null]);

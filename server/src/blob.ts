@@ -147,6 +147,8 @@ export async function removeStored(file: string) {
 export function assetUrls(a: { id: string; name: string; file_path: string | null }): { url: string | null; downloadUrl: string | null } {
   if (!a.file_path) return { url: null, downloadUrl: null };
   const key = blobs.keyOf(a.file_path);
+  // Cloud: there is no file route (every stored file is in the store, task outputs included)
+  if (!key && MODE === 'cloud') return { url: null, downloadUrl: null };
   if (!key) return { url: `/api/assets/${a.id}/file`, downloadUrl: `/api/assets/${a.id}/file?download=1` };
   return { url: blobs.url(key), downloadUrl: blobs.url(key, { download: a.name + path.extname(a.file_path) }) };
 }

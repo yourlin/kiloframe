@@ -41,6 +41,11 @@ export interface BlobStore {
   putFile(key: string, src: string, opts?: { link?: boolean }): Promise<void>;
   /** Remove an object (no error when it is not there) */
   delete(key: string): Promise<void>;
+  /**
+   * Copy an object of another prefix of the same bucket under a key without passing it through this process (S3 store
+   * only: a SageMaker async result into media/). False when the store cannot (another bucket): download it instead
+   */
+  importObject?(bucket: string, srcKey: string, key: string): Promise<boolean>;
 }
 
 export type KeyScope = 'p' | 'u' | 'admin';

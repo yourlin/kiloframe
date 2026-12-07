@@ -850,10 +850,12 @@ export class DynamoRepo implements Repo {
   assets: Repo['assets'] = {
     get: async (id) => this.rowFrom<AssetRow>(await this.t.get(`ASSET#${id}`, 'ASSET')),
     getMany: async (pid, ids) => {
+      // 16 reads at a time: the media URLs of a task list name a few hundred assets
+      const unique = [...new Set(ids)];
       const out: AssetRow[] = [];
-      for (const id of new Set(ids)) {
-        const a = await this.assets.get(id);
-        if (a?.project_id === pid) out.push(a);
+      for (let i = 0; i < unique.length; i += 16) {
+        const rows = await Promise.all(unique.slice(i, i + 16).map((id) => this.assets.get(id)));
+        for (const a of rows) if (a?.project_id === pid) out.push(a);
       }
       return out;
     },

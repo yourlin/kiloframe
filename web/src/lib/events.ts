@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
-import { api, type SystemInfo, type Task } from './api';
+import { api, rememberMediaUrls, type SystemInfo, type Task } from './api';
 
 type Handler = (data: any) => void;
 const handlers = new Map<string, Set<Handler>>();
@@ -29,6 +29,8 @@ const TYPES = [
 ];
 
 function dispatch(qc: QueryClient, type: string, data: any) {
+  rememberMediaUrls(data); // a task's outputs come with their /media URLs
+
   if (type === 'templates') {
     qc.invalidateQueries({ queryKey: ['templates'] });
     return;

@@ -52,11 +52,6 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install the Playwright browser
         run: pnpm --filter @kiloframe/e2e exec playwright install --with-deps chromium
-      # The studio fetches its code-animation fonts at startup; keep them between runs
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/kiloframe-e2e
-          key: kiloframe-e2e-${{ hashFiles('server/motion-fonts/catalog.json') }}
       - run: pnpm build
       # No AWS credentials and no agent: mock providers, a scripted ACP agent; KILOFRAME_E2E_REAL_AGENT stays unset
       - run: pnpm --filter @kiloframe/e2e test

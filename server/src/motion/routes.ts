@@ -5,8 +5,10 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from '../auth.ts';
 import { blobs, userKey } from '../blob.ts';
+import { readableStored } from '../task-outputs.ts';
 import { finishedUpload, uploadText } from '../uploads.ts';
 import { MODE } from '../mode.ts';
+import { envVar } from '../config.ts';
 import { renderScene } from './render.ts';
 import { fontDownloads, prefetchFonts } from './fonts.ts';
 import { pruneBundleCache } from './runtime.ts';
@@ -60,8 +62,10 @@ async function arrangementOf(t: OwnTask) {
   const states = JSON.parse(t.node_states_json || '{}') as Record<string, { outputs?: { audio?: { assetId?: string } } }>;
   const assetId = states[node.id]?.outputs?.audio?.assetId;
   const a = assetId ? await repo.assets.get(assetId) : undefined;
-  const file = a?.file_path ? path.join(path.dirname(a.file_path), 'music.muser.json') : '';
-  if (!file || !fs.existsSync(file)) return { error: 'this version has no arrangement file' } as const;
+  const stored = a?.file_path ? path.join(path.dirname(a.file_path), 'music.muser.json') : '';
+  // A local file to read (cloud: downloaded from the store)
+  const file = await readableStored(stored);
+  if (!file) return { error: 'this version has no arrangement file' } as const;
   return { graph, node, file };
 }
 
@@ -74,12 +78,15 @@ export interface MotionRouteDeps {
   createTask?: typeof createTask;
 }
 
+/** Background downloads of fonts and muser at startup: on this machine unless KILOFRAME_PREFETCH=0, never in the cloud */
+const PREFETCH = MODE !== 'cloud' && envVar('PREFETCH') !== '0';
+
 export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps = {}) {
   const startTask = deps.createTask ?? createTask;
   // Fonts live outside the source tree: download the catalog in the background at startup. Not in the cloud: each
   // API Lambda cold start would fetch ~135 MB (fonts + muser) through the NAT into /tmp; rendering happens in the
-  // render Lambda, which ships with them
-  if (MODE !== 'cloud') prefetchFonts();
+  // render Lambda, which ships with them. KILOFRAME_PREFETCH=0 turns them off here too (tests, e2e)
+  if (PREFETCH) prefetchFonts();
   pruneBundleCache(true);
 
   /** The edited arrangement replaces the node's arrangement; the run is the next version of the work */
@@ -182,7 +189,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     }
   });
   /** Background resource downloads (fonts), for the progress indicator */
-  if (MODE !== 'cloud') prefetchMuser();
+  if (PREFETCH) prefetchMuser();
   cleanWork();
   app.get('/api/motion/resources', { preHandler: requireUser }, async () => ({ fonts: fontDownloads(), muser: muserDownload() }));
   // Third-party plugins muser may use (only when enabled in settings): counts for the create page's suggestion
