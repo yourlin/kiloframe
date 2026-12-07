@@ -128,7 +128,7 @@ test('character library: create / add images (one main image) / description text
   assert.equal(ch.characterText(row), 'Rain: shoulder-length black hair, beige trench coat');
   assert.equal(ch.characterText(row, 'zh'), 'Rain：shoulder-length black hair, beige trench coat');
   assert.throws(() => ch.characterRow('someone-else', c.id));
-  const dir = path.join(process.env.MUSE_DATA_DIR!, 'characters', c.id);
+  const dir = path.join(process.env.MUSE_DATA_DIR!, 'users', 'u1', 'characters', c.id);
   assert.equal(fs.readdirSync(dir).length, 2);
   ch.deleteCharacter('u1', c.id);
   assert.ok(!fs.existsSync(dir));

@@ -161,7 +161,7 @@ export function CharactersDrawer({ open, onClose, onPick }: { open: boolean; onC
               }}
               onClick={() => onPick(c)}
             >
-              {img ? <img src={charImageUrl(c.id, img.id)} alt={c.name} draggable={false} /> : <UserOutlined />}
+              {img ? <img src={charImageUrl(img)} alt={c.name} draggable={false} /> : <UserOutlined />}
               <div>
                 <div className="cv-char-name">{c.name}</div>
                 <div className="cv-char-desc">{c.appearance || c.persona}</div>

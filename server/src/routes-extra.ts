@@ -19,7 +19,6 @@ import {
   listCache,
   startStage,
   startPurge,
-  failedLogPath,
   endpointCapacity,
   moduleDeploying,
 } from './deploy.ts';
@@ -139,18 +138,7 @@ export async function registerExtraRoutes(app: FastifyInstance) {
 
   // ---------- One-click deploy (creates/deletes resources in the AWS account; admin only; UI asks to confirm) ----------
   app.get('/api/deploy/jobs', { preHandler: requireAdmin }, async () => ({ jobs: listJobs() }));
-  // Full log of a failed job (kept for 3 days)
-  app.get('/api/deploy/jobs/:id/log', { preHandler: requireAdmin }, async (req, reply) => {
-    const file = failedLogPath((req.params as any).id);
-    if (!file || !fs.existsSync(file))
-      return reply
-        .code(404)
-        .send({ error: ul(req.user, '日志不存在或已超过 3 天保留期', 'Log not found or older than the 3-day retention period') });
-    return reply
-      .type('text/plain; charset=utf-8')
-      .header('Content-Disposition', `attachment; filename="kiloframe-deploy-${(req.params as any).id}.log"`)
-      .send(fs.readFileSync(file, 'utf8'));
-  });
+  // Full log of a failed job (kept for 3 days): an admin-only blob, linked from the job's logUrl (/media/admin/...)
   // Instance quotas (Service Quotas "<type> for endpoint usage"; overrides in settings win): used for multi-endpoint scheduling
   app.get('/api/deploy/quotas', { preHandler: requireAdmin }, async (req) => {
     const types = String((req.query as any).types ?? '')

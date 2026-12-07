@@ -36,6 +36,7 @@ import { all, get, run, now, uid, json } from './db.ts';
 import { emit } from './events.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
+import { thumbOnSave } from './media.ts';
 import { providerFor, acquireSlot } from './providers/index.ts';
 import { acquireEndpoint, routeFor } from './resources.ts';
 import { recordTaskCost } from './cost.ts';
@@ -587,6 +588,7 @@ const MIME: Record<string, string> = {
   webm: 'video/webm',
   m4a: 'audio/mp4',
   ogg: 'audio/ogg',
+  glb: 'model/gltf-binary',
 };
 /** Content type by file extension (never the client-supplied type: an uploaded SVG / HTML must not be served as such). */
 export const mimeOf = (fmt: string) => MIME[fmt.toLowerCase()] ?? 'application/octet-stream';
@@ -621,6 +623,7 @@ export function createAsset(a: {
     now(),
   );
   emit({ type: 'asset', projectId: a.projectId, userId: ownerOf(a.projectId), data: { id } });
+  if (a.filePath) thumbOnSave(id);
   return id;
 }
 
