@@ -53,7 +53,8 @@ export class KiloframeStack extends Stack {
     out('OutboundBucketName', this.data.outboundBucket.bucketName);
     out('UserPoolId', this.edge.userPool.userPoolId);
     out('UserPoolClientId', this.edge.userPoolClient.userPoolClientId);
-    if (this.edge.userPoolDomain) out('HostedUiBaseUrl', this.edge.userPoolDomain.baseUrl());
+    out('HostedUiBaseUrl', this.edge.userPoolDomain.baseUrl());
+    out('CognitoAdminGroup', cfg.cognitoAdminGroup);
     out('ApiFunctionName', this.compute.api.functionName);
     out('StateMachineArn', this.compute.stateMachine.stateMachineArn);
     out('InferenceResultsTopicArn', this.compute.inferenceTopic.topicArn);

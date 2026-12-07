@@ -22,6 +22,15 @@ process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // never reached: the repository below is SQLite
 process.env.KILOFRAME_BUCKET = 'test-bucket';
+// Cloud sign-in settings the routes need at registration (nothing here signs in through Cognito; no call is made)
+Object.assign(process.env, {
+  KILOFRAME_COGNITO_USER_POOL_ID: 'xx-test-1_Pool',
+  KILOFRAME_COGNITO_CLIENT_ID: 'client',
+  KILOFRAME_COGNITO_DOMAIN: 'https://kf-test.auth.xx-test-1.amazoncognito.com',
+  KILOFRAME_COGNITO_REDIRECT_URI: 'https://studio.example.com/api/auth/callback',
+  KILOFRAME_COGNITO_LOGOUT_URI: 'https://studio.example.com/',
+  KILOFRAME_COGNITO_CLIENT_SECRET_ARN: 'arn:aws:secretsmanager:xx-test-1:111111111111:secret:client',
+});
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 globalThis.fetch = (async () => {
   throw new Error('offline in tests');

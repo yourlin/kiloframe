@@ -59,8 +59,11 @@ import {
   recordLoginFailure,
   clearLoginFailures,
   listUsers,
+  sessionCookieOptions,
+  MANAGED_BY_COGNITO,
   type User,
 } from './auth.ts';
+import { CognitoError, OAUTH_COOKIE, cognitoFromEnv, oauthCookieOptions, type CognitoAuth } from './auth-cognito.ts';
 import { ul, userLang, userIdLang, ll } from './lang.ts';
 import { sseHandler, pollHandler, emit, subscribe } from './events.ts';
 import { longLivedKeysIn, publicSettings, updateSettings, getSettings, moduleEndpoints } from './settings.ts';
@@ -421,11 +424,42 @@ async function workChats(t: { workflow_id: string | null; chat_id: string | null
 export interface RouteDeps {
   /** JianYing draft export (tests stub these: jianying-pro is not installed there) */
   jianying?: { available?: () => boolean; draftsDir?: () => string | null; writeDraft?: DraftWriter };
+  /** Cloud sign-in; default: from the KILOFRAME_COGNITO_* settings in cloud mode, none (local accounts) otherwise */
+  cognito?: CognitoAuth;
 }
 
 export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {}) {
   // ---------------- auth ----------------
+  // Local: the studio's own accounts (username + password). Cloud: Cognito signs users in and owns accounts, so the
+  // local-account endpoints answer 403 managed_by_cognito. Both end in the same session cookie (requireUser).
+  const cognito = deps.cognito ?? (MODE === 'cloud' ? cognitoFromEnv() : undefined);
+  const cognitoOwned = (reply: FastifyReply) => reply.code(403).send({ error: MANAGED_BY_COGNITO });
+  // Public: what the login page shows
+  app.get('/api/auth/config', async () => (cognito ? { kind: 'cognito', loginUrl: '/api/auth/cognito/login' } : { kind: 'local' }));
+  if (cognito) {
+    app.get('/api/auth/cognito/login', async (_req, reply) => {
+      const { url, cookie: value } = cognito.startLogin();
+      reply.setCookie(OAUTH_COOKIE, value, oauthCookieOptions);
+      return reply.header('Cache-Control', 'no-store').redirect(url, 302);
+    });
+    app.get('/api/auth/callback', async (req, reply) => {
+      const pending = req.cookies[OAUTH_COOKIE];
+      reply.clearCookie(OAUTH_COOKIE, oauthCookieOptions).header('Cache-Control', 'no-store');
+      try {
+        const claims = await cognito.finishLogin((req.query ?? {}) as Record<string, unknown>, pending);
+        const user = await cognito.userFor(claims);
+        const token = await createSession(user.id, req.headers['user-agent']);
+        reply.setCookie(SESSION_COOKIE, token, sessionCookieOptions(true));
+        return reply.redirect('/', 302);
+      } catch (e) {
+        if (!(e instanceof CognitoError)) req.log.error(e);
+        const code = e instanceof CognitoError ? e.message : 'sign_in_failed';
+        return reply.redirect(`/?auth_error=${encodeURIComponent(code)}`, 302);
+      }
+    });
+  }
   app.post('/api/auth/login', async (req, reply) => {
+    if (cognito) return cognitoOwned(reply);
     const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
     const key = `${String(username).toLowerCase()}|${req.ip}`;
     if (loginThrottled(key)) return reply.code(429).send({ error: 'too_many_attempts' });
@@ -436,15 +470,16 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     }
     clearLoginFailures(key);
     const token = await createSession(user.id, req.headers['user-agent']);
-    reply.setCookie(SESSION_COOKIE, token, { path: '/', httpOnly: true, sameSite: 'strict', maxAge: 7 * 24 * 3600 });
+    reply.setCookie(SESSION_COOKIE, token, sessionCookieOptions());
     return { user: publicUser(user) };
   });
   app.post('/api/auth/logout', async (req, reply) => {
     const t = sessionToken(req);
     if (t) await destroySession(t);
-    reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    reply.clearCookie(SESSION_COOKIE, { path: '/', ...(cognito ? { secure: true } : {}) });
     reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
-    return { ok: true };
+    // Cloud: the browser goes on to the Hosted UI sign-out so the Cognito session ends too
+    return cognito ? { ok: true, logoutUrl: cognito.logoutUrl() } : { ok: true };
   });
   app.get('/api/auth/me', { preHandler: requireUser }, async (req) => ({ user: publicUser(req.user!) }));
   // User preferences: UI language / theme (only known fields and values are accepted; merged on save)
@@ -458,6 +493,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     return { prefs: next };
   });
   app.post('/api/auth/change-password', { preHandler: requireUser }, async (req, reply) => {
+    if (cognito) return cognitoOwned(reply);
     const { currentPassword, newPassword } = (req.body ?? {}) as Record<string, string>;
     const row = (await repo.users.get(req.user!.id))!;
     if (!(await verifyPassword(String(currentPassword ?? ''), row.password_hash)))
@@ -477,6 +513,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   // ---------------- users (admin) ----------------
   app.get('/api/users', { preHandler: requireAdmin }, async () => ({ users: await listUsers() }));
   app.post('/api/users', { preHandler: requireAdmin }, async (req, reply) => {
+    if (cognito) return cognitoOwned(reply);
     const { username, password, role, displayName } = (req.body ?? {}) as Record<string, string>;
     if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username ?? '')) return reply.code(400).send({ error: 'invalid_username' });
     const weak = validatePasswordStrength(password);
@@ -500,6 +537,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.patch('/api/users/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const { role, disabled, password } = (req.body ?? {}) as { role?: string; disabled?: boolean; password?: string };
+    // Cloud: roles follow the Cognito admin group and passwords live in Cognito; disabling here still works (and ends
+    // the user's studio sessions at once)
+    if (cognito && (role || password)) return cognitoOwned(reply);
     const u = await repo.users.get(id);
     if (!u) return reply.code(404).send({ error: 'not_found' });
     // The last-admin check and the change are one step: two admins demoting each other at once cannot leave none

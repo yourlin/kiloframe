@@ -27,29 +27,30 @@ Pass each as CDK context (`-c key=value`) or as the environment variable `KILOFR
 (`mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`). Missing or malformed values fail synth with one message
 that lists them all.
 
-| Key                                        | Required           | Meaning                                                                                                                          |
-| ------------------------------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `account`                                  | yes                | 12-digit account ID (falls back to `CDK_DEFAULT_ACCOUNT`)                                                                        |
-| `region`                                   | yes                | Deployment Region (falls back to `CDK_DEFAULT_REGION`)                                                                           |
-| `wafRegion`                                | unless `webAclArn` | Region of the CloudFront-scope WebACL (see above)                                                                                |
-| `webAclArn`                                | no                 | Existing CloudFront-scope WebACL to attach instead of creating one                                                               |
-| `apiImageUri`                              | yes                | ECR image of the API, `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>` or `@sha256:...`, arm64                            |
-| `mediaImageUri`                            | yes                | ECR image of the media Lambdas ([`media/Dockerfile`](../../media/Dockerfile): server code + ffmpeg), same format, arm64          |
-| `mediaPrivateKeySecretName`                | no                 | Secrets Manager name of the signing private key, default `kiloframe/media/cloudfront-private-key` (the stack creates it)         |
-| `mediaCookieHours`                         | no                 | Hours a `/media/*` signed cookie is valid, 1–24, default 4 (the web app renews it before then)                                   |
-| `agentImageUri`                            | no                 | ECR image of the agent for AgentCore Runtime, arm64; no runtime is declared without it                                           |
-| `mediaPublicKeyPem`                        | yes                | PEM public key of the key pair that signs the `/media/*` cookies (literal `\n` is accepted)                                      |
-| `s3PrefixListId`                           | yes                | ID of the AWS-managed S3 prefix list of the deployment Region (render security group)                                            |
-| `domainName` + `certificateArn`            | no, together       | Custom domain of the distribution and an ACM certificate CloudFront accepts (it must be issued in the same Region as the WebACL) |
-| `cognitoDomainPrefix`                      | no                 | Cognito Hosted UI domain prefix                                                                                                  |
-| `cognitoCallbackUrls`, `cognitoLogoutUrls` | no                 | Comma-separated; default `https://<domain>/api/auth/callback` and `https://<domain>/`                                            |
-| `opsRoleArn`                               | no                 | Role still allowed to reach the table and the main bucket from outside the VPC                                                   |
-| `interfaceEndpoints`                       | no                 | Comma-separated subset of the ten names above, or `none`; default all                                                            |
-| `availabilityZones`                        | no                 | Comma-separated zones; default: CDK looks them up (read-only) with your credentials and stores them in `cdk.context.json`        |
-| `maxAzs`, `natGateways`                    | no                 | Default 2 and 1                                                                                                                  |
-| `wafRateLimit`                             | no                 | Requests per 5 minutes per IP, default 2000                                                                                      |
-| `scheduleExpression`                       | no                 | EventBridge Scheduler expression, default `rate(5 minutes)`                                                                      |
-| `egressAllowedDomains`                     | no                 | Recorded for the egress allowlist (not enforced yet, see below)                                                                  |
+| Key                                        | Required           | Meaning                                                                                                                           |
+| ------------------------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `account`                                  | yes                | 12-digit account ID (falls back to `CDK_DEFAULT_ACCOUNT`)                                                                         |
+| `region`                                   | yes                | Deployment Region (falls back to `CDK_DEFAULT_REGION`)                                                                            |
+| `wafRegion`                                | unless `webAclArn` | Region of the CloudFront-scope WebACL (see above)                                                                                 |
+| `webAclArn`                                | no                 | Existing CloudFront-scope WebACL to attach instead of creating one                                                                |
+| `apiImageUri`                              | yes                | ECR image of the API, `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>` or `@sha256:...`, arm64                             |
+| `mediaImageUri`                            | yes                | ECR image of the media Lambdas ([`media/Dockerfile`](../../media/Dockerfile): server code + ffmpeg), same format, arm64           |
+| `mediaPrivateKeySecretName`                | no                 | Secrets Manager name of the signing private key, default `kiloframe/media/cloudfront-private-key` (the stack creates it)          |
+| `mediaCookieHours`                         | no                 | Hours a `/media/*` signed cookie is valid, 1–24, default 4 (the web app renews it before then)                                    |
+| `agentImageUri`                            | no                 | ECR image of the agent for AgentCore Runtime, arm64; no runtime is declared without it                                            |
+| `mediaPublicKeyPem`                        | yes                | PEM public key of the key pair that signs the `/media/*` cookies (literal `\n` is accepted)                                       |
+| `s3PrefixListId`                           | yes                | ID of the AWS-managed S3 prefix list of the deployment Region (render security group)                                             |
+| `domainName` + `certificateArn`            | no, together       | Custom domain of the distribution and an ACM certificate CloudFront accepts (it must be issued in the same Region as the WebACL)  |
+| `cognitoDomainPrefix`                      | yes                | Cognito Hosted UI domain prefix (`<prefix>.auth.<region>.amazoncognito.com`, unique in the Region); cloud sign-in goes through it |
+| `cognitoAdminGroup`                        | no                 | Cognito group whose members are studio admins; default `kiloframe-admin`                                                          |
+| `cognitoCallbackUrls`, `cognitoLogoutUrls` | no                 | Comma-separated; default `https://<domain>/api/auth/callback` and `https://<domain>/`. The API uses the first of each             |
+| `opsRoleArn`                               | no                 | Role still allowed to reach the table and the main bucket from outside the VPC                                                    |
+| `interfaceEndpoints`                       | no                 | Comma-separated subset of the ten names above, or `none`; default all                                                             |
+| `availabilityZones`                        | no                 | Comma-separated zones; default: CDK looks them up (read-only) with your credentials and stores them in `cdk.context.json`         |
+| `maxAzs`, `natGateways`                    | no                 | Default 2 and 1                                                                                                                   |
+| `wafRateLimit`                             | no                 | Requests per 5 minutes per IP, default 2000                                                                                       |
+| `scheduleExpression`                       | no                 | EventBridge Scheduler expression, default `rate(5 minutes)`                                                                       |
+| `egressAllowedDomains`                     | no                 | Recorded for the egress allowlist (not enforced yet, see below)                                                                   |
 
 ## Deploying (you run these)
 
@@ -97,8 +98,51 @@ here assumes one.
     frontend bucket has no VPC condition, so this works from your machine. (The main bucket and the table only accept
     `opsRoleArn` from outside the VPC.)
 11. **DNS**: point `domainName` at the `DistributionDomainName` output.
+12. **First admin** (see [Signing in](#signing-in-cognito)): create a user in the pool and add it to the admin group.
 
 To roll out a new API build, repeat steps 2, 3 and 9 with a new tag; for a new web build, step 10.
+
+### Signing in (Cognito)
+
+The cloud studio has no local accounts and no default `admin` / `password`: users sign in with the Cognito Hosted UI
+(authorization code grant with PKCE), and the API then sets the studio's own session cookie (`kf_sid`, HttpOnly, Secure,
+SameSite=Strict, 7 days, kept in the table with a TTL), as a local sign-in does.
+
+- **App client.** Confidential (`GenerateSecret`): the code exchange runs in the API, a custom resource copies the
+  secret at deploy time into a Secrets Manager secret that only the API role may read (its ARN, not the value, is in the
+  API's environment), and the API sends
+  PKCE (S256) too, so a stolen authorization code is useless without both the secret and the verifier. A public client
+  would rely on PKCE alone.
+- **Settings the stack gives the API**: `KILOFRAME_COGNITO_USER_POOL_ID`, `KILOFRAME_COGNITO_CLIENT_ID`,
+  `KILOFRAME_COGNITO_DOMAIN`, `KILOFRAME_COGNITO_REDIRECT_URI` and `KILOFRAME_COGNITO_LOGOUT_URI` (first callback / sign-out
+  URL; the API never builds them from the request's `Host`), `KILOFRAME_COGNITO_CLIENT_SECRET_ARN`,
+  `KILOFRAME_COGNITO_ADMIN_GROUP`.
+- **ID token checks** (jose): RS256 signature against the pool's JWKS, `iss` = the pool, `aud` = the app client, `exp`,
+  `token_use` = `id`, and the `nonce` of this sign-in. `state` is checked against a 10-minute `__Host-` cookie first.
+- **Users and roles.** The first sign-in creates the studio user, keyed by the pool and the token's `sub` (username from
+  `preferred_username`, else `cognito:username`). Every sign-in sets the role: admin when the user is in the
+  `cognitoAdminGroup` group, user otherwise. A change in Cognito takes effect at the next sign-in; an existing studio
+  session keeps its role until then (sign the user out by disabling them in the studio, which ends their sessions).
+- **What stays in the studio.** Disabling and deleting users (Settings → Users). Password sign-in, password changes,
+  creating users and changing roles answer `403 managed_by_cognito`. Sign-out ends the studio session and then the
+  Cognito session (Hosted UI `/logout`).
+- **Egress.** The API reaches the token endpoint `<prefix>.auth.<region>.amazoncognito.com` and the JWKS on
+  `cognito-idp.<region>.amazonaws.com` through NAT; add both to `egressAllowedDomains`.
+- Agent access tokens (Settings → External agents) and the agent's MCP tool tokens are bearer tokens of their own and do
+  not use Cognito.
+
+**First admin (you run these, after the deploy).** Self sign-up is off, so create the user yourself, then add it to the
+admin group. `<UserPoolId>` and `<CognitoAdminGroup>` are stack outputs:
+
+```
+aws cognito-idp admin-create-user --region <region> --user-pool-id <UserPoolId> --username <name> \
+  --user-attributes Name=email,Value=<email> Name=email_verified,Value=true
+aws cognito-idp admin-add-user-to-group --region <region> --user-pool-id <UserPoolId> --username <name> --group-name <CognitoAdminGroup>
+```
+
+Cognito emails a temporary password; open the studio, choose **Sign in**, and set a new password on the Hosted UI. The
+console (Amazon Cognito → User pools → Users / Groups) does the same. Other users are created the same way, without the
+group step.
 
 ### How requests reach the API
 

@@ -3,6 +3,7 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import type { Compute } from './compute.ts';
 import type { KiloframeConfig } from './config.ts';
@@ -40,14 +41,17 @@ export const MEDIA_GUARD = `function handler(event) {
  *   /api/*   VPC origin -> internal ALB -> API Lambda; no caching, every viewer header (Host, Cookie, Authorization) forwarded
  *   /media/* main bucket (OAC, read + write), signed cookies (reads) or a signed URL (upload PUTs) required; S3 key =
  *            "media/" + BlobStore key. Only response-content-disposition is forwarded (download names, server/src/blob-s3.ts)
- * plus the Cognito user pool the API signs users in with.
+ * plus the Cognito user pool the API signs users in with (server/src/auth-cognito.ts): Hosted UI, authorization code
+ * grant with PKCE, a confidential app client whose secret only the API reads (Secrets Manager), and the admin group.
  */
 export class Edge extends Construct {
   readonly distribution: cloudfront.Distribution;
   readonly keyGroup: cloudfront.KeyGroup;
   readonly userPool: cognito.UserPool;
   readonly userPoolClient: cognito.UserPoolClient;
-  readonly userPoolDomain?: cognito.UserPoolDomain;
+  readonly userPoolDomain: cognito.UserPoolDomain;
+  readonly adminGroup: cognito.UserPoolGroup;
+  readonly clientSecret: secretsmanager.Secret;
 
   constructor(scope: Construct, id: string, cfg: KiloframeConfig, data: Data, compute: Compute, webAclArn: string | undefined) {
     super(scope, id);
@@ -153,18 +157,42 @@ export class Edge extends Construct {
     // Host values the API accepts: the public host (forwarded by /api/*) and the internal ALB's name (in-VPC callers such
     // as the agent's tool bridge, KILOFRAME_AGENT_API_URL)
     compute.api.addEnvironment('KILOFRAME_ALLOWED_HOSTS', `${publicHost},${compute.alb.loadBalancerDnsName}`);
+    const callbackUrls = cfg.cognitoCallbackUrls ?? [`${origin}/api/auth/callback`];
+    const logoutUrls = cfg.cognitoLogoutUrls ?? [`${origin}/`];
+    // Confidential client: the code exchange happens in the API, so the secret never reaches a browser, and the API
+    // sends PKCE (S256) as well; a stolen authorization code is useless without both the secret and the verifier
     this.userPoolClient = this.userPool.addClient('WebClient', {
-      generateSecret: true, // confidential client: the API does the code exchange
+      generateSecret: true,
       oAuth: {
         flows: { authorizationCodeGrant: true },
         scopes: [cognito.OAuthScope.OPENID, cognito.OAuthScope.EMAIL, cognito.OAuthScope.PROFILE],
-        callbackUrls: cfg.cognitoCallbackUrls ?? [`${origin}/api/auth/callback`],
-        logoutUrls: cfg.cognitoLogoutUrls ?? [`${origin}/`],
+        callbackUrls,
+        logoutUrls,
       },
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
       preventUserExistenceErrors: true,
     });
-    if (cfg.cognitoDomainPrefix) {
-      this.userPoolDomain = this.userPool.addDomain('HostedUi', { cognitoDomain: { domainPrefix: cfg.cognitoDomainPrefix } });
-    }
+    this.userPoolDomain = this.userPool.addDomain('HostedUi', { cognitoDomain: { domainPrefix: cfg.cognitoDomainPrefix } });
+    this.adminGroup = this.userPool.addGroup('AdminGroup', {
+      groupName: cfg.cognitoAdminGroup,
+      description: 'Kiloframe studio admins (role synced on every sign-in)',
+    });
+    // The client secret, read by a custom resource (DescribeUserPoolClient) at deploy time; only the API may read it
+    this.clientSecret = new secretsmanager.Secret(this, 'WebClientSecret', {
+      description: 'Kiloframe Cognito app client secret (API code exchange)',
+      secretStringValue: this.userPoolClient.userPoolClientSecret,
+    });
+    this.clientSecret.grantRead(compute.api);
+    // The first URL of each list is the one the API sends (it must match the app client's)
+    const cognitoEnv: Record<string, string> = {
+      KILOFRAME_COGNITO_USER_POOL_ID: this.userPool.userPoolId,
+      KILOFRAME_COGNITO_CLIENT_ID: this.userPoolClient.userPoolClientId,
+      KILOFRAME_COGNITO_DOMAIN: this.userPoolDomain.baseUrl(),
+      KILOFRAME_COGNITO_REDIRECT_URI: callbackUrls[0],
+      KILOFRAME_COGNITO_LOGOUT_URI: logoutUrls[0],
+      KILOFRAME_COGNITO_CLIENT_SECRET_ARN: this.clientSecret.secretArn,
+      KILOFRAME_COGNITO_ADMIN_GROUP: cfg.cognitoAdminGroup,
+    };
+    for (const [k, v] of Object.entries(cognitoEnv)) compute.api.addEnvironment(k, v);
   }
 }
