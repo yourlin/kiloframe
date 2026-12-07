@@ -1,6 +1,7 @@
 import { ArnFormat, Aws, Duration, RemovalPolicy, Size, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as elbv2Targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -8,6 +9,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEvents from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
@@ -16,11 +18,11 @@ import * as snsSubs from 'aws-cdk-lib/aws-sns-subscriptions';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import { Construct } from 'constructs';
-import type { KiloframeConfig } from './config.ts';
+import { FARGATE_RENDER_ENDPOINTS, type KiloframeConfig } from './config.ts';
 import type { Data } from './data.ts';
 import type { Network } from './network.ts';
 // The state machine is the server's own definition (dependency-free), so the server tests run the same one
-import { EXECUTION_TIMEOUT_SECONDS, workflowDefinition } from '../../../server/src/sfn/definition.ts';
+import { EXECUTION_TIMEOUT_SECONDS, RENDER_TIMEOUT_SECONDS, workflowDefinition } from '../../../server/src/sfn/definition.ts';
 
 /** Port the Fastify server listens on inside the API image (AWS_LWA_PORT: the adapter and the server both read it). */
 export const API_PORT = 8080;
@@ -39,24 +41,34 @@ export function parseEcrImageUri(uri: string): { account: string; region: string
   return { account: m[1], region: m[2], repository: m[3], tagOrDigest: m[4] ?? m[5] };
 }
 
-/** Code from an ECR image; `cmd` overrides the image's CMD (the handler, for Lambda base images) */
-function ecrCode(scope: Construct, id: string, uri: string, cmd?: string[]): lambda.Code {
+/** The ECR repository of an image URI, and the image's tag or digest */
+function ecrImage(scope: Construct, id: string, uri: string): { repo: ecr.IRepository; tagOrDigest: string } {
   const p = parseEcrImageUri(uri);
   const repo = ecr.Repository.fromRepositoryAttributes(scope, id, {
     repositoryName: p.repository,
     repositoryArn: `arn:${Aws.PARTITION}:ecr:${p.region}:${p.account}:repository/${p.repository}`,
   });
-  return lambda.Code.fromEcrImage(repo, { tagOrDigest: p.tagOrDigest, cmd });
+  return { repo, tagOrDigest: p.tagOrDigest };
 }
+
+/** Code from an ECR image; `cmd` overrides the image's CMD (the handler, for Lambda base images) */
+function ecrCode(scope: Construct, id: string, uri: string, cmd?: string[]): lambda.Code {
+  const { repo, tagOrDigest } = ecrImage(scope, id, uri);
+  return lambda.Code.fromEcrImage(repo, { tagOrDigest, cmd });
+}
+
+/** Entries of the render image (render/Dockerfile): the Lambda handler (its CMD) and the Fargate task's entry point */
+export const RENDER_HANDLER = 'render/index.handler';
+export const RENDER_FARGATE_ENTRY = ['node', '/var/task/render/fargate.mjs'];
+/** Container name in the render task definition (server/src/motion/runner.ts KILOFRAME_RENDER_CONTAINER default) */
+export const RENDER_CONTAINER = 'render';
+/** S3 keys the render Lambda and task may read and write (server/src/motion/runner-cloud.ts) */
+export const RENDER_KEYS = 'render/*';
 
 /** Handlers of the media image (media/Dockerfile, server/lambda/media.mjs) */
 export const MEDIA_HANDLERS = { ingest: 'server/lambda/media.ingest', ops: 'server/lambda/media.ops', step: 'server/lambda/media.step' };
 /** S3 keys a browser PUTs a direct upload to (server/src/uploads.ts): the only keys the ingest rule fires on */
 export const UPLOAD_KEY_PATTERNS = ['media/p/*/uploads/*/file.*', 'media/u/*/uploads/*/file.*'];
-
-/** Placeholder handler: logs the event. Replaced by real code when each piece is built (stages 1-4b). */
-const placeholder = (handler: string) =>
-  lambda.Code.fromInline(`exports.${handler} = async (event) => { console.log(JSON.stringify(event)); return {}; };`);
 
 /** Handlers of the `tasks` image (KILOFRAME_HANDLER, server/src/lambda/tasks.ts) */
 export type TasksHandler = 'step' | 'notify' | 'scheduled' | 'chat';
@@ -80,6 +92,8 @@ export class Compute extends Construct {
   readonly mediaStep: lambda.Function;
   readonly scheduled: lambda.Function;
   readonly render: lambda.Function;
+  /** Fargate renders of scenes over the Lambda limit; absent when an endpoint it needs is not configured */
+  readonly renderFargate?: { cluster: ecs.Cluster; taskDefinition: ecs.FargateTaskDefinition };
   readonly alb: elbv2.ApplicationLoadBalancer;
   readonly stateMachine: sfn.StateMachine;
   readonly inferenceTopic: sns.Topic;
@@ -95,8 +109,13 @@ export class Compute extends Construct {
     const vpc = network.vpc;
 
     const appSg = new ec2.SecurityGroup(this, 'AppSg', { vpc, description: 'Kiloframe API and task Lambdas' });
+    // Fargate renders need the image pull and log endpoints; their absence (a trimmed test stack) leaves Lambda only
+    const fargateEndpoints = FARGATE_RENDER_ENDPOINTS.map((name) => network.interfaceEndpoints[name]);
+    const withFargate = fargateEndpoints.every(Boolean);
     const renderSg = new ec2.SecurityGroup(this, 'RenderSg', {
       vpc,
+      // Unchanged since the Lambda-only days on purpose: a new description replaces the group. With Fargate the
+      // egress below also reaches the ECR and logs endpoints.
       description: 'Kiloframe render Lambdas: HTTPS to S3 only',
       allowAllOutbound: false,
     });
@@ -104,11 +123,20 @@ export class Compute extends Construct {
     // and a security group created without inline egress gets EC2's default allow-all egress.
     (renderSg.node.defaultChild as ec2.CfnSecurityGroup).securityGroupEgress = [
       { ipProtocol: 'tcp', fromPort: 443, toPort: 443, destinationPrefixListId: cfg.s3PrefixListId, description: 'S3 gateway endpoint' },
+      // The Fargate task's ENI pulls the image (ECR API + registry; layers come from S3) and ships its logs
+      ...(withFargate
+        ? FARGATE_RENDER_ENDPOINTS.map((name, i) => ({
+            ipProtocol: 'tcp',
+            fromPort: 443,
+            toPort: 443,
+            destinationSecurityGroupId: fargateEndpoints[i]!.connections.securityGroups[0].securityGroupId,
+            description: `${name} interface endpoint`,
+          }))
+        : []),
     ];
 
     const env = { KILOFRAME_MODE: 'cloud', KILOFRAME_TABLE: data.table.tableName, KILOFRAME_BUCKET: data.mainBucket.bucketName };
     const inVpc = { vpc, vpcSubnets: network.privateSubnets, securityGroups: [appSg] };
-    const fnBase = { architecture: lambda.Architecture.ARM_64, runtime: lambda.Runtime.NODEJS_24_X, ...inVpc };
 
     // ---- Tasks: one Step Functions execution per run, the nodes layer by layer, each node in the step Lambda
     // (server/src/sfn). The task Lambdas run the API's code from the `tasks` image target (no Web Adapter).
@@ -122,18 +150,56 @@ export class Compute extends Construct {
         ...o,
         environment: { ...env, KILOFRAME_HANDLER: handler, KILOFRAME_DATA_DIR: '/tmp/kiloframe' },
       });
-    // ---- Code animation render: isolated subnet, egress to S3 only
-    this.render = new lambda.Function(this, 'Render', {
-      ...fnBase,
+    // ---- Code animation render (render/Dockerfile): isolated subnet, egress to S3 (and the Fargate endpoints) only,
+    // a role that reads and writes render/ and nothing else
+    const renderImage = ecrImage(this, 'RenderRepo', cfg.renderImageUri);
+    const renderObjects = new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:PutObject'],
+      resources: [data.mainBucket.arnForObjects(RENDER_KEYS)],
+    });
+    this.render = new lambda.DockerImageFunction(this, 'Render', {
+      vpc,
       vpcSubnets: network.isolatedSubnets,
       securityGroups: [renderSg],
-      handler: 'index.render',
-      code: placeholder('render'), // shortcut: swap for the chrome-headless-shell + ffmpeg image in stage 4b
-      memorySize: 3008,
-      timeout: Duration.minutes(15),
+      architecture: lambda.Architecture.ARM_64,
+      code: lambda.DockerImageCode.fromEcr(renderImage.repo, { tagOrDigest: renderImage.tagOrDigest, cmd: [RENDER_HANDLER] }),
+      // Lambda's limit (runner.ts LAMBDA_MAX_MS); a scene whose render limit does not fit goes to Fargate
+      timeout: Duration.seconds(RENDER_TIMEOUT_SECONDS),
+      // Chrome (one tab: the step sizes the worker's tabs by its own CPUs), its GPU process and ffmpeg: about 2 vCPUs
+      memorySize: 4096,
+      // The unpacked project (fonts, 3D assets), the browser profile and the encoded video under /tmp
+      ephemeralStorageSize: Size.gibibytes(4),
       environment: env,
     });
-    data.mainBucket.grantReadWrite(this.render);
+    this.render.addToRolePolicy(renderObjects);
+
+    if (withFargate) {
+      // ---- Fargate render: the same image for scenes over the Lambda limit, in the same subnets and security group
+      const cluster = new ecs.Cluster(this, 'RenderCluster', { vpc });
+      const taskDefinition = new ecs.FargateTaskDefinition(this, 'RenderTask', {
+        family: `${Stack.of(this).stackName}-render`,
+        runtimePlatform: { cpuArchitecture: ecs.CpuArchitecture.ARM64, operatingSystemFamily: ecs.OperatingSystemFamily.LINUX },
+        cpu: 2048,
+        memoryLimitMiB: 4096, // the task's ephemeral storage stays at Fargate's free 20 GiB
+      });
+      taskDefinition.addContainer(RENDER_CONTAINER, {
+        containerName: RENDER_CONTAINER,
+        // Grants the execution role the pull (ecr:GetAuthorizationToken and this repository's layers)
+        image: ecs.ContainerImage.fromEcrRepository(renderImage.repo, renderImage.tagOrDigest),
+        // The Lambda base image's entry point runs the Lambda runtime client; the task runs one render and exits
+        entryPoint: RENDER_FARGATE_ENTRY,
+        environment: env, // RENDER_EVENT comes as a container override (server/src/sfn/definition.ts RenderFargate)
+        logging: ecs.LogDrivers.awsLogs({
+          streamPrefix: 'render',
+          logGroup: new logs.LogGroup(this, 'RenderTaskLogs', {
+            retention: logs.RetentionDays.ONE_MONTH,
+            removalPolicy: RemovalPolicy.DESTROY,
+          }),
+        }),
+      });
+      taskDefinition.addToTaskRolePolicy(renderObjects);
+      this.renderFargate = { cluster, taskDefinition };
+    }
     this.tasksFunction = tasksFn;
     this.step = tasksFn('Step', 'step', { timeout: STEP_TIMEOUT, memorySize: 2048 });
     // A fixed name, so the step's SendTaskSuccess grant names the machine without a reference back to it (the
@@ -145,17 +211,62 @@ export class Compute extends Construct {
       resourceName: workflowName,
       arnFormat: ArnFormat.COLON_RESOURCE_NAME,
     });
+    const renderSubnets = vpc.selectSubnets(network.isolatedSubnets).subnetIds;
+    const fargate = this.renderFargate && {
+      cluster: this.renderFargate.cluster.clusterArn,
+      taskDefinition: this.renderFargate.taskDefinition.taskDefinitionArn,
+      subnets: renderSubnets,
+      securityGroups: [renderSg.securityGroupId],
+      container: RENDER_CONTAINER,
+    };
     this.stateMachine = new sfn.StateMachine(this, 'Workflow', {
       stateMachineName: workflowName,
       definitionBody: sfn.DefinitionBody.fromString(
-        // shortcut: no Fargate render task yet (renderFargate); a scene over the Lambda limit fails with a clear message
-        JSON.stringify(workflowDefinition({ stepFunctionArn: this.step.functionArn, renderFunctionArn: this.render.functionArn })),
+        JSON.stringify(
+          workflowDefinition({
+            stepFunctionArn: this.step.functionArn,
+            renderFunctionArn: this.render.functionArn,
+            renderFargate: fargate,
+          }),
+        ),
       ),
       // The longest human review (7 days) and a day for the rest of the task
       timeout: Duration.seconds(EXECUTION_TIMEOUT_SECONDS),
     });
     this.step.grantInvoke(this.stateMachine);
     this.render.grantInvoke(this.stateMachine);
+    if (this.renderFargate) {
+      // ecs:runTask.sync (DefinitionBody.fromString adds no grants): start this family's tasks on this cluster, watch
+      // and stop them, pass the task's two roles, and the managed rule Step Functions follows the task with
+      const { cluster, taskDefinition } = this.renderFargate;
+      const stack = Stack.of(this);
+      this.stateMachine.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['ecs:RunTask'],
+          resources: [stack.formatArn({ service: 'ecs', resource: 'task-definition', resourceName: `${taskDefinition.family}:*` })],
+          conditions: { ArnEquals: { 'ecs:cluster': cluster.clusterArn } },
+        }),
+      );
+      this.stateMachine.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['ecs:DescribeTasks', 'ecs:StopTask'],
+          resources: [stack.formatArn({ service: 'ecs', resource: 'task', resourceName: `${cluster.clusterName}/*` })],
+        }),
+      );
+      this.stateMachine.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['iam:PassRole'],
+          resources: [taskDefinition.taskRole.roleArn, taskDefinition.obtainExecutionRole().roleArn],
+          conditions: { StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' } },
+        }),
+      );
+      this.stateMachine.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['events:PutTargets', 'events:PutRule', 'events:DescribeRule'],
+          resources: [stack.formatArn({ service: 'events', resource: 'rule', resourceName: 'StepFunctionsGetEventsForECSTaskRule' })],
+        }),
+      );
+    }
 
     // Media step: the step handler in the media image (ffmpeg); the step Lambda forwards those nodes to it
     this.mediaStep = new lambda.Function(this, 'MediaStep', {
@@ -183,6 +294,14 @@ export class Compute extends Construct {
       // Scene renders: the project goes to render/in/, the video comes from render/cache/ (motion/runner-cloud.ts)
       fn.addEnvironment('KILOFRAME_RENDER_FUNCTION', this.render.functionName);
       fn.addEnvironment('KILOFRAME_RENDER_BUCKET', data.mainBucket.bucketName);
+      // A long scene may go to Fargate (runner.ts cloudRenderConfig); the state machine starts the task, not the step
+      if (fargate) {
+        fn.addEnvironment('KILOFRAME_RENDER_CLUSTER', fargate.cluster);
+        fn.addEnvironment('KILOFRAME_RENDER_TASK_DEFINITION', fargate.taskDefinition);
+        fn.addEnvironment('KILOFRAME_RENDER_SUBNETS', fargate.subnets.join(','));
+        fn.addEnvironment('KILOFRAME_RENDER_SECURITY_GROUPS', fargate.securityGroups.join(','));
+        fn.addEnvironment('KILOFRAME_RENDER_CONTAINER', fargate.container);
+      }
       data.table.grantReadWriteData(fn);
       data.mainBucket.grantReadWrite(fn);
       fn.addToRolePolicy(
