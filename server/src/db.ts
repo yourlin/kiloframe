@@ -125,6 +125,9 @@ const MIGRATIONS: string[] = [
    CREATE INDEX workflow_versions_wf ON workflow_versions (workflow_id, created_at);`,
   // Every run of a workflow is a version of the work: the user may name one ("final", "for the client")
   `ALTER TABLE tasks ADD COLUMN label TEXT;`,
+  // Uploaded workflow covers are blobs (u/<userId>/covers/...): new rows keep only the object key and an empty data
+  // (the column is NOT NULL); rows from before keep their image in data and are served by /api/workflow-cover-images/:id
+  `ALTER TABLE workflow_cover_uploads ADD COLUMN blob_key TEXT;`,
 ];
 
 function migrate() {

@@ -6,6 +6,8 @@ export interface CharImage {
   role: 'main' | 'turnaround' | 'expressions' | 'other';
   width?: number;
   height?: number;
+  /** Media URL of the image (/media/u/<userId>/characters/...), sent by the server */
+  url: string | null;
 }
 export interface Character {
   id: string;
@@ -19,7 +21,7 @@ export interface Character {
   createdAt: number;
   updatedAt: number;
 }
-export const charImageUrl = (cid: string, iid: string) => `/api/characters/${cid}/images/${iid}`;
+export const charImageUrl = (im: CharImage) => im.url ?? undefined;
 export const mainOf = (c: Character) => c.images.find((i) => i.role === 'main') ?? c.images[0];
 export function useCharacters() {
   return useQuery({

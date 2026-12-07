@@ -58,7 +58,6 @@ import { extractFrame, probeMedia, type FrameAt } from './videotools.ts';
 import { deleteDirector, directorOf, listDirectors, saveDirector } from './directors.ts';
 import {
   addCharacterImage,
-  characterImageFile,
   characterRow,
   deleteCharacter,
   listCharacters,
@@ -128,11 +127,21 @@ import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
 import { EVENT_TRANSPORT } from './mode.ts';
-import { assetUrls, blobs, parseProjectKey, sendLocalFile, validKey } from './blob.ts';
+import { blobs, parseKey, sendLocalFile } from './blob.ts';
 import { submitReview } from './human.ts';
-import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';
+import {
+  draftSpec,
+  exportDraft,
+  jianyingAvailable,
+  jianyingDraftsDir,
+  jyAssets,
+  JY_KINDS,
+  packageDraft,
+  type DraftWriter,
+  type JyKind,
+} from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
-import { ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg, type AssetFileRow } from './media.ts';
+import { assetMediaUrls, thumbUrlOf, ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg, type AssetFileRow } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 
@@ -266,7 +275,7 @@ const assetView = (a: AssetRow) => ({
   meta: json(a.meta_json, {}),
   favorite: !!a.favorite,
   createdAt: a.created_at,
-  ...assetUrls(a),
+  ...assetMediaUrls(a),
 });
 
 function saveWorkflow(projectId: string, userId: string, body: { id?: string; name?: string; description?: string; graph: WorkflowGraph }) {
@@ -447,7 +456,12 @@ function workChats(t: { workflow_id: string | null; chat_id: string | null }, us
   );
 }
 
-export async function registerRoutes(app: FastifyInstance) {
+export interface RouteDeps {
+  /** JianYing draft export (tests stub these: jianying-pro is not installed there) */
+  jianying?: { available?: () => boolean; draftsDir?: () => string | null; writeDraft?: DraftWriter };
+}
+
+export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {}) {
   // ---------------- auth ----------------
   app.post('/api/auth/login', async (req, reply) => {
     const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
@@ -1285,8 +1299,17 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: (e as Error).name === 'AbortError' ? 'the page took too long' : (e as Error).message });
     }
   });
-  // Export a finished work as a JianYing (剪映) draft (when jianying-pro is installed on this machine)
-  app.get('/api/jianying', { preHandler: requireUser }, async () => ({ available: jianyingAvailable() }));
+  // Export a finished work as a JianYing (剪映) draft (when jianying-pro is installed on this machine): straight into
+  // JianYing's drafts folder when this machine has one (`local`), or as a zip package to download (always offered)
+  const jy = {
+    available: deps.jianying?.available ?? jianyingAvailable,
+    draftsDir: deps.jianying?.draftsDir ?? jianyingDraftsDir,
+    writeDraft: deps.jianying?.writeDraft ?? exportDraft,
+  };
+  app.get('/api/jianying', { preHandler: requireUser }, async () => {
+    const available = jy.available();
+    return { available, local: available && !!jy.draftsDir(), package: available };
+  });
   // JianYing library items for the export dialog (search, free only, paged)
   app.get('/api/jianying/assets', { preHandler: requireUser }, async (req, reply) => {
     const q = req.query as { kind?: string; q?: string; offset?: string; free?: string; cat?: string };
@@ -1304,10 +1327,12 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post('/api/tasks/:id/jianying', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     projectOf(req.user!, 'tasks', id);
-    if (!jianyingAvailable()) return reply.code(400).send({ error: 'jianying_unavailable' });
+    if (!jy.available()) return reply.code(400).send({ error: 'jianying_unavailable' });
     const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id)!;
     if (t.status !== 'succeeded') return reply.code(400).send({ error: 'task_not_finished' });
-    const b = (req.body ?? {}) as { look?: Record<string, unknown>; narration?: boolean; muteVoice?: boolean };
+    const b = (req.body ?? {}) as { look?: Record<string, unknown>; narration?: boolean; muteVoice?: boolean; package?: boolean };
+    // A package when asked, or when there is no JianYing drafts folder here (a server, the cloud)
+    const pack = b.package === true || !jy.draftsDir();
     // Only resource ids from the dialog (digits); anything else is ignored
     const look = Object.fromEntries(
       Object.entries(b.look ?? {}).filter(([k, v]) => k in JY_KINDS && typeof v === 'string' && /^\d{6,24}$/.test(v)),
@@ -1317,9 +1342,12 @@ export async function registerRoutes(app: FastifyInstance) {
     if (exporting.has(id)) return reply.code(409).send({ error: 'busy' });
     exporting.add(id);
     try {
+      const made = pack
+        ? { mode: 'package' as const, ...(await packageDraft(spec, { projectId: t.project_id, taskId: t.id }, jy.writeDraft)) }
+        : { mode: 'local' as const, ...(await jy.writeDraft(spec)) };
       return {
         ok: true,
-        ...(await exportDraft(spec)),
+        ...made,
         clips: spec.clips.length,
         subtitles: spec.subtitles.length,
         music: !!spec.bgm,
@@ -1411,6 +1439,8 @@ export async function registerRoutes(app: FastifyInstance) {
     run('UPDATE assets SET meta_json = ? WHERE id = ?', JSON.stringify({ ...meta, mediaInfo: info }), id);
     return info;
   });
+  // Kept as a fallback: asset JSON carries thumbUrl (/media/...) once the thumbnail exists; this route makes it for older
+  // assets (and before the save-time one is ready) and serves callers that only know an asset id
   app.get('/api/assets/:id/thumb', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     projectOf(req.user!, 'assets', id);
@@ -1438,9 +1468,11 @@ export async function registerRoutes(app: FastifyInstance) {
       }
       const tmp = path.join(path.dirname(a.file_path!), `poster-upload-${Date.now()}`);
       await pipeline(file.file, fs.createWriteStream(tmp));
-      return { posterV: await setVideoPoster(a, { uploadPath: tmp }) };
+      const posterV = await setVideoPoster(a, { uploadPath: tmp });
+      return { posterV, thumbUrl: thumbUrlOf(get<AssetFileRow>('SELECT * FROM assets WHERE id = ?', id)!) };
     }
-    return { posterV: await setVideoPoster(a, { time: Number((req.body as any)?.time ?? 0) }) };
+    const posterV = await setVideoPoster(a, { time: Number((req.body as any)?.time ?? 0) });
+    return { posterV, thumbUrl: thumbUrlOf(get<AssetFileRow>('SELECT * FROM assets WHERE id = ?', id)!) };
   });
   // One-click upscale: asset -> upscale node -> new asset (runs on the image endpoint)
   app.post('/api/projects/:pid/upscale', { preHandler: requireUser }, async (req, reply) => {
@@ -1719,17 +1751,6 @@ export async function registerRoutes(app: FastifyInstance) {
   app.delete('/api/characters/:id/images/:imageId', { preHandler: requireUser }, async (req) => ({
     character: removeCharacterImage(req.user!.id, (req.params as any).id, (req.params as any).imageId),
   }));
-  app.get('/api/characters/:id/images/:imageId', { preHandler: requireUser }, async (req, reply) => {
-    const f = characterImageFile(req.user!.id, (req.params as any).id, (req.params as any).imageId);
-    if (!f || !fs.existsSync(f)) return reply.code(404).send({ error: 'file missing' });
-    reply
-      .header('Content-Type', mimeOf(path.extname(f).slice(1) || 'png'))
-      .header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "sandbox; default-src 'none'")
-      .header('Cache-Control', 'private, max-age=3600');
-    // nosemgrep: direct-response-write -- streams a stored file, not request input; Content-Type is set from an extension allowlist (else application/octet-stream) with nosniff and a sandbox CSP
-    return reply.send(fs.createReadStream(f));
-  });
   /** Generate a turnaround / 3x3 expression sheet: main image as the edit source + preset prompt -> saved back to the character. */
   app.post('/api/characters/:id/sheet', { preHandler: requireUser }, async (req, reply) => {
     const r = characterRow(req.user!.id, (req.params as any).id);
@@ -2243,15 +2264,18 @@ async function serveFile(req: FastifyRequest, reply: FastifyReply) {
 
 /**
  * GET /media/<key>: files of the blob store, same origin as the studio. p/<projectId>/... keys are readable by the
- * project's owner and admins; unknown or malformed keys are 404 (no hint whether the project exists).
+ * project's owner and admins, u/<userId>/... by that user and admins, admin/... by admins only; unknown, malformed or
+ * foreign keys are 404 (no hint whether the project or file exists).
  * In the cloud the same paths are served by CloudFront from S3 (signed cookies), so the web app uses one URL scheme.
  */
 async function serveMedia(req: FastifyRequest, reply: FastifyReply) {
   // Fastify has already percent-decoded the wildcard (malformed escapes are its 400)
   const key = String((req.params as any)['*'] ?? '');
-  const p = validKey(key) ? parseProjectKey(key) : null;
-  if (!p) return reply.code(404).send({ error: 'not found' });
-  project(req.user!, p.projectId);
+  const k = parseKey(key);
+  const user = req.user!;
+  if (!k) return reply.code(404).send({ error: 'not found' });
+  if (k.scope === 'p') project(user, k.owner);
+  else if (user.role !== 'admin' && (k.scope === 'admin' || k.owner !== user.id)) return reply.code(404).send({ error: 'not found' });
   const file = blobs.localPath(key);
   if (!blobs.exists(key)) return reply.code(404).send({ error: 'not found' });
   const q = (req.query ?? {}) as { download?: unknown };

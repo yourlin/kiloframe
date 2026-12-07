@@ -1,14 +1,16 @@
 /**
  * Asset covers and cleanup:
- * - Thumbnails / covers: image -> 640px thumbnail; video -> first frame (or a user-chosen time / uploaded image). Generated
- *   on first access and cached, so older assets get one too.
+ * - Thumbnails / covers: image -> 640px thumbnail; video -> first frame (or a user-chosen time / uploaded image). Made when
+ *   the asset is saved and kept next to the file as <file>.thumb.jpg (blob key <file key>.thumb.jpg, served under /media);
+ *   meta.thumb records that it exists. Older assets get one on first access to GET /api/assets/:id/thumb.
  * - Curation: delete the candidates that weren't kept (local file + cover + original file on S3).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { get, run, all } from './db.ts';
+import { get, run, all, json } from './db.ts';
+import { assetUrls, blobs } from './blob.ts';
 import { ASSETS_DIR } from './config.ts';
 import { ll, userIdLang } from './lang.ts';
 
@@ -50,12 +52,17 @@ export function ffmpeg(args: string[], timeoutMs = 60_000) {
 }
 
 const inflight = new Map<string, Promise<string | null>>();
+// json_set, not read-modify-write: the asset's meta may be updated meanwhile
+const markThumb = (id: string) => run("UPDATE assets SET meta_json = json_set(meta_json, '$.thumb', json('true')) WHERE id = ?", id);
 
 /** Return the thumbnail / cover path, generating it if missing (videos default to the first frame). Returns null for kinds without covers, e.g. audio. */
 export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
   if (!a.file_path || !fs.existsSync(a.file_path) || (a.kind !== 'image' && a.kind !== 'video')) return null;
   const out = thumbPathOf(a.file_path);
-  if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(a.file_path).mtimeMs) return out;
+  if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(a.file_path).mtimeMs) {
+    if (!json<{ thumb?: boolean }>(a.meta_json, {}).thumb) markThumb(a.id); // made before meta.thumb existed
+    return out;
+  }
   const key = a.id;
   if (!inflight.has(key))
     inflight.set(
@@ -72,10 +79,53 @@ export async function ensureThumb(a: AssetFileRow): Promise<string | null> {
           const at = t || (drawn ? Math.round(Number(meta.seconds) * 0.6 * 10) / 10 : 0.1);
           await ffmpeg(['-ss', String(at), '-i', a.file_path!, '-frames:v', '1', '-vf', scale, '-q:v', '4', out]);
         }
+        markThumb(a.id);
         return out;
       })().finally(() => inflight.delete(key)),
     );
   return inflight.get(key)!;
+}
+
+/** Make the thumbnail of a just-saved asset in the background (kinds without covers and failures are ignored: the
+ * thumbnail route makes it on first access then) */
+export function thumbOnSave(id: string) {
+  const a = get<AssetFileRow>('SELECT id, project_id, task_id, kind, file_path, meta_json, size FROM assets WHERE id = ?', id);
+  if (a?.file_path && blobs.keyOf(a.file_path) && (a.kind === 'image' || a.kind === 'video')) ensureThumb(a).catch(() => {});
+}
+
+/**
+ * Thumbnail URL for asset JSON: the media URL once the thumbnail exists, else the thumbnail route, which makes it (older
+ * assets, or the save-time thumbnail is not ready yet). ?v=posterV changes after a new cover so browsers drop the old one.
+ */
+export function thumbUrlOf(a: { id: string; kind: string; file_path: string | null; meta_json: string | null }): string | null {
+  if (!a.file_path || (a.kind !== 'image' && a.kind !== 'video')) return null;
+  const meta = json<{ thumb?: boolean; posterV?: number }>(a.meta_json, {});
+  const v = meta.posterV ? `?v=${meta.posterV}` : '';
+  const key = meta.thumb ? blobs.keyOf(thumbPathOf(a.file_path)) : null;
+  return key ? blobs.url(key) + v : `/api/assets/${a.id}/thumb${v}`;
+}
+
+/**
+ * Media URLs of a 3D asset's files, which sit next to its turntable video (names as in MODEL3D_FILES of
+ * motion/model3d-agent.ts: views/<angle>.png, actions.mp4, model.glb). From meta.model3d, so no file is checked.
+ */
+export function model3dUrlsOf(a: { file_path: string | null; meta_json: string | null }) {
+  const m = json<{ model3d?: { views?: unknown; glb?: boolean; actionsVideo?: boolean } }>(a.meta_json, {}).model3d;
+  const key = m && a.file_path ? blobs.keyOf(a.file_path) : null;
+  if (!m || !key) return undefined;
+  const dir = key.slice(0, key.lastIndexOf('/'));
+  const views = Array.isArray(m.views) ? m.views.filter((x): x is string => /^\d{1,3}$/.test(String(x))) : [];
+  return {
+    views: Object.fromEntries(views.map((x) => [x, blobs.url(`${dir}/views/${x}.png`)])),
+    glb: m.glb ? blobs.url(`${dir}/model.glb`) : null,
+    glbDownload: m.glb ? blobs.url(`${dir}/model.glb`, { download: 'model.glb' }) : null,
+    actions: m.actionsVideo ? blobs.url(`${dir}/actions.mp4`) : null,
+  };
+}
+
+/** Every media URL of an asset for its JSON: file, download, thumbnail and (3D assets) the model's files */
+export function assetMediaUrls(a: { id: string; name: string; kind: string; file_path: string | null; meta_json: string | null }) {
+  return { ...assetUrls(a), thumbUrl: thumbUrlOf(a), model3dUrls: model3dUrlsOf(a) };
 }
 
 /** Custom video cover: the frame at a given time, or an uploaded image (already saved to uploadPath) */
@@ -98,6 +148,7 @@ export async function setVideoPoster(a: AssetFileRow, opts: { time?: number; upl
     meta.posterCustom = 'frame';
   }
   meta.posterV = Date.now();
+  meta.thumb = true;
   run('UPDATE assets SET meta_json = ? WHERE id = ?', JSON.stringify(meta), a.id);
   return meta.posterV as number;
 }

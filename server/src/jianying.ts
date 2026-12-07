@@ -1,13 +1,19 @@
 // Export a finished work as a JianYing (剪映) draft through jianying-pro (https://github.com/yourlin/jianying-pro), so it
 // can be edited further in JianYing with its own filters, transitions, stickers, text templates and music. Optional:
 // available when jianying-pro and its Python are on this machine (KILOFRAME_JIANYING_ROOT / KILOFRAME_JIANYING_PYTHON,
-// or the defaults below). The draft is written to JianYing's own drafts folder; Studio's files are copied into it.
+// or the defaults below). The draft is written to JianYing's own drafts folder when this machine has one; otherwise
+// (a server, the cloud, or when the user asks) it is packed as a zip to download and unzip into that folder.
+// Studio's files are copied into the draft either way.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { all, get, json } from './db.ts';
-import { envVar, ROOT_DIR } from './config.ts';
+import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
+import { MODE } from './mode.ts';
+import { blobs } from './blob.ts';
 import { parseCues, type Cue } from './videotools.ts';
 import type { TaskRow } from './tasks.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
@@ -18,6 +24,29 @@ const python = () => envVar('JIANYING_PYTHON') ?? path.join(os.homedir(), '.venv
 
 export function jianyingAvailable() {
   return fs.existsSync(path.join(skillRoot(), 'scripts', 'jy_wrapper.py')) && fs.existsSync(python());
+}
+
+/**
+ * JianYing's drafts folder on this machine (the folders jianying-pro looks in), or null when JianYing is not installed
+ * here. Never in cloud mode: the server's disk is not the user's. KILOFRAME_JIANYING_DRAFTS_DIR overrides.
+ */
+export function jianyingDraftsDir(): string | null {
+  if (MODE === 'cloud') return null;
+  const set = envVar('JIANYING_DRAFTS_DIR');
+  const home = os.homedir();
+  const tail = ['JianyingPro', 'User Data', 'Projects', 'com.lveditor.draft'];
+  const candidates = set
+    ? [set]
+    : process.platform === 'darwin'
+      ? [
+          path.join(home, 'Movies', ...tail),
+          path.join(home, 'Library', 'Containers', 'com.lemon.lvpro', 'Data', 'Library', 'Application Support', ...tail),
+          path.join(home, 'Library', 'Application Support', ...tail),
+        ]
+      : process.platform === 'win32' && process.env.LOCALAPPDATA
+        ? [path.join(process.env.LOCALAPPDATA, ...tail)]
+        : [];
+  return candidates.find((d) => fs.existsSync(d) && fs.statSync(d).isDirectory()) ?? null;
 }
 
 interface AssetRow {
@@ -139,11 +168,25 @@ export function draftSpec(t: TaskRow, opts: { look?: JyLook; narration?: boolean
   return spec;
 }
 
-/** Write the draft; resolves with its name and folder */
-export function exportDraft(spec: DraftSpec): Promise<{ name: string; dir: string; seconds: number }> {
+export interface DraftResult {
+  name: string;
+  dir: string;
+  seconds: number;
+  vip?: unknown[] | null;
+}
+/** Writes a draft: into JianYing's drafts folder, or into `draftsRoot` when given (a package) */
+export type DraftWriter = (spec: DraftSpec, opts?: { draftsRoot?: string }) => Promise<DraftResult>;
+
+/** Write the draft with jianying-pro; resolves with its name and folder */
+export const exportDraft: DraftWriter = (spec, opts = {}) => {
   return new Promise((resolve, reject) => {
     const proc = spawn(python(), [SCRIPT], {
-      env: { ...process.env, JY_SKILL_ROOT: skillRoot(), PYTHONIOENCODING: 'utf-8' },
+      env: {
+        ...process.env,
+        JY_SKILL_ROOT: skillRoot(),
+        PYTHONIOENCODING: 'utf-8',
+        ...(opts.draftsRoot ? { JY_DRAFTS_ROOT: opts.draftsRoot } : {}),
+      },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = '';
@@ -156,7 +199,7 @@ export function exportDraft(spec: DraftSpec): Promise<{ name: string; dir: strin
       clearTimeout(timer);
       const line = out.trim().split('\n').pop() ?? '';
       try {
-        const r = JSON.parse(line) as { ok: boolean; error?: string; name: string; dir: string; seconds: number };
+        const r = JSON.parse(line) as DraftResult & { ok: boolean; error?: string };
         if (r.ok) resolve(r);
         else reject(new Error(r.error));
       } catch {
@@ -165,6 +208,197 @@ export function exportDraft(spec: DraftSpec): Promise<{ name: string; dir: strin
     });
     proc.stdin.end(JSON.stringify(spec));
   });
+};
+
+// ---------------- Draft packages (download, unzip into JianYing's drafts folder) ----------------
+
+const walkFiles = (dir: string, rel = ''): string[] =>
+  fs
+    .readdirSync(path.join(dir, rel), { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((e) => {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      return e.isDirectory() ? walkFiles(dir, r) : e.isFile() ? [r] : [];
+    });
+
+/**
+ * Make a draft folder movable: every path inside its JSON files that points into the folder becomes relative to it
+ * ("materials/<md5>.mp4"), the folder's own path ("draft_fold_path", "draft_root_path") is cleared, and a source file
+ * jianying-pro left outside the folder (its copy failed) is copied into materials/ first.
+ * Relative, because that is how JianYing 11.7 itself writes the media of a draft (its plaintext template.json, see
+ * jianying-pro references/jy11_samples); JianYing may turn them into ##_draftpath_placeholder_<UUID>_## when it saves.
+ * shortcut: not yet opened in a real JianYing from a package; if it reports missing media, write the user's own
+ * drafts folder as an absolute prefix instead (VectCutAPI's way) — see the PR notes.
+ */
+export function rewriteDraftPaths(draftDir: string, sources: string[] = []): { files: number; paths: number; copied: number } {
+  const dir = path.resolve(draftDir);
+  const root = path.dirname(dir);
+  const allowed = new Set(sources.map((f) => path.resolve(f)));
+  const copies = new Map<string, string>();
+  let paths = 0;
+  const rel = (abs: string) => path.relative(dir, abs).split(path.sep).join('/');
+  const fix = (s: string): string => {
+    if (!path.isAbsolute(s)) return s;
+    const abs = path.resolve(s);
+    if (abs === dir || abs === root) return (paths++, '');
+    if (abs.startsWith(dir + path.sep)) return (paths++, rel(abs));
+    if (allowed.has(abs) && fs.existsSync(abs)) {
+      let to = copies.get(abs);
+      if (!to) {
+        to = path.join(dir, 'materials', crypto.createHash('md5').update(abs).digest('hex') + path.extname(abs).toLowerCase());
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        if (!fs.existsSync(to)) fs.copyFileSync(abs, to);
+        copies.set(abs, to);
+      }
+      return (paths++, rel(to));
+    }
+    return s;
+  };
+  const map = (v: unknown): unknown =>
+    typeof v === 'string'
+      ? fix(v)
+      : Array.isArray(v)
+        ? v.map(map)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, map(x)]))
+          : v;
+  let files = 0;
+  for (const f of walkFiles(dir).filter((f) => f.endsWith('.json') && !f.startsWith('materials/'))) {
+    const file = path.join(dir, f);
+    let data: unknown;
+    try {
+      data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue; // not plain JSON: left as written
+    }
+    const before = paths;
+    const out = map(data);
+    if (paths !== before) {
+      fs.writeFileSync(file, JSON.stringify(out));
+      files++;
+    }
+  }
+  return { files, paths, copied: copies.size };
+}
+
+/**
+ * Zip a folder (stored, no compression: the media is already compressed), names under `prefix`, UTF-8 names.
+ * shortcut: no zip64, so a package over 4 GB is refused; add zip64 records if films get that large.
+ */
+export async function zipDir(dir: string, out: string, prefix = '') {
+  const fh = await fs.promises.open(out, 'w');
+  const buf = Buffer.allocUnsafe(1 << 20);
+  const central: Buffer[] = [];
+  let offset = 0;
+  let count = 0;
+  try {
+    for (const rel of walkFiles(dir)) {
+      const file = path.join(dir, ...rel.split('/'));
+      if (path.resolve(file) === path.resolve(out)) continue;
+      const st = fs.statSync(file);
+      if (st.size >= 0xffffffff || offset + st.size >= 0xffffffff) throw new Error('the draft is larger than 4 GB');
+      const src = await fs.promises.open(file, 'r');
+      let crc = 0;
+      try {
+        for (let pos = 0; ;) {
+          const { bytesRead } = await src.read(buf, 0, buf.length, pos);
+          if (!bytesRead) break;
+          crc = zlib.crc32(buf.subarray(0, bytesRead), crc);
+          pos += bytesRead;
+        }
+        const name = Buffer.from(prefix + rel, 'utf8');
+        const d = st.mtime;
+        const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+        const date = ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+        const head = Buffer.alloc(30);
+        head.writeUInt32LE(0x04034b50, 0);
+        head.writeUInt16LE(20, 4);
+        head.writeUInt16LE(0x0800, 6); // UTF-8 names
+        head.writeUInt16LE(0, 8); // stored
+        head.writeUInt16LE(time, 10);
+        head.writeUInt16LE(date, 12);
+        head.writeUInt32LE(crc >>> 0, 14);
+        head.writeUInt32LE(st.size, 18);
+        head.writeUInt32LE(st.size, 22);
+        head.writeUInt16LE(name.length, 26);
+        await fh.write(Buffer.concat([head, name]));
+        for (let pos = 0; ;) {
+          const { bytesRead } = await src.read(buf, 0, buf.length, pos);
+          if (!bytesRead) break;
+          await fh.write(buf.subarray(0, bytesRead));
+          pos += bytesRead;
+        }
+        const c = Buffer.alloc(46);
+        c.writeUInt32LE(0x02014b50, 0);
+        c.writeUInt16LE(20, 4);
+        c.writeUInt16LE(20, 6);
+        head.copy(c, 8, 6, 26); // flags, method, time, date, crc, sizes
+        c.writeUInt16LE(name.length, 28);
+        c.writeUInt32LE(offset, 42);
+        central.push(c, name);
+        offset += 30 + name.length + st.size;
+        count++;
+      } finally {
+        await src.close();
+      }
+    }
+    const cd = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(count, 8);
+    end.writeUInt16LE(count, 10);
+    end.writeUInt32LE(cd.length, 12);
+    end.writeUInt32LE(offset, 16);
+    await fh.write(Buffer.concat([cd, end]));
+  } finally {
+    await fh.close();
+  }
+}
+
+const EXPORT_TTL_MS = 24 * 3600_000;
+/** Drop a project's draft packages older than a day (local store; in the cloud an S3 lifecycle rule does this) */
+function pruneExports(projectId: string) {
+  const dir = path.dirname(blobs.localPath(`p/${projectId}/exports/x.zip`));
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    const file = path.join(dir, f);
+    try {
+      if (f.endsWith('.zip') && Date.now() - fs.statSync(file).mtimeMs > EXPORT_TTL_MS) fs.rmSync(file, { force: true });
+    } catch {
+      /* gone already */
+    }
+  }
+}
+
+/**
+ * Write the draft into a scratch folder, make its paths relative, zip it (one top folder = the draft) and store the zip
+ * as p/<projectId>/exports/<taskId>-<time>.zip. Resolves with the download URL.
+ */
+export async function packageDraft(
+  spec: DraftSpec,
+  ctx: { projectId: string; taskId: string },
+  write: DraftWriter = exportDraft,
+): Promise<DraftResult & { key: string; url: string; size: number; files: number }> {
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const work = fs.mkdtempSync(path.join(TMP_DIR, 'jy-pack-'));
+  try {
+    const drafts = path.join(work, 'drafts');
+    fs.mkdirSync(drafts);
+    const r = await write(spec, { draftsRoot: drafts });
+    const dir = path.resolve(r.dir);
+    if (path.dirname(dir) !== path.resolve(drafts) || !fs.statSync(dir).isDirectory()) throw new Error('the draft was not written');
+    rewriteDraftPaths(dir, [...spec.clips, ...(spec.bgm ? [spec.bgm] : [])]);
+    const zip = path.join(work, 'draft.zip');
+    await zipDir(dir, zip, `${path.basename(dir)}/`);
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '');
+    const key = `p/${ctx.projectId}/exports/${ctx.taskId}-${stamp}.zip`;
+    const size = fs.statSync(zip).size;
+    const files = walkFiles(dir).length;
+    pruneExports(ctx.projectId);
+    blobs.putFile(key, zip, { link: true });
+    return { ...r, dir: path.basename(dir), key, url: blobs.url(key, { download: `${r.name}.zip` }), size, files };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }
 
 // ---------------- JianYing's own library (synced by jianying-pro from JianYing's panel cache) ----------------

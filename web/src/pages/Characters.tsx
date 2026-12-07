@@ -181,7 +181,7 @@ function Editor({ c, onClose }: { c: Character | null; onClose(): void }) {
         <Image.PreviewGroup>
           {c.images.map((im) => (
             <div key={im.id} className="char-image">
-              <Image src={charImageUrl(c.id, im.id)} />
+              <Image src={charImageUrl(im)} />
               <div className="char-image-bar">
                 <Tag variant="filled" color={im.role === 'main' ? 'gold' : undefined}>
                   {t(`chars.role.${im.role}`)}
@@ -300,7 +300,7 @@ export default function Characters() {
             const m = mainOf(c);
             return (
               <button key={c.id} type="button" className="char-card" onClick={() => setOpenId(c.id)}>
-                <div className="char-card-img">{m ? <img src={charImageUrl(c.id, m.id)} alt={c.name} /> : <UserOutlined />}</div>
+                <div className="char-card-img">{m ? <img src={charImageUrl(m)} alt={c.name} /> : <UserOutlined />}</div>
                 <div className="char-card-body">
                   <b>{c.name}</b>
                   <span>{c.appearance || '—'}</span>

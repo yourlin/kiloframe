@@ -199,14 +199,23 @@ export function renderScene(job: SceneJob, opts: RenderOpts = {}) {
 }
 
 const STILLS_DIR = path.join(DATA_DIR, 'tmp', 'motion-stills');
+export type StillsMode = { frames: number[]; scale: number };
+/** Frame numbers of the requested times (seconds), deduplicated and in order */
+export const stillFrames = (job: SceneJob, times: number[]) =>
+  [...new Set(times.map((t) => Math.min(Math.round(job.seconds * job.fps) - 1, Math.max(0, Math.round(t * job.fps)))))].sort(
+    (a, b) => a - b,
+  );
+/** Remotion stills render at half scale above 720p */
+export const stillsMode = (job: SceneJob, frames: number[]): StillsMode => ({ frames, scale: job.width > 1280 ? 0.5 : 1 });
+/** Cache key of a render: the video, or a set of Remotion stills */
+export const renderKey = (job: SceneJob, stills?: StillsMode) => (stills ? sha256(cacheKey(job) + JSON.stringify(stills)) : cacheKey(job));
+
 /**
  * A few frames of a scene as PNG (the agent's self-check). Remotion renders just those frames (half scale); HTML
  * renders the scene (cached like any render) and grabs the frames with ffmpeg. Returns the PNG paths in time order.
  */
 export async function renderStills(job: SceneJob, times: number[], opts: RenderOpts = {}): Promise<string[]> {
-  const frames = [...new Set(times.map((t) => Math.min(Math.round(job.seconds * job.fps) - 1, Math.max(0, Math.round(t * job.fps)))))].sort(
-    (a, b) => a - b,
-  );
+  const frames = stillFrames(job, times);
   if (job.engine === 'html') {
     const r = await render(job, opts);
     const dir = path.join(STILLS_DIR, path.basename(r.file, '.mp4'));
@@ -219,15 +228,15 @@ export async function renderStills(job: SceneJob, times: number[], opts: RenderO
       }),
     );
   }
-  const r = await render(job, opts, { frames, scale: job.width > 1280 ? 0.5 : 1 });
+  const r = await render(job, opts, stillsMode(job, frames));
   return frames.map((f) => path.join(r.file, `still-${f}.png`));
 }
 
 // The same scene requested twice while it renders (e.g. a re-run started before the first run finished): share one render
 const inflight = new Map<string, Promise<{ file: string; cached: boolean; seconds: number }>>();
 
-function render(job: SceneJob, opts: RenderOpts, stillsMode?: { frames: number[]; scale: number }) {
-  const key = stillsMode ? sha256(cacheKey(job) + JSON.stringify(stillsMode)) : cacheKey(job);
+function render(job: SceneJob, opts: RenderOpts, stillsMode?: StillsMode) {
+  const key = renderKey(job, stillsMode);
   const running = inflight.get(key);
   if (running) return running;
   const p = renderOnce(job, opts, stillsMode).finally(() => inflight.delete(key));
@@ -235,70 +244,98 @@ function render(job: SceneJob, opts: RenderOpts, stillsMode?: { frames: number[]
   return p;
 }
 
+export function checkDuration(job: SceneJob) {
+  if (!(job.seconds > 0 && job.seconds <= MAX_SECONDS)) throw new Error(`Duration must be 0–${MAX_SECONDS}s`);
+}
+export const frameCount = (job: SceneJob) => Math.max(1, Math.round(job.seconds * job.fps));
+
+// 3D (WebGL) renders take much longer per frame: in the scene, in the style's id, or inside the style's kit
+const THREE_RE = /@remotion\/three|@react-three|from\s+["']three["']/;
+export function isHeavy(job: SceneJob) {
+  const kit = job.style ? getStyle(job.style) : null;
+  return (
+    THREE_RE.test(job.code) ||
+    /3d/.test(job.style ?? '') ||
+    !!job.models?.length ||
+    (!!kit && styleTexts(kit).some((t) => THREE_RE.test(t)))
+  );
+}
+/** Worker time limit of a video render: at least 5 minutes, 0.4 s a frame (2 s for 3D). Stills get 5 minutes */
+export const renderTimeoutMs = (frames: number, heavy: boolean) => Math.max(300_000, frames * (heavy ? 2000 : 400));
+export const STILLS_TIMEOUT_MS = 300_000;
+
+export interface PreparedRender {
+  /** job.json the worker reads */
+  jobFile: string;
+  /** Where the worker writes: out.mp4, or the stills/ directory */
+  out: string;
+  frames: number;
+  heavy: boolean;
+  timeoutMs: number;
+}
+/** Writes the scene project (code, style kit, fonts, 3D assets, files) and the worker's job.json into `dir` */
+export async function prepareRender(job: SceneJob, dir: string, opts: RenderOpts, stillsMode?: StillsMode): Promise<PreparedRender> {
+  const frames = frameCount(job);
+  fs.mkdirSync(dir, { recursive: true });
+  const texts = fontTexts(job);
+  const fontList = fontsUsed(texts);
+  await ensureFonts(fontList, opts.log);
+  // HTML (HyperFrames) inlines fonts and drops files over 5 MB: big fonts go in as subsets of the scene's characters
+  const sources = new Map<string, string>();
+  if (job.engine === 'html')
+    for (const f of fontList)
+      if ((f.bytes ?? fs.statSync(f.file!).size) > INLINE_LIMIT) sources.set(f.id, await subsetFont(f, sceneChars(texts), opts.log));
+  buildProject(job, dir, frames);
+  const fonts: ShippedFont[] = installFonts(job.engine === 'html' ? dir : path.join(dir, 'public'), fontList, sources);
+  const out = path.join(dir, stillsMode ? 'stills' : 'out.mp4');
+  const heavy = isHeavy(job);
+  const jobFile = path.join(dir, 'job.json');
+  fs.writeFileSync(
+    jobFile,
+    JSON.stringify({
+      engine: job.engine,
+      project: dir,
+      out,
+      width: job.width,
+      height: job.height,
+      fps: job.fps,
+      frames,
+      props: job.props ?? {},
+      captions: job.captions ?? [],
+      words: job.words ?? [],
+      safe: job.safe ?? null,
+      fonts,
+      concurrency: heavy ? 1 : tabsPerScene(),
+      frameTimeoutMs: heavy ? 150_000 : 30_000,
+      gl: heavy ? webglBackend() : undefined,
+      // Official style kits are trusted renderer code; kits made in Studio are scanned like the scene
+      trustedKit: !!job.style && !getStyle(job.style)?.user,
+      // Renderer-generated helpers (<Model3D> component); the 3D asset code in src/models is scanned
+      trustedPaths: job.models?.length ? ['src/slate'] : [],
+      ...(stillsMode ? { stills: stillsMode.frames, scale: stillsMode.scale } : {}),
+    }),
+  );
+  if (stillsMode) fs.mkdirSync(out, { recursive: true });
+  const timeoutMs = opts.timeoutMs ?? (stillsMode ? STILLS_TIMEOUT_MS : renderTimeoutMs(frames, heavy));
+  return { jobFile, out, frames, heavy, timeoutMs };
+}
+
 async function renderOnce(
   job: SceneJob,
   opts: RenderOpts,
-  stillsMode?: { frames: number[]; scale: number },
+  stillsMode?: StillsMode,
 ): Promise<{ file: string; cached: boolean; seconds: number }> {
-  if (!(job.seconds > 0 && job.seconds <= MAX_SECONDS)) throw new Error(`Duration must be 0–${MAX_SECONDS}s`);
-  const frames = Math.max(1, Math.round(job.seconds * job.fps));
-  const key = stillsMode ? sha256(cacheKey(job) + JSON.stringify(stillsMode)) : cacheKey(job);
+  checkDuration(job);
+  const key = renderKey(job, stillsMode);
   const cached = stillsMode ? path.join(STILLS_DIR, key) : path.join(CACHE_DIR, `${key}.mp4`);
   if (fs.existsSync(cached)) return { file: cached, cached: true, seconds: 0 };
   const { browser } = await ensureRuntime(opts.log ?? (() => {}));
   const release = await slot(opts.signal);
   const dir = path.join(WORK_DIR, `${key.slice(0, 16)}-${Date.now().toString(36)}`);
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    const texts = fontTexts(job);
-    const fontList = fontsUsed(texts);
-    await ensureFonts(fontList, opts.log);
-    // HTML (HyperFrames) inlines fonts and drops files over 5 MB: big fonts go in as subsets of the scene's characters
-    const sources = new Map<string, string>();
-    if (job.engine === 'html')
-      for (const f of fontList)
-        if ((f.bytes ?? fs.statSync(f.file!).size) > INLINE_LIMIT) sources.set(f.id, await subsetFont(f, sceneChars(texts), opts.log));
-    buildProject(job, dir, frames);
-    const fonts: ShippedFont[] = installFonts(job.engine === 'html' ? dir : path.join(dir, 'public'), fontList, sources);
-    const out = path.join(dir, stillsMode ? 'stills' : 'out.mp4');
-    // 3D (WebGL) renders take much longer per frame: in the scene, in the style's id, or inside the style's kit
-    const THREE_RE = /@remotion\/three|@react-three|from\s+["']three["']/;
-    const kit = job.style ? getStyle(job.style) : null;
-    const heavy =
-      THREE_RE.test(job.code) ||
-      /3d/.test(job.style ?? '') ||
-      !!job.models?.length ||
-      (!!kit && styleTexts(kit).some((t) => THREE_RE.test(t)));
-    const jobFile = path.join(dir, 'job.json');
-    fs.writeFileSync(
-      jobFile,
-      JSON.stringify({
-        engine: job.engine,
-        project: dir,
-        out,
-        width: job.width,
-        height: job.height,
-        fps: job.fps,
-        frames,
-        props: job.props ?? {},
-        captions: job.captions ?? [],
-        words: job.words ?? [],
-        safe: job.safe ?? null,
-        fonts,
-        concurrency: heavy ? 1 : tabsPerScene(),
-        frameTimeoutMs: heavy ? 150_000 : 30_000,
-        gl: heavy ? webglBackend() : undefined,
-        // Official style kits are trusted renderer code; kits made in Studio are scanned like the scene
-        trustedKit: !!job.style && !getStyle(job.style)?.user,
-        // Renderer-generated helpers (<Model3D> component); the 3D asset code in src/models is scanned
-        trustedPaths: job.models?.length ? ['src/slate'] : [],
-      }),
-    );
+    const { jobFile, out, timeoutMs } = await prepareRender(job, dir, opts, stillsMode);
     if (stillsMode) {
-      fs.mkdirSync(out, { recursive: true });
-      const j = JSON.parse(fs.readFileSync(jobFile, 'utf8'));
-      fs.writeFileSync(jobFile, JSON.stringify({ ...j, stills: stillsMode.frames, scale: stillsMode.scale }));
-      await runWorker(jobFile, browser, opts, opts.timeoutMs ?? 300_000);
+      await runWorker(jobFile, browser, opts, timeoutMs);
       const dest = path.join(STILLS_DIR, key);
       fs.rmSync(dest, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -306,7 +343,7 @@ async function renderOnce(
       return { file: dest, cached: false, seconds: 0 };
     }
     const t0 = Date.now();
-    const result = await runWorker(jobFile, browser, opts, opts.timeoutMs ?? Math.max(300_000, frames * (heavy ? 2000 : 400)));
+    const result = await runWorker(jobFile, browser, opts, timeoutMs);
     if (!fs.existsSync(out)) throw new Error('The renderer produced no file');
     fs.mkdirSync(CACHE_DIR, { recursive: true });
     fs.renameSync(out, cached);

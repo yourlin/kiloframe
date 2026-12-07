@@ -11,6 +11,7 @@ process.env.MUSE_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-covers-'
 const { run, now, get } = await import('../src/db.ts');
 const { createSession } = await import('../src/auth.ts');
 const { registerWorkflowCoverRoutes } = await import('../src/workflow-covers.ts');
+const { registerRoutes } = await import('../src/routes.ts');
 const { allTemplates, findTemplate, saveTemplate } = await import('../src/usertemplates.ts');
 for (const id of ['one', 'two'])
   run('INSERT INTO users (id,username,password_hash,role,created_at,updated_at) VALUES (?,?,?, ?,?,?)', id, id, 'x', 'user', now(), now());
@@ -24,6 +25,7 @@ run(
 const app = Fastify();
 await app.register(cookie);
 await app.register(multipart);
+await registerRoutes(app); // GET /media serves uploaded covers
 registerWorkflowCoverRoutes(app);
 const sessions = { one: createSession('one'), two: createSession('two') };
 const auth = (who: 'one' | 'two') => ({ cookie: `kf_sid=${sessions[who]}` });
