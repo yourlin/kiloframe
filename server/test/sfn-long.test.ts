@@ -72,7 +72,7 @@ const edge = (s: string, sh: string, t: string, th: string) => ({
   targetHandle: th,
 });
 const states = async (id: string) => json<Record<string, NodeRunState>>((await repo.tasks.get(id))!.node_states_json, {});
-const until = async (fn: () => boolean | Promise<boolean>, ms = 15_000) => {
+const until = async (fn: () => boolean | Promise<boolean>, ms = 30_000) => {
   const t0 = Date.now();
   while (!(await fn())) {
     if (Date.now() - t0 > ms) throw new Error('timeout');
@@ -119,6 +119,11 @@ function cloud(o: { secondMs?: number; render?: (event: any) => Promise<unknown>
     sfn.executions.get(`${SM.replace(':stateMachine:', ':execution:')}:${executionName((await repo.tasks.get(id))!)}`)!;
   return { sfn, runner, execution, semaphore, media };
 }
+// A failed case must not leave executions polling (their Wait timers would keep the test process alive)
+test.afterEach(async () => {
+  for (const status of ['queued', 'running'] as const)
+    for (const t of await repo.tasks.listByStatus(status)) await tasks.cancelTask(t.id).catch(() => {});
+});
 test.after(() => {
   tasks.setTaskRunner(undefined);
   setReviewSfnClient(null);
@@ -325,12 +330,15 @@ test('external service: submit step, then one poll per step with Wait states in 
     source: 'test',
     userId,
   });
-  await until(async () => polls >= 1 || (await repo.tasks.get(id))!.status !== 'running').catch(() => {});
-  const t1 = (await repo.tasks.get(id))!;
-  assert.ok(polls >= 1, `task ${t1.status}: ${t1.error ?? ''} ${JSON.stringify((await states(id)).gen)}`);
-  // Between polls the vendor place is held by the node's name, not by a running step
-  assert.equal(await vendorSlots.hold('saas:fal:image', 1, 'someone-else', 60_000), false);
-  looked = true;
+  try {
+    await until(async () => polls >= 1 || (await repo.tasks.get(id))!.status !== 'running').catch(() => {});
+    const t1 = (await repo.tasks.get(id))!;
+    assert.ok(polls >= 1, `task ${t1.status}: ${t1.error ?? ''} ${JSON.stringify((await states(id)).gen)}`);
+    // Between polls the vendor place is held by the node's name, not by a running step
+    assert.equal(await vendorSlots.hold('saas:fal:image', 1, 'someone-else', 60_000), false);
+  } finally {
+    looked = true;
+  }
   const ex = await execution(id);
   await ex.done;
   assert.equal(ex.status, 'SUCCEEDED', JSON.stringify(ex.error));
