@@ -64,7 +64,7 @@ Resources:
           - id: W5
             reason: >-
               Outbound only (no inbound rules). The instance must reach endpoints with no fixed IP ranges at boot and
-              at run time: nodejs.org, the npm registry, GitHub (source and corepack), OS package mirrors, Hugging
+              at run time: nodejs.org, the npm registry, GitHub (source), OS package mirrors, Hugging
               Face, and the public AWS API endpoints (SageMaker, S3, ECR, CodeBuild, SSM, ...) since the template
               does not create VPC endpoints. Egress is limited to TCP 443 and 80.
     Properties:
@@ -405,13 +405,13 @@ Resources:
           curl -fsSLO "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz"
           curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt" | grep " node-$NODE_VERSION-linux-x64.tar.xz$" | sha256sum -c -
           tar -xJf "node-$NODE_VERSION-linux-x64.tar.xz" -C /usr/local --strip-components=1
-          corepack enable
+          npm install -g pnpm@10.30.3
           ln -sf /usr/bin/python3.11 /usr/local/bin/python3
           useradd --system --create-home --home-dir /opt/kiloframe kiloframe || true
           sudo -u kiloframe git clone --depth 1 --branch "${SourceRef}" "${SourceRepoUrl}" /opt/kiloframe/app \
             || (sudo -u kiloframe git clone "${SourceRepoUrl}" /opt/kiloframe/app && cd /opt/kiloframe/app && sudo -u kiloframe git checkout "${SourceRef}")
           cd /opt/kiloframe/app
-          sudo -u kiloframe -H bash -lc 'cd /opt/kiloframe/app && corepack enable --install-directory ~/.local/bin && export PATH=~/.local/bin:$PATH && pnpm install --frozen-lockfile && pnpm --filter web build'
+          sudo -u kiloframe -H bash -lc 'cd /opt/kiloframe/app && pnpm install --frozen-lockfile && pnpm --filter web build'
           cat > /etc/systemd/system/kiloframe.service <<'UNIT'
           [Unit]
           Description=Kiloframe studio (127.0.0.1:8787, reach it through SSM port forwarding)
@@ -426,7 +426,7 @@ Resources:
           Environment=AWS_REGION=${AWS::Region}
           Environment=KILOFRAME_ROLE_PERMISSIONS_BOUNDARY=${CreatedRolesBoundary}
           Environment=PATH=/opt/kiloframe/.local/bin:/usr/local/bin:/usr/bin:/bin
-          ExecStart=/opt/kiloframe/.local/bin/pnpm --filter server start
+          ExecStart=/usr/local/bin/pnpm --filter server start
           Restart=on-failure
           NoNewPrivileges=true
           [Install]

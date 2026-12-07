@@ -145,7 +145,7 @@ test('CloudFront: /media/* requires signed cookies (key group), sends nosniff + 
   assert.equal(cfg.DefaultCacheBehavior.TrustedKeyGroups, undefined);
   assert.equal(api.TrustedKeyGroups, undefined);
   assert.equal(api.CachePolicyId, '4135ea2d-6df8-44a3-9df3-4b5a84be39ad'); // managed CachingDisabled
-  assert.equal(api.OriginRequestPolicyId, 'b689b0a8-53d0-40ab-baf2-68738e2966ac'); // managed AllViewerExceptHostHeader
+  assert.equal(api.OriginRequestPolicyId, '216adef6-5c7f-47e4-b989-5492eafa07d3'); // managed AllViewer: the API checks the viewer's Host
   assert.ok(cfg.WebACLId, 'WAF attached');
 
   const apiOrigin = cfg.Origins.find((o: any) => o.Id === api.TargetOriginId);
@@ -165,6 +165,104 @@ test('CloudFront: /media/* requires signed cookies (key group), sends nosniff + 
   });
   assert.deepEqual(media.ResponseHeadersPolicyId, { Ref: refOf('EdgeMediaHeaders', 'AWS::CloudFront::ResponseHeadersPolicy') });
   t.hasResourceProperties('AWS::CloudFront::PublicKey', { PublicKeyConfig: Match.objectLike({ EncodedKey: PEM }) });
+});
+
+const apiFunction = (tpl: Template) => {
+  const [fn] = Object.entries(tpl.findResources('AWS::Lambda::Function')).filter(([id]) => id.startsWith('ComputeApi'));
+  return fn[1] as any;
+};
+
+test('API Lambda: cloud mode settings, adapter port and readiness path, allowed hosts, 120 s timeout', () => {
+  const api = apiFunction(t);
+  const v = api.Properties.Environment.Variables;
+  assert.equal(v.KILOFRAME_MODE, 'cloud');
+  assert.deepEqual(v.KILOFRAME_TABLE, { Ref: refOf('DataTable', 'AWS::DynamoDB::GlobalTable') });
+  assert.deepEqual(v.KILOFRAME_BUCKET, { Ref: refOf('DataMainBucket', 'AWS::S3::Bucket') });
+  assert.deepEqual(v.KILOFRAME_OUTBOUND_BUCKET, { Ref: refOf('DataOutboundBucket', 'AWS::S3::Bucket') });
+  assert.deepEqual(v.KILOFRAME_STATE_MACHINE, { Ref: refOf('ComputeWorkflow', 'AWS::StepFunctions::StateMachine') });
+  assert.equal(v.KILOFRAME_DATA_DIR, '/tmp/kiloframe');
+  assert.equal(v.AWS_LWA_PORT, '8080');
+  assert.equal(v.AWS_LWA_READINESS_CHECK_PATH, '/api/health');
+  assert.equal(v.KILOFRAME_PORT, undefined, 'the server listens on AWS_LWA_PORT in cloud mode');
+  // the distribution's own domain (no custom domain here) and the internal ALB's name
+  assert.deepEqual(v.KILOFRAME_ALLOWED_HOSTS, {
+    'Fn::Join': [
+      '',
+      [
+        { 'Fn::GetAtt': [refOf('EdgeDistribution', 'AWS::CloudFront::Distribution'), 'DomainName'] },
+        ',',
+        { 'Fn::GetAtt': [refOf('ComputeAlb', 'AWS::ElasticLoadBalancingV2::LoadBalancer'), 'DNSName'] },
+      ],
+    ],
+  });
+  assert.ok(api.Properties.Timeout >= 120, `timeout ${api.Properties.Timeout}`);
+
+  // a token, so CDK's check that the certificate is in the CloudFront Region does not see the made-up Region
+  const certificateArn = Lazy.string({ produce: () => `arn:aws:acm:xx-test-2:${ACCOUNT}:certificate/abc` });
+  const { t: custom } = synth({ domainName: 'studio.example.test', certificateArn });
+  const hosts = apiFunction(custom).Properties.Environment.Variables.KILOFRAME_ALLOWED_HOSTS['Fn::Join'][1];
+  assert.equal(hosts[0], 'studio.example.test,');
+});
+
+test('internal ALB: idle timeout of at least 120 s; the API target group health-checks /api/health', () => {
+  const [alb] = Object.values(resources('AWS::ElasticLoadBalancingV2::LoadBalancer')) as any[];
+  const idle = alb.Properties.LoadBalancerAttributes.find((a: any) => a.Key === 'idle_timeout.timeout_seconds');
+  assert.ok(Number(idle?.Value) >= 120, `idle timeout ${idle?.Value}`);
+  t.hasResourceProperties('AWS::ElasticLoadBalancingV2::TargetGroup', {
+    TargetType: 'lambda',
+    HealthCheckEnabled: true,
+    HealthCheckPath: '/api/health',
+    Matcher: { HttpCode: '200' },
+  });
+});
+
+test('CloudFront SPA fallback: a viewer-request function on the default behavior only, no custom error responses', () => {
+  const [dist] = Object.values(resources('AWS::CloudFront::Distribution')) as any[];
+  const cfg = dist.Properties.DistributionConfig;
+  assert.equal(cfg.CustomErrorResponses, undefined, 'error responses are distribution-wide and would rewrite /api/* and /media/* 404s');
+  assert.deepEqual(
+    cfg.DefaultCacheBehavior.FunctionAssociations.map((f: any) => f.EventType),
+    ['viewer-request'],
+  );
+  for (const b of cfg.CacheBehaviors) assert.equal(b.FunctionAssociations, undefined, b.PathPattern);
+
+  const [fn] = Object.values(resources('AWS::CloudFront::Function')) as any[];
+  assert.equal(fn.Properties.FunctionConfig.Runtime, 'cloudfront-js-2.0');
+  const handler = new Function(`${fn.Properties.FunctionCode}; return handler;`)() as (e: any) => { uri: string };
+  const uri = (u: string) => handler({ request: { uri: u } }).uri;
+  for (const u of ['/', '/projects', '/projects/p1/tasks/t1', '/settings/']) assert.equal(uri(u), '/index.html', u);
+  for (const u of ['/index.html', '/assets/index-1a2b.js', '/brand/logo.svg', '/favicon.ico']) assert.equal(uri(u), u, u);
+});
+
+test('the main stack has no dependency cycle (Ref, GetAtt, Sub, DependsOn)', () => {
+  const tpl = t.toJSON().Resources as Record<string, any>;
+  const ids = new Set(Object.keys(tpl));
+  const deps = (v: any, out: Set<string>) => {
+    if (Array.isArray(v)) v.forEach((x) => deps(x, out));
+    else if (v && typeof v === 'object') {
+      if (typeof v.Ref === 'string' && ids.has(v.Ref)) out.add(v.Ref);
+      if (Array.isArray(v['Fn::GetAtt']) && ids.has(v['Fn::GetAtt'][0])) out.add(v['Fn::GetAtt'][0]);
+      const sub = v['Fn::Sub'];
+      const subText = typeof sub === 'string' ? sub : Array.isArray(sub) ? sub[0] : '';
+      for (const m of String(subText).matchAll(/\$\{([A-Za-z0-9]+)(?:\.[^}]*)?\}/g)) if (ids.has(m[1])) out.add(m[1]);
+      Object.values(v).forEach((x) => deps(x, out));
+    }
+  };
+  const graph = new Map<string, Set<string>>();
+  for (const [id, r] of Object.entries(tpl)) {
+    const out = new Set<string>([r.DependsOn ?? []].flat());
+    deps(r.Properties, out);
+    graph.set(id, out);
+  }
+  const state = new Map<string, 'open' | 'done'>();
+  const visit = (id: string, trail: string[]) => {
+    if (state.get(id) === 'done') return;
+    assert.notEqual(state.get(id), 'open', `cycle: ${[...trail, id].join(' -> ')}`);
+    state.set(id, 'open');
+    for (const d of graph.get(id) ?? []) visit(d, [...trail, id]);
+    state.set(id, 'done');
+  };
+  for (const id of graph.keys()) visit(id, []);
 });
 
 test('WAF: CloudFront scope with managed rule groups and a rate limit, in its own stack', () => {

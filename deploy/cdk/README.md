@@ -50,19 +50,67 @@ that lists them all.
 
 ## Deploying (you run these)
 
-1. **Images.** Build the API image for arm64 with the Lambda Web Adapter as an extension
-   (`COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:<version> /lambda-adapter /opt/extensions/lambda-adapter`), with
-   the server listening on port 8080 (`KILOFRAME_PORT`, set by the stack). Push it, and the agent image if any, to ECR.
-2. **Signing key pair.** `openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`.
+Every command runs from the repository root with your own credentials. `<account>` and `<region>` are yours; nothing
+here assumes one.
+
+1. **ECR repository** (once): `aws ecr create-repository --repository-name kiloframe-api --image-scanning-configuration scanOnPush=true --region <region>`.
+2. **API image.** [`server/lambda/Dockerfile`](../../server/lambda/Dockerfile) builds the API for linux/arm64: `server/` and
+   `shared/` with production dependencies, the Lambda Web Adapter as an extension (pinned version), `KILOFRAME_MODE=cloud`.
+   No web app, ffmpeg or Python. On an x86 machine buildx emulates arm64 (QEMU), which is slow but works:
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile -t kiloframe-api:<tag> --load .
+   ```
+
+   `--provenance=false` keeps the push a single image manifest, which Lambda accepts.
+
+3. **Push** it:
+
+   ```
+   aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
+   docker tag kiloframe-api:<tag> <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-api:<tag>
+   docker push <account>.dkr.ecr.<region>.amazonaws.com/kiloframe-api:<tag>
+   ```
+
+   Use a new tag per build (or the pushed `@sha256:` digest) as `apiImageUri`: Lambda resolves the image when the
+   function is updated, so reusing a tag does not roll out a new image. Push the agent image the same way if you use one.
+
+4. **Signing key pair.** `openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`.
    `media.pub` is `mediaPublicKeyPem`. Keep `media.key` in Secrets Manager for the API (it signs the cookies); never commit it.
-3. **S3 prefix list ID.** `aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`.
-4. **Certificate (custom domain only).** Request or import it in ACM in the CloudFront Region, then validate it.
-5. **Bootstrap** both Regions once: `pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`.
-6. **Review**: `pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... ...` (or set the `KILOFRAME_CDK_*` variables).
-7. **Deploy**: `pnpm --filter @kiloframe/cdk exec cdk deploy --all <same parameters>`.
-8. **Frontend**: `pnpm build`, then `aws s3 sync web/dist s3://<FrontendBucketName> --delete`. The frontend bucket has
-   no VPC condition, so this works from your machine. (The main bucket and the table only accept `opsRoleArn` from outside the VPC.)
-9. **DNS**: point `domainName` at the `DistributionDomainName` output.
+5. **S3 prefix list ID.** `aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`.
+6. **Certificate (custom domain only).** Request or import it in ACM in the CloudFront Region, then validate it.
+7. **Bootstrap** both Regions once: `pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`.
+8. **Review**: `pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... -c apiImageUri=... ...` (or set the `KILOFRAME_CDK_*` variables).
+9. **Deploy**: `pnpm --filter @kiloframe/cdk exec cdk deploy --all <same parameters>`.
+10. **Frontend**: `pnpm build`, then `scripts/upload-web.sh <FrontendBucketName>` (append `--dryrun` to see what it would
+    do, or `--profile <name>`). It uploads `web/dist/assets/*` with `Cache-Control: public, max-age=31536000, immutable`
+    and everything else, `index.html` last, with `no-cache`, the same headers the local server sends. Old hashed assets
+    stay in the bucket so open tabs keep working; other files no longer built are deleted. No invalidation is needed:
+    the `/*` cache policy honours `no-cache` (it keeps `index.html` for at most its one-second minimum TTL). The
+    frontend bucket has no VPC condition, so this works from your machine. (The main bucket and the table only accept
+    `opsRoleArn` from outside the VPC.)
+11. **DNS**: point `domainName` at the `DistributionDomainName` output.
+
+To roll out a new API build, repeat steps 2, 3 and 9 with a new tag; for a new web build, step 10.
+
+### How requests reach the API
+
+- CloudFront `/api/*` → VPC origin → internal ALB (HTTP 80, idle timeout 120 s) → API Lambda (timeout 120 s) → Lambda Web
+  Adapter → Fastify on `127.0.0.1:8080` (`AWS_LWA_PORT`; the server reads the same variable in cloud mode).
+- **Host.** `/api/*` uses the managed `AllViewer` origin request policy, so the API sees the viewer's `Host`: the custom
+  domain, or the distribution's `*.cloudfront.net` name when there is none. The stack sets `KILOFRAME_ALLOWED_HOSTS` to that
+  public host plus the ALB's DNS name (in-VPC callers such as the agent's tool bridge). Requests with another `Host` get
+  421, and state-changing requests whose `Origin` is not one of those hosts get 403. With a custom domain, the
+  `*.cloudfront.net` name is therefore refused by the API.
+- **Health.** `GET /api/health` answers `{"ok":true}` without a session and whatever the `Host`; the ALB target group
+  checks it and the adapter waits for it before the first request (`AWS_LWA_READINESS_CHECK_PATH`).
+- **Timeouts.** The 120 s ALB and Lambda limits are for the agent's synchronous tools, which call the ALB directly. Browser
+  requests also pass CloudFront, whose `/api/*` origin read timeout is 60 s.
+- **SPA routes.** A CloudFront Function on the default behavior rewrites paths without a file extension to `/index.html`.
+  `/api/*` and `/media/*` are not affected; there is no distribution-wide error response that would turn their 404s into
+  the web app.
+- In cloud mode the API mounts neither the web app nor `/media/*` and starts no background work (task recovery, deploy
+  resume, idle sweep, SQS loop, default admin account); see `startup` in `server/src/app.ts` for what takes each over.
 
 The table, the main and frontend buckets and the user pool are retained when the stack is deleted; the table also has
 deletion protection.
@@ -76,6 +124,13 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
 ```
 
 ## Not done yet
+
+- **API Lambda, interim state.** Until the DynamoDB repository lands, every Lambda instance keeps its own SQLite database
+  in `/tmp/kiloframe` (not shared, lost on recycle), and workflow tasks still run inside the instance that started them
+  (Step Functions takes over in stage 4). A cold start also downloads the motion fonts and the muser engine into `/tmp`
+  (about 135 MB, through NAT), started by `registerMotionRoutes`. Routes that run ffmpeg in the request
+  (`GET /api/assets/:id/media-info`, `GET /api/assets/:id/thumb`, `POST /api/assets/:id/poster`,
+  `POST /api/projects/:pid/frame`) fail in the API image, which has no ffmpeg.
 
 - **NAT egress allowlist.** Egress through NAT is open. The plan is an AWS Network Firewall between the private subnets
   and NAT with a stateful domain-list rule group built from `egressAllowedDomains` (Hugging Face, SaaS vendors, web

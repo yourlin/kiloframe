@@ -76,8 +76,10 @@ export interface MotionRouteDeps {
 
 export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps = {}) {
   const startTask = deps.createTask ?? createTask;
-  // Fonts live outside the source tree: download the catalog in the background at startup
-  prefetchFonts();
+  // Fonts live outside the source tree: download the catalog in the background at startup. Not in the cloud: each
+  // API Lambda cold start would fetch ~135 MB (fonts + muser) through the NAT into /tmp; rendering happens in the
+  // render Lambda, which ships with them
+  if (MODE !== 'cloud') prefetchFonts();
   pruneBundleCache(true);
 
   /** The edited arrangement replaces the node's arrangement; the run is the next version of the work */
@@ -173,7 +175,7 @@ export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps
     }
   });
   /** Background resource downloads (fonts), for the progress indicator */
-  prefetchMuser();
+  if (MODE !== 'cloud') prefetchMuser();
   cleanWork();
   app.get('/api/motion/resources', { preHandler: requireUser }, async () => ({ fonts: fontDownloads(), muser: muserDownload() }));
   // Third-party plugins muser may use (only when enabled in settings): counts for the create page's suggestion

@@ -178,7 +178,13 @@ export async function loadSettings() {
 }
 /** Reload when the rows in memory are older than `maxAgeMs` (cloud: other instances may have changed them) */
 export async function refreshSettings(maxAgeMs: number) {
-  if (Date.now() - loadedAt >= maxAgeMs && !pendingWrites) await loadSettings();
+  if (Date.now() - loadedAt < maxAgeMs || pendingWrites) return;
+  loadedAt = Date.now(); // one reload at a time; a failed one is tried again after maxAgeMs
+  try {
+    await loadSettings();
+  } catch (e) {
+    console.error(`[settings] reload failed, keeping the settings in memory: ${(e as Error).message}`);
+  }
 }
 let pendingWrites = 0;
 let writes: Promise<void> = Promise.resolve();
