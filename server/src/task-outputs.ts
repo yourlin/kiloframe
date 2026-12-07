@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { blobs, readablePath } from './blob.ts';
 import { MODE } from './mode.ts';
+import { folderPrefix } from './blob-keys.ts';
+import { json } from './repo/index.ts';
 import { statStored } from './media.ts';
 import { parseS3Uri } from './providers/aws.ts';
 
@@ -52,6 +54,20 @@ export async function storeTree(dir: string, except: string[] = []) {
 export async function readableStored(file: string | null | undefined): Promise<string | null> {
   if (!file || !(await statStored(file))) return null;
   return readablePath(file);
+}
+
+/**
+ * An asset's file as a local file to read, like readableStored; for a 3D asset (meta.model3d) in the cloud every other
+ * object of its folder is downloaded next to it first (its model code and meta, views, GLB: what scenes read from the
+ * folder). Only objects under the asset file's own folder prefix are fetched.
+ */
+export async function readableStoredAsset(a: { file_path: string | null; meta_json?: string | null } | undefined): Promise<string | null> {
+  const key = a?.file_path ? blobs.keyOf(a.file_path) : null;
+  if (MODE === 'cloud' && key?.includes('/') && json<{ model3d?: unknown }>(a?.meta_json, {}).model3d)
+    for (const e of await blobs.list(folderPrefix(key.slice(0, key.lastIndexOf('/') + 1))))
+      if (e.key !== key && !/\.part-\d+-\d+$/.test(e.key)) await blobs.localPath(e.key);
+  // The asset file last: the most recently used entry of the download cache
+  return readableStored(a?.file_path);
 }
 
 /**

@@ -697,7 +697,10 @@ export class DynamoRepo implements Repo {
         if (!it) return undefined;
         const row = (await this.rowFrom<TaskRow>(it))!;
         if (opts?.whileRunning && row.status !== 'running') return undefined;
-        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        const cur = JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>;
+        // Checked on every read: the write below only lands when no one wrote since (_v), so the check still holds
+        if (opts?.onlyIf && !opts.onlyIf(cur[nodeId])) return undefined;
+        const states = { ...cur, [nodeId]: state };
         const v = N(it, '_v');
         // _v moves with every write of the item, the status included
         const unchanged = (e: Expr) => (v === undefined ? `attribute_not_exists(${e.name('_v')})` : `${e.name('_v')} = ${e.value(v)}`);

@@ -19,6 +19,7 @@ const { SqliteRepo } = await import('../src/repo/sqlite.ts');
 const { DynamoRepo, MemorySpillStore } = await import('../src/repo/dynamo.ts');
 const { FakeDynamo } = await import('./fake-dynamo.ts');
 type Repo = import('../src/repo/repo.ts').Repo;
+type NodeRunState = import('@kiloframe/shared').NodeRunState;
 
 let n = 0;
 /** Unique ids per case: the SQLite cases share one database file */
@@ -325,6 +326,33 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.tasks.setNodeState(t, 'c', { status: 'succeeded' }, { whileRunning: true }), undefined, 'the task left running');
     assert.equal((await r.tasks.setNodeState(t, 'c', { status: 'cancelled' }))?.c.status, 'cancelled');
     assert.equal(await r.tasks.setNodeState(id('gone'), 'a', { status: 'pending' }), undefined);
+  });
+
+  test(`${name}: node state with onlyIf: of two writers checking the same entry, only one writes`, async () => {
+    const u = await seedUser(r);
+    const p = await seedProject(r, u);
+    const t = await seedTask(r, p, { status: 'running', module: 'sfn' });
+    await r.tasks.setNodeState(t, 'rv', { status: 'running', review: { status: 'waiting', requestedAt: 1 } });
+    const undecided = (cur: NodeRunState | undefined) => cur?.status === 'running' && !cur.reviewDecision;
+    const decide = (reviewer: string) =>
+      r.tasks.setNodeState(
+        t,
+        'rv',
+        { status: 'running', review: { status: 'waiting', requestedAt: 1 }, reviewDecision: { decision: 'approve', reviewer } },
+        { whileRunning: true, onlyIf: undecided },
+      );
+    const results = await Promise.all([decide('ann'), decide('bob'), decide('cy')]);
+    assert.equal(results.filter(Boolean).length, 1, 'exactly one conditional write lands');
+    const winner = results.findIndex(Boolean);
+    const st = JSON.parse((await r.tasks.get(t))!.node_states_json).rv;
+    assert.equal(st.reviewDecision.reviewer, ['ann', 'bob', 'cy'][winner]);
+    // A refused check writes nothing; one that holds writes as without it
+    assert.equal(await r.tasks.setNodeState(t, 'rv', { status: 'failed' }, { onlyIf: () => false }), undefined);
+    assert.equal(JSON.parse((await r.tasks.get(t))!.node_states_json).rv.status, 'running');
+    assert.equal(
+      (await r.tasks.setNodeState(t, 'rv', { status: 'failed' }, { onlyIf: (c) => c?.status === 'running' }))?.rv.status,
+      'failed',
+    );
   });
 
   test(`${name}: task callbacks: the ones waiting since before a time, oldest first, expired ones left out`, async () => {

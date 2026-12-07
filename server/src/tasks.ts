@@ -35,12 +35,12 @@ import {
 import { repo, now, uid, json, inProject } from './repo/index.ts';
 import { emit } from './events.ts';
 import { storeAssetText } from './asset-text.ts';
-import { optionalCloudSetting } from './mode.ts';
+import { MODE, optionalCloudSetting } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
 import { mimeOf, readablePath } from './blob.ts';
-import { thumbOnSave } from './media.ts';
-import { readableStored, storeOutput, storeTree } from './task-outputs.ts';
+import { statStored, thumbOnSave } from './media.ts';
+import { readableStored, readableStoredAsset, storeOutput, storeTree } from './task-outputs.ts';
 import { mediaUrlsIn } from './media-urls.ts';
 import { providerFor, acquireSlot } from './providers/index.ts';
 import { acquireEndpoint, routeFor } from './resources.ts';
@@ -841,12 +841,26 @@ export async function createAsset(a: {
   return id;
 }
 
-async function assetFile(projectId: string, ref: unknown, kind: 'image' | 'video' | 'audio'): Promise<{ path: string; id: string } | null> {
+async function assetFile(
+  projectId: string,
+  ref: unknown,
+  kind: 'image' | 'video' | 'audio',
+  opts?: { withFolder?: boolean; stored?: boolean },
+): Promise<{ path: string; id: string } | null> {
   const id = typeof ref === 'string' ? ref : (ref as MediaRef | undefined)?.assetId;
   if (!id) return null;
   const a = inProject(await repo.assets.get(id), projectId);
-  // A local file to read (cloud: the S3 store's downloaded copy)
-  const file = await readableStored(a?.file_path);
+  // A local file to read (cloud: the S3 store's downloaded copy; `withFolder`: a 3D asset's whole folder). `stored`
+  // (cloud): the stored path, not downloaded: a cloud input the SageMaker provider copies server-side (cloudNode
+  // downloads it for any other provider)
+  const file =
+    opts?.stored && MODE === 'cloud'
+      ? a?.file_path && (await statStored(a.file_path))
+        ? a.file_path
+        : null
+      : opts?.withFolder
+        ? await readableStoredAsset(a)
+        : await readableStored(a?.file_path);
   if (!a || !file) throw new Error(await pl(projectId, `找不到素材 ${id}`, `Asset ${id} not found`));
   if (a.kind !== kind)
     throw new Error(await pl(projectId, `素材 ${id} 类型为 ${a.kind}，需要 ${kind}`, `Asset ${id} is ${a.kind}, expected ${kind}`));
@@ -954,9 +968,22 @@ const loadSaas = (): Promise<SaasModule> =>
 /** Job id of a node's cloud job (the SageMaker InferenceId is cut from it) */
 export const nodeJobId = (taskId: string, nodeId: string) => `${taskId}.${nodeId}`;
 
+/**
+ * Cloud: the job's input files as local files (the stored ones downloaded), for a provider that reads them here (mock,
+ * an external service). The SageMaker provider gets the stored paths and copies them server-side. Local: unchanged.
+ */
+async function readableInputs(job: JobInput): Promise<JobInput> {
+  if (MODE !== 'cloud') return job;
+  const j = { ...job } as JobInput & { source?: string; audio?: string; ref?: string; editImage?: string; conditions?: LocalCondition[] };
+  for (const k of ['source', 'audio', 'ref', 'editImage'] as const) if (j[k]) j[k] = await readablePath(j[k]);
+  if (j.conditions) j.conditions = await Promise.all(j.conditions.map(async (c) => ({ ...c, localPath: await readablePath(c.localPath) })));
+  return j;
+}
+
 async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Promise<ProviderResult> {
   // The node is set to another source (an external service): no endpoint, no routing
   const source = str(ctx.params.source);
+  if (source || providerFor(moduleIn, ctx.providers[moduleIn]).kind !== 'sagemaker') job = await readableInputs(job);
   if (source) {
     const saas = await loadSaas().catch((e) => {
       throw new Error(
@@ -1397,7 +1424,8 @@ async function motionNode(ctx: ExecCtx, entry: 'motionSceneNode' | 'bgmNode' = '
     standalone: !bed,
     tl: (zh: string, en: string) => tl(ctx.taskId, zh, en),
     outDir: () => localOutDir(ctx),
-    assetFile: (ref: unknown, kind: 'image' | 'video' | 'audio') => assetFile(ctx.projectId, ref, kind),
+    // Scenes read a 3D asset's model code and meta from its folder
+    assetFile: (ref: unknown, kind: 'image' | 'video' | 'audio') => assetFile(ctx.projectId, ref, kind, { withFolder: true }),
     createAsset: async (a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) => {
       // The files next to it go too (cloud): the muser project of a procedural song (motion/routes.ts reads it)
       await storeTree(path.dirname(a.filePath), [a.filePath]);
@@ -1600,7 +1628,7 @@ async function wanNode(ctx: ExecCtx) {
   const p = ctx.params;
   const prompt = textOf(ctx.inputs, 'prompt', p).trim();
   if (!prompt) throw new Error(tl(ctx.taskId, '提示词为空', 'Prompt is empty'));
-  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
+  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image', { stored: true });
   const conds: LocalCondition[] = first ? [{ type: 'image', role: 'keyframe', frame_index: 0, localPath: first.path }] : [];
   const duration = Math.max(1, Math.min(5, num(p.duration_seconds, 5)));
   const request = {
@@ -2056,21 +2084,23 @@ async function videoNode(ctx: ExecCtx) {
       );
     return wanNode(ctx);
   }
+  // Conditioning inputs go to the provider only: kept stored in the cloud (copied server-side to SageMaker)
+  const stored = { stored: true };
   const conds: LocalCondition[] = [];
-  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image');
-  const last = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
+  const first = await assetFile(ctx.projectId, ctx.inputs.first_frame, 'image', stored);
+  const last = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image', stored);
   const duration = Math.max(4, Math.min(15, Number(p.duration_seconds) || 8));
   if (first) conds.push({ type: 'image', role: 'keyframe', frame_index: 0, localPath: first.path });
   if (last) conds.push({ type: 'image', role: 'keyframe', frame_index: Math.round(duration * 24) - 1, localPath: last.path });
-  const refImg = await assetFile(ctx.projectId, ctx.inputs.ref_image, 'image');
-  const refVid = await assetFile(ctx.projectId, ctx.inputs.ref_video, 'video');
-  const refAud = await assetFile(ctx.projectId, ctx.inputs.ref_audio, 'audio');
+  const refImg = await assetFile(ctx.projectId, ctx.inputs.ref_image, 'image', stored);
+  const refVid = await assetFile(ctx.projectId, ctx.inputs.ref_video, 'video', stored);
+  const refAud = await assetFile(ctx.projectId, ctx.inputs.ref_audio, 'audio', stored);
   if (refImg) conds.push({ type: 'image', role: 'reference', localPath: refImg.path });
   if (refVid) conds.push({ type: 'video', role: 'reference', localPath: refVid.path });
   if (refAud) conds.push({ type: 'audio', role: 'reference', localPath: refAud.path });
   // Images / videos / audio @-referenced in the prompt: multimodal references (same order as "reference image N" in the prompt)
   for (const r of (ctx.inputs.__refs as MediaRef[] | undefined) ?? []) {
-    const f = await assetFile(ctx.projectId, r, r.kind as 'image' | 'video' | 'audio');
+    const f = await assetFile(ctx.projectId, r, r.kind as 'image' | 'video' | 'audio', stored);
     if (f) conds.push({ type: r.kind as 'image' | 'video' | 'audio', role: 'reference', localPath: f.path });
   }
   let task = str(p.task, 'auto') as 'auto' | 't2va' | 'fl2va' | 'ref2va';
@@ -2131,7 +2161,7 @@ async function extendNode(ctx: ExecCtx) {
   const wan = (await routedVideoCap(ctx)) === 'wan';
   const duration = wan ? Math.max(1, Math.min(5, num(p.duration_seconds, 5))) : Math.max(4, Math.min(15, num(p.duration_seconds, 6)));
   const conds: LocalCondition[] = [{ type: 'image', role: 'keyframe', frame_index: 0, localPath: tail }];
-  const end = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image');
+  const end = await assetFile(ctx.projectId, ctx.inputs.last_frame, 'image', { stored: true });
   if (end && wan)
     ctx.log(tl(ctx.taskId, '当前视频模型不支持指定结束帧，已忽略', "This video model doesn't support an end frame; ignored"), 'warn');
   else if (end) conds.push({ type: 'image', role: 'keyframe', frame_index: Math.round(duration * 24) - 1, localPath: end.path });

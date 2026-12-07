@@ -243,7 +243,9 @@ export class SqliteRepo implements Repo {
       tx(() => {
         const row = get<{ node_states_json: string; status: string }>('SELECT node_states_json, status FROM tasks WHERE id = ?', id);
         if (!row || (opts?.whileRunning && row.status !== 'running')) return undefined;
-        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        const cur = JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>;
+        if (opts?.onlyIf && !opts.onlyIf(cur[nodeId])) return undefined;
+        const states = { ...cur, [nodeId]: state };
         run('UPDATE tasks SET node_states_json = ? WHERE id = ?', JSON.stringify(states), id);
         return states;
       }),

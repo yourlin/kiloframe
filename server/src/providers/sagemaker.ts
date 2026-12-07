@@ -12,6 +12,8 @@ import { tl } from '../lang.ts';
 import { s3Client, smRuntimeClient, parseS3Uri } from './aws.ts';
 import { waitForNotification, notificationStatus } from './notifications.ts';
 import { importResult } from '../task-outputs.ts';
+import { blobs, readablePath } from '../blob.ts';
+import { MODE } from '../mode.ts';
 import {
   type GenerationProvider,
   type ProviderJob,
@@ -144,7 +146,18 @@ async function cloudTiming(st: { bucket: string; progressKey: string; outputLoca
   };
 }
 
-async function upload(bucket: string, key: string, file: string) {
+/**
+ * An input file as an object of the SageMaker bucket. In the cloud a stored file (an asset: a first / last frame, a
+ * reference) is copied there from media/ server-side, so it is neither downloaded nor uploaded by this process; any
+ * other file (or another bucket) is uploaded, downloaded from the store first when it is not on this disk.
+ */
+async function upload(bucket: string, key: string, stored: string) {
+  let file = stored;
+  if (MODE === 'cloud') {
+    const blobKey = blobs.keyOf(stored);
+    if (blobKey && (await blobs.exportObject?.(blobKey, bucket, key))) return `s3://${bucket}/${key}`;
+    file = await readablePath(stored);
+  }
   await s3Client().send(
     new PutObjectCommand({
       Bucket: bucket,
@@ -176,7 +189,7 @@ async function download(uri: string, dest: string, onProgress?: (done: number, t
 const mb = (n: number) => (n / 1e6).toFixed(1);
 
 /** Build the per-module payload expected by the sagemaker/ runtime; local inputs are uploaded to S3 first. */
-async function buildPayload(job: ProviderJob, bucket: string, prefix: string) {
+export async function buildPayload(job: ProviderJob, bucket: string, prefix: string) {
   const common = {
     task_id: job.jobId,
     model: MODEL[job.module],

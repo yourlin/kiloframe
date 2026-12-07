@@ -13,8 +13,11 @@
 //                   in the repository until someone decides; at most answer.seconds), then Step again
 //         render    Render: answer.renders in parallel on the render Lambda (or Fargate), then Step again
 //         reroll    Reroll: the quality check reset its upstream nodes; answer.layers run again layer by layer (the
-//                   same node loop, without a reroll of its own), then Step again: the check runs on the new result
-//         else      the node is done
+//                   same node loop, without a reroll of its own), then Step again: the check runs on the new result.
+//                   A check inside the loop that re-rolls (or a node whose dependency it reset) answers `deferred`
+//                   and stays pending; back in Step, the outer check answers reroll again with whatever of its
+//                   upstream is pending, so nested re-rolls run iteratively in this one loop
+//         else      the node is done (deferred included)
 //   TaskSucceeded / TaskFailed   lambda:invoke {action: finish}: final status, skipped nodes, the user's notification
 //
 // Every visit of Step gets the answer before it as `previous` (a review's decision or time-out, the render results).
@@ -41,7 +44,7 @@ export type StepEvent =
       token: string;
       /** The answer of the node's previous visit (absent or {status: start} on the first) */
       previous?: PreviousAnswer;
-      /** Inside a quality check's re-roll: a check there cannot re-roll again */
+      /** Inside a quality check's re-roll: a check there re-rolls by deferring to the outer check (no nested loop) */
       nested?: boolean;
     }
   | { action: 'park'; taskId: string; nodeId: string; token: string }
@@ -58,7 +61,7 @@ export interface RenderRequest {
 
 /** Output a Step token is answered with */
 export interface StepAnswer {
-  status: 'succeeded' | 'notified' | 'wait' | 'review' | 'render' | 'reroll';
+  status: 'succeeded' | 'notified' | 'wait' | 'review' | 'render' | 'reroll' | 'deferred';
   invocationStatus?: string;
   /** wait: seconds until the next visit; review: the longest wait for a decision */
   seconds?: number;

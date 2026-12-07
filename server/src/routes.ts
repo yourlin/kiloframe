@@ -157,7 +157,7 @@ import {
 } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
 import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg, statStored } from './media.ts';
-import { readableStored, storeOutput, storeTree } from './task-outputs.ts';
+import { readableStored, readableStoredAsset, storeOutput, storeTree } from './task-outputs.ts';
 
 /** Header of a tool call that waits again on an open dialog (see the cost gate in /api/agent-tools) */
 const APPROVAL_HEADER = 'x-kiloframe-approval';
@@ -973,6 +973,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       comment: typeof b.comment === 'string' ? b.comment.slice(0, 2000) : undefined,
       reviewer: req.user!.username,
     });
+    if (ok === 'decided')
+      return reply.code(409).send({
+        error: ul(
+          req.user,
+          '该节点已有其他人提交了审核决定，本次提交未生效，请刷新查看结果',
+          'Someone else already submitted a decision for this review; yours was not applied. Refresh to see the result',
+        ),
+      });
     if (!ok)
       return reply.code(409).send({
         error: ul(
@@ -2114,10 +2122,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
                   if (st.status === 'succeeded' && st.outputs) out[nid] = st.outputs as Record<string, unknown>;
               return out;
             },
-            // A local file to read (cloud: downloaded from the store). shortcut: only the asset file itself; a 3D asset's
-            // other files next to it (model code, views) are read from this disk, so 3D assets need the local store
-            // until those are downloaded too
-            assetPath: async (aid: string) => readableStored(inProject(await repo.assets.get(aid), p.id)?.file_path),
+            // A local file to read (cloud: downloaded from the store, a 3D asset with the other files of its folder)
+            assetPath: async (aid: string) => readableStoredAsset(inProject(await repo.assets.get(aid), p.id)),
             // 3D assets (save_model3d): files go under this project's asset folder
             assetDir: () => path.join(ASSETS_DIR, p.id, 'model3d', uid()),
             saveAsset: async (x: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) => {
