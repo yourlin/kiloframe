@@ -186,6 +186,17 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.users.setRoleDisabled('nobody', { role: 'user' }), 'not_found');
   });
 
+  test(`${name}: users: setRole needs no other admin (roles owned by an identity provider)`, async () => {
+    for (const u of await r.users.list()) if (u.role === 'admin') await r.users.setRoleDisabled(u.id, { disabled: 1 });
+    const a = await seedUser(r, { role: 'admin' });
+    await r.users.setRole(a, 'user');
+    assert.equal((await r.users.get(a))!.role, 'user', 'the last admin is demoted');
+    await r.users.setRole(a, 'admin');
+    assert.equal((await r.users.get(a))!.role, 'admin');
+    await r.users.setRole('nobody', 'admin');
+    assert.equal(await r.users.get('nobody'), undefined, 'a missing user is not created');
+  });
+
   test(`${name}: sessions`, async () => {
     const u = await seedUser(r);
     for (const h of ['h1', 'h2', 'h3'].map((x) => `${x}-${u}`))
