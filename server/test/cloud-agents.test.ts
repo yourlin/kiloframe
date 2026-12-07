@@ -16,6 +16,15 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-cloudagents-'));
 process.env.MUSE_DATA_DIR = TEST_DATA;
 process.env.KILOFRAME_MODE = 'cloud';
 process.env.KILOFRAME_TABLE = 'test-table'; // never called: the data of this test stays in SQLite
+// Cloud mode signs in through Cognito and needs its settings to register the routes (never called here)
+Object.assign(process.env, {
+  KILOFRAME_COGNITO_CLIENT_SECRET_ARN: 'arn:aws:secretsmanager:xx-test-1:000000000000:secret:test',
+  KILOFRAME_COGNITO_USER_POOL_ID: 'xx-test-1_test',
+  KILOFRAME_COGNITO_CLIENT_ID: 'test-client',
+  KILOFRAME_COGNITO_DOMAIN: 'https://test.auth.example',
+  KILOFRAME_COGNITO_REDIRECT_URI: 'https://studio.example/api/auth/callback',
+  KILOFRAME_COGNITO_LOGOUT_URI: 'https://studio.example/',
+});
 test.after(() => fs.rmSync(TEST_DATA, { recursive: true, force: true }));
 const { run, now } = await import('../src/db.ts');
 const { setRepo, repo } = await import('../src/repo/index.ts');
