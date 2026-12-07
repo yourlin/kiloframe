@@ -24,6 +24,13 @@ export const INTERFACE_ENDPOINT_NAMES = [
 export const FARGATE_RENDER_ENDPOINTS: readonly InterfaceEndpointName[] = ['ecr.api', 'ecr.dkr', 'logs'];
 export type InterfaceEndpointName = (typeof INTERFACE_ENDPOINT_NAMES)[number];
 
+/**
+ * Capacity of the egress domain-list rule group. It cannot change after creation, so it is fixed and the list is
+ * capped instead: each domain is matched for two target types (TLS SNI, HTTP Host).
+ */
+export const EGRESS_RULE_CAPACITY = 1000;
+const MAX_EGRESS_DOMAINS = EGRESS_RULE_CAPACITY / 2;
+
 export interface KiloframeConfig {
   account: string;
   region: string;
@@ -76,7 +83,10 @@ export interface KiloframeConfig {
   wafRateLimit: number;
   /** EventBridge Scheduler expression of the periodic Lambda. */
   scheduleExpression: string;
-  /** Domains NAT egress should be limited to. Recorded only: see README (egress allowlist). */
+  /**
+   * Domains NAT egress is limited to (Network Firewall, TLS SNI / HTTP Host; `.example.com` also matches subdomains).
+   * Empty: no firewall, egress through NAT is open. See README (NAT egress allowlist).
+   */
   egressAllowedDomains: string[];
 }
 
@@ -158,6 +168,15 @@ export function loadConfig(get: Lookup): KiloframeConfig {
       errors.push(`unknown interface endpoint "${e}" (known: ${INTERFACE_ENDPOINT_NAMES.join(', ')})`);
   }
 
+  // Lower-case host names, optionally with a leading "." (that name and every subdomain); no scheme, port, path or "*"
+  const egressAllowedDomains = list(get('egressAllowedDomains')).map((d) => d.toLowerCase());
+  for (const d of egressAllowedDomains) {
+    if (!/^\.?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(d))
+      errors.push(`egressAllowedDomains: "${d}" is not a domain (example.com, or .example.com for it and its subdomains)`);
+  }
+  if (egressAllowedDomains.length > MAX_EGRESS_DOMAINS)
+    errors.push(`egressAllowedDomains has ${egressAllowedDomains.length} entries, at most ${MAX_EGRESS_DOMAINS}`);
+
   const cfg: KiloframeConfig = {
     account: account ?? '',
     region: region ?? '',
@@ -185,7 +204,7 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     maxAzs: int(get, 'maxAzs', 2, 2, 3, errors),
     wafRateLimit: int(get, 'wafRateLimit', 2000, 10, 2_000_000_000, errors),
     scheduleExpression: get('scheduleExpression') ?? 'rate(5 minutes)',
-    egressAllowedDomains: list(get('egressAllowedDomains')),
+    egressAllowedDomains: [...new Set(egressAllowedDomains)],
   };
   if (errors.length) throw new Error('Kiloframe CDK parameters:\n  - ' + errors.join('\n  - '));
   return cfg;

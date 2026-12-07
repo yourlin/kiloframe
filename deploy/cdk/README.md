@@ -10,7 +10,7 @@ directory names an account, Region, domain or certificate: every value is a para
 
 | Part    | Resources                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambda and Fargate render tasks, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`, `ecr.api`, `ecr.dkr`                                                                                                                           |
+| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambda and Fargate render tasks, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`, `ecr.api`, `ecr.dkr`. With `egressAllowedDomains`, a Network Firewall domain allowlist in front of NAT                                         |
 | Data    | DynamoDB single table (`PK`/`SK`, indexes `GSI1`–`GSI3` on `GSI<n>PK`/`GSI<n>SK`, TTL `expiresAt`, on demand, PITR); its resource policy denies data access that does not come through the VPC's DynamoDB gateway endpoint. Main bucket (project media), frontend bucket, outbound bucket for SaaS reference images                                                                                                                                                                                                   |
 | Entry   | CloudFront: `/*` frontend bucket (OAC), `/api/*` VPC origin to the internal ALB (no caching, every viewer header incl. Cookie and Authorization), `/media/*` main bucket (OAC, signed cookies, `nosniff` + `CSP: sandbox`). WAF WebACL (AWS managed rules + per-IP rate limit). Cognito user pool and app client                                                                                                                                                                                                      |
 | Compute | API Lambda (container image, arm64, Lambda Web Adapter), media Lambdas from one image with ffmpeg (upload ingest on S3 → EventBridge, media ops the API calls), notify Lambda (SNS → SQS, for SageMaker async results), scheduled Lambda (EventBridge Scheduler), render Lambda and Fargate render task (ECS cluster) from the render image (isolated subnets, egress to the S3 prefix list and the ECR / logs endpoints only, a role limited to `render/`), task state machine (Step Functions) with its step Lambda |
@@ -52,7 +52,7 @@ that lists them all.
 | `maxAzs`, `natGateways`                    | no                 | Default 2 and 1                                                                                                                                                                                        |
 | `wafRateLimit`                             | no                 | Requests per 5 minutes per IP, default 2000                                                                                                                                                            |
 | `scheduleExpression`                       | no                 | EventBridge Scheduler expression, default `rate(5 minutes)`                                                                                                                                            |
-| `egressAllowedDomains`                     | no                 | Recorded for the egress allowlist (not enforced yet, see below)                                                                                                                                        |
+| `egressAllowedDomains`                     | no                 | Comma-separated domains NAT egress is limited to; set, it adds a Network Firewall (billed hourly, see [NAT egress allowlist](#nat-egress-allowlist)). Default empty: no firewall, egress open          |
 
 ## Deploying (you run these)
 
@@ -207,6 +207,62 @@ group step.
 The table, the main and frontend buckets and the user pool are retained when the stack is deleted; the table also has
 deletion protection.
 
+## NAT egress allowlist
+
+Off by default. With `egressAllowedDomains` empty the stack has no Network Firewall resource and the VPC is exactly
+what it was before this option existed (`test/network-off.snapshot.json` pins it). Set it and the stack adds:
+
+- a `firewall` subnet (`/28`) in each AZ and one AWS Network Firewall per AZ in it (`<stack>-egress-<n>`);
+- routes: private subnet `0.0.0.0/0` → the firewall endpoint of its AZ → firewall subnet `0.0.0.0/0` → NAT → internet
+  gateway. Each public subnet gets a route per private subnet CIDR back to that subnet's firewall endpoint, so the return
+  path passes the same endpoint (the firewall is stateful);
+- one stateful domain-list rule group (`ALLOWLIST`, TLS SNI and HTTP `Host`) under strict rule order, with the policy's
+  default actions `aws:drop_established` + `aws:alert_established`: a connection whose SNI / `Host` is not on the list
+  is dropped, and so is any other protocol leaving through NAT. Alerts go to CloudWatch Logs
+  `/aws/vendedlogs/<stack>-egress/alerts` (kept 30 days).
+
+Not through the firewall: S3 and DynamoDB (gateway endpoint routes are more specific than `0.0.0.0/0`), the interface
+endpoints (VPC-local), and the render subnets (no default route at all). The other subnets keep their CIDRs, so turning
+it on or off only adds or removes resources and retargets the two private default routes in place.
+
+**Entries.** `example.com` matches that name only; `.example.com` matches `example.com` and every subdomain. Lower-case
+host names, no scheme, port, path or `*`; at most 500 (the rule group's capacity is fixed at 1000, two target types per
+domain). Matching uses the name the client sends, not DNS.
+
+**What the code reaches through NAT** (from `server/src`; Bedrock, SageMaker, AgentCore, Secrets Manager, STS, SQS,
+CloudWatch, Step Functions, S3 and DynamoDB use endpoints and need no entry):
+
+| Who                               | Domains                                                                                                          | Needed when                                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Cognito sign-in (API)             | `<cognitoDomainPrefix>.auth.<region>.amazoncognito.com`, `cognito-idp.<region>.amazonaws.com`                    | always (token exchange, JWKS)                                                                |
+| fal.ai (`saas/vendors/fal.ts`)    | `.fal.run` (queue API), `.fal.media` (result files)                                                              | a fal.ai key is configured                                                                   |
+| kie.ai (`saas/vendors/kie.ts`)    | `api.kie.ai`, plus the host of its result links                                                                  | a kie.ai key is configured                                                                   |
+| Kling (`saas/vendors/kling.ts`)   | `api-singapore.klingai.com` (or the key's base URL, e.g. `api-beijing.klingai.com`), `.klingai.com` result files | a Kling key is configured                                                                    |
+| BytePlus ModelArk (`byteplus.ts`) | `ark.ap-southeast.bytepluses.com` (or the key's base URL), `.bytepluses.com` result files                        | a BytePlus key is configured                                                                 |
+| muser (`motion/muser.ts`)         | `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`                            | `music.procedural` runs and the binary is not in the image (downloaded from GitHub Releases) |
+| Link materials (`webpage.ts`)     | whatever site a user adds as a link                                                                              | users add web pages; with the allowlist on, only listed sites can be fetched                 |
+
+SaaS vendors return the result file as a link on a host of their choosing (`saas/index.ts` downloads any `https` link);
+the result hosts above are the ones these vendors use today and may change, and the kie.ai one is not known here. Check
+the alert log for blocked hosts after the first job and add them. Hugging Face is not on the list: model weights are
+pulled by the SageMaker containers, which do not run in this VPC. Motion fonts download from `raw.githubusercontent.com`
+and `github.com` when a scene renders (`motion/render.ts`); rendering runs in the render subnets, which have no NAT route
+either way.
+
+Recommended starting value, for every vendor (drop the ones without a key; replace `<prefix>` and `<region>`):
+
+```
+-c egressAllowedDomains=<prefix>.auth.<region>.amazoncognito.com,cognito-idp.<region>.amazonaws.com,.fal.run,.fal.media,api.kie.ai,api-singapore.klingai.com,.klingai.com,ark.ap-southeast.bytepluses.com,.bytepluses.com,github.com,release-assets.githubusercontent.com,objects.githubusercontent.com
+```
+
+**Cost.** Network Firewall bills per endpoint-hour and per GB processed: in US East (N. Virginia) at the time of writing about
+US$0.395 per endpoint-hour (about US$290 a month per AZ, so about US$580 for the default two AZs) plus US$0.065 per GB,
+and one NAT gateway's hourly and per-GB charges are waived for each firewall endpoint's matching usage. Alert logs are
+billed as CloudWatch Logs ingestion and storage. Check the AWS Network Firewall pricing page for your Region.
+
+**Turning it on / off.** Pass the list (`-c egressAllowedDomains=...` or `KILOFRAME_CDK_EGRESS_ALLOWED_DOMAINS`) and run
+`cdk deploy`; to turn it off, deploy without it. Changing the list updates the rule group in place.
+
 ## Checks without AWS
 
 ```
@@ -220,9 +276,8 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
 - **API Lambda.** Its data is in DynamoDB (shared by every instance). The API image has no ffmpeg: media work (upload ingest, thumbnails, media
   info, posters, frame grabs) runs in the media Lambdas, and the API skips the motion font / muser prefetch.
 
-- **NAT egress allowlist.** Egress through NAT is open. The plan is an AWS Network Firewall between the private subnets
-  and NAT with a stateful domain-list rule group built from `egressAllowedDomains` (Hugging Face, SaaS vendors, web
-  fetch); it needs firewall subnets and per-AZ route changes, so it is left out until it can be tested.
+- **NAT egress allowlist** is off by default (egress through NAT is open) and has not run against a real deployment;
+  see [NAT egress allowlist](#nat-egress-allowlist).
 - **Renders.** A scene that is not cached renders in the render Lambda (render image, 15 minutes, 4096 MB, 4 GiB
   `/tmp`), or, when its render limit does not fit one invocation (`server/src/motion/runner.ts` `routeRender`), in a
   Fargate task from the same image (2 vCPU, 4 GiB, arm64, up to 4 hours): the state machine's Render Map starts it with
@@ -248,6 +303,7 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
   `media/p/<projectId>/exports/` expire when written with the tag `kiloframe:expire=1d` (S3 lifecycle prefixes cannot match
   the middle of a key).
 - **WAF.** `SizeRestrictions_BODY` of the common rule set only counts, so large `/media/*` uploads are not blocked.
-- **Cost.** Each interface endpoint (per Availability Zone), NAT gateway and the WAF bill by the hour; trim
+- **Cost.** Each interface endpoint (per Availability Zone), NAT gateway, the WAF and (when on) each Network Firewall
+  endpoint bill by the hour; trim
   `interfaceEndpoints` for test stacks. `ecr.api` and `ecr.dkr` are there for the Fargate render task only. Fargate
   bills per task second.
