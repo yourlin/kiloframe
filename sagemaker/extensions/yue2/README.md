@@ -15,7 +15,7 @@
 | `tests/`               | `pnpm test:extensions`  | 扩展自己的测试                                                                                             |
 
 ```bash
-python extensions/yue2/deploy_yue2.py --region us-west-2 \
+python extensions/yue2/deploy_yue2.py --region <region> \
   --success-topic-arn <success> --error-topic-arn <error> --autoscale-to-zero
 # 或者：python music/deploy_music.py …（同样的参数）
 ```

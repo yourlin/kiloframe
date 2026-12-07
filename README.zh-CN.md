@@ -25,18 +25,76 @@ Endpoint 由 Studio 帮你部署，空闲时**自动缩到 0**，只在生成时
 内置的只有权重许可证宽松的模型（另有对口型用的 LatentSync，见下表）。权重**不随仓库分发**：部署时从原发布方（主要是 Hugging Face）
 进入**你自己的** AWS 账号——缓存到你的 S3 桶、由 Endpoint 按固定 commit 下载，或者构建进你自己构建的运行时镜像。
 
-| 能力                       | 模型                                                 | 权重许可证                                              |
-| -------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
-| 文生图                     | Z-Image-Turbo、FLUX.2 klein 4B                       | Apache-2.0                                              |
-| 文 / 图生视频              | Wan2.2 A14B（GGUF）                                  | Apache-2.0                                              |
-| 数字人                     | InfiniteTalk + Wan2.1 I2V 14B、chinese-wav2vec2      | Apache-2.0、MIT                                         |
-| 配音 / 声音克隆 / 语音识别 | Qwen3-TTS、Fun-CosyVoice3、Qwen3-ASR + ForcedAligner | Apache-2.0                                              |
-| 歌曲生成                   | ACE-Step 1.5                                         | MIT                                                     |
-| 超分、抠图                 | Real-ESRGAN、SwinIR、SeedVR2、BiRefNet               | BSD-3-Clause、Apache-2.0、MIT                           |
-| 人声 / 伴奏分离            | Mel-Band RoFormer、Demucs v4                         | MIT                                                     |
-| 对口型                     | LatentSync 1.6                                       | CreativeML OpenRAIL++-M（有使用限制，部署前需确认接受） |
+#### Hugging Face 上的权重
 
-每个模型的仓库、许可证、benchmark 和机型建议见 [docs/models.zh-CN.md](docs/models.zh-CN.md)。**你部署的每个模型，都需要你自己确认并遵守其许可证。**
+下表的许可证取自每个 Hugging Face 仓库的 `license` 标签（2026-12-07 核对），以仓库里的许可证文件为准。
+
+| 能力               | 模型                                | Hugging Face 仓库                                                                                     | 许可证                  |
+| ------------------ | ----------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------- |
+| 文生图             | Z-Image Turbo                       | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo)                           | Apache-2.0              |
+| 文生图             | FLUX.2 klein 4B                     | [black-forest-labs/FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)         | Apache-2.0              |
+| 抠图               | BiRefNet（通用）                    | [ZhengPeng7/BiRefNet_dynamic](https://huggingface.co/ZhengPeng7/BiRefNet_dynamic)                     | MIT                     |
+| 抠图               | BiRefNet（人像发丝）                | [ZhengPeng7/BiRefNet_HR-matting](https://huggingface.co/ZhengPeng7/BiRefNet_HR-matting)               | MIT                     |
+| 超分               | SeedVR2 3B（ComfyUI 打包版）        | [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI)                                   | Apache-2.0              |
+| 文生视频           | Wan2.2 T2V-A14B（GGUF）             | [QuantStack/Wan2.2-T2V-A14B-GGUF](https://huggingface.co/QuantStack/Wan2.2-T2V-A14B-GGUF)             | Apache-2.0              |
+| 图生视频           | Wan2.2 I2V-A14B（GGUF）             | [QuantStack/Wan2.2-I2V-A14B-GGUF](https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF)             | Apache-2.0              |
+| 视频（文本编码器） | UMT5-XXL 编码器（GGUF）             | [city96/umt5-xxl-encoder-gguf](https://huggingface.co/city96/umt5-xxl-encoder-gguf)                   | Apache-2.0              |
+| 视频（VAE）        | Wan 2.1 VAE                         | [Comfy-Org/Wan_2.1_ComfyUI_repackaged](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged) ¹ | Apache-2.0              |
+| 对口型             | LatentSync 1.6                      | [ByteDance/LatentSync-1.6](https://huggingface.co/ByteDance/LatentSync-1.6)                           | CreativeML OpenRAIL++-M |
+| 对口型（VAE）      | SD VAE ft-MSE                       | [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse)                         | MIT                     |
+| 配音               | Qwen3-TTS 1.7B CustomVoice          | [Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)   | Apache-2.0              |
+| 声音克隆（兜底）   | Qwen3-TTS 1.7B Base                 | [Qwen/Qwen3-TTS-12Hz-1.7B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base)                 | Apache-2.0              |
+| 声音克隆           | Fun-CosyVoice3 0.5B                 | [FunAudioLLM/Fun-CosyVoice3-0.5B-2512](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512)   | Apache-2.0              |
+| 语音识别           | Qwen3-ASR 1.7B                      | [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)                                     | Apache-2.0              |
+| 字幕时间轴         | Qwen3-ForcedAligner 0.6B            | [Qwen/Qwen3-ForcedAligner-0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B)                 | Apache-2.0              |
+| 人声 / 伴奏分离    | Kim Mel-Band RoFormer               | [KimberleyJSN/melbandroformer](https://huggingface.co/KimberleyJSN/melbandroformer)                   | MIT                     |
+| 数字人             | InfiniteTalk                        | [MeiGen-AI/InfiniteTalk](https://huggingface.co/MeiGen-AI/InfiniteTalk)                               | Apache-2.0              |
+| 数字人（底模）     | Wan2.1 I2V 14B 480P                 | [Wan-AI/Wan2.1-I2V-14B-480P](https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-480P)                       | Apache-2.0              |
+| 数字人（音频编码） | chinese-wav2vec2-base               | [TencentGameMate/chinese-wav2vec2-base](https://huggingface.co/TencentGameMate/chinese-wav2vec2-base) | MIT                     |
+| 歌曲生成           | ACE-Step 1.5（Turbo + 5Hz LM 1.7B） | [ACE-Step/Ace-Step1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) ¹                                 | MIT                     |
+| 歌曲生成           | ACE-Step 1.5 XL-sft                 | [ACE-Step/acestep-v15-xl-sft](https://huggingface.co/ACE-Step/acestep-v15-xl-sft) ¹                   | MIT                     |
+| 歌曲生成           | ACE-Step 5Hz LM 4B                  | [ACE-Step/acestep-5Hz-lm-4B](https://huggingface.co/ACE-Step/acestep-5Hz-lm-4B) ¹                     | MIT                     |
+
+¹ 这些仓库后来改了名，旧名会自动跳转：`Comfy-Org/Wan_2.1_ComfyUI_repackaged` → `Comfy-Org/Wan-2.1`，`ACE-Step/*` → `ACE-Music/*`。
+代码里仍用旧名。
+
+**LatentSync 1.6**（CreativeML OpenRAIL++-M）允许商用，但有使用限制：禁止冒充他人、禁止制造虚假信息、禁止未经同意使用他人肖像。
+部署前请确认接受。
+
+#### 不在 Hugging Face 上的权重
+
+构建运行时镜像时下载，并做 SHA-256 校验。
+
+| 能力                 | 模型                                                                      | 来源                                                                                                     | 许可证       |
+| -------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------ |
+| 超分                 | Real-ESRGAN x4plus、x4plus anime 6B、general v3（含降噪）、anime video v3 | [xinntao/Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases)                          | BSD-3-Clause |
+| 超分                 | SwinIR-L x4（真实场景 GAN）                                               | [JingyunLiang/SwinIR releases](https://github.com/JingyunLiang/SwinIR/releases/tag/v0.0)                 | Apache-2.0   |
+| 人声 / 伴奏分离      | Demucs v4 `htdemucs_ft`                                                   | [facebookresearch/demucs](https://github.com/facebookresearch/demucs)（权重在 `dl.fbaipublicfiles.com`） | MIT          |
+| 对口型（人脸关键点） | MediaPipe Face Landmarker（float16）                                      | [Google MediaPipe 模型](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)           | Apache-2.0   |
+
+#### 许可受限的可选扩展
+
+`sagemaker/extensions/` 另外提供两个模型，它们的许可证**不宽松**。只有你自己部署时才会用到。
+
+| 能力         | 模型       | Hugging Face 仓库                                                                                                                                                                                                            | 许可证                                 |
+| ------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 带音频的视频 | MiniMax-H3 | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3)；GGUF [unsloth/MiniMax-H3-GGUF](https://huggingface.co/unsloth/MiniMax-H3-GGUF)；VAE [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) | MiniMax H3 Community License（非 OSI） |
+| 带人声的歌曲 | YuE2 3B    | [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B)，VAE [m-a-p/YuE2-Vae](https://huggingface.co/m-a-p/YuE2-Vae)                                                                                                           | CC BY-NC 4.0（仅限非商业）             |
+
+- **MiniMax H3 Community License**：只在"排除地区"以外授权。排除地区是**欧盟、英国、韩国和美国**。在这些地区使用、复制或展示模型及其输出都不在授权范围内，使用前请确认你的使用地点和部署位置都在授权范围内。
+  另外，年收入超过 2000 万美元要先取得 MiniMax 书面授权；商业产品界面上要显著标明"MiniMax H3"；还要遵守它的可接受使用政策（禁止军事用途、禁止冒充他人、机器生成内容必须标明等）。
+  它的编码器 Qwen3-VL-32B 是 Apache-2.0。部署前请阅读 [LICENSE](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)。
+- **YuE2**（CC BY-NC 4.0）：仅限非商业使用，并需署名。
+
+#### 托管服务（不涉及权重）
+
+以下按 API 调用，适用各服务商的条款，不是模型许可证：
+
+- **Agent CLI**：Studio 的 Agent（Claude Code、Codex、Gemini CLI、Kiro CLI）以及质检节点里可选的 Agent 评审，用的是你给这些 CLI 配置的语言模型（例如经 Amazon Bedrock 或 Anthropic API 使用 Claude）。Studio 不附带也不指定这些模型。
+- **Amazon Polly**：可选的文字转语音。
+- **外部生成服务**（可选，`server/src/saas/`，使用你自己的 API key）：fal.ai、kie.ai、可灵、BytePlus ModelArk，提供 Seedream、Seedance、可灵 3.0 Omni、GPT Image 2、MiniMax H3、Suno、ElevenLabs 音乐等模型（完整列表见 `server/src/saas/catalog.json`）。
+
+每个模型的 benchmark 和机型建议见 [docs/models.zh-CN.md](docs/models.zh-CN.md)。**你部署的每个模型，都需要你自己确认并遵守其许可证。**
 
 ### 接入自己的模型
 
