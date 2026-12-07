@@ -1,0 +1,153 @@
+/**
+ * Deployment parameters. Nothing here has a built-in account, Region, domain or certificate: every value comes from
+ * CDK context (`-c key=value`, or cdk.context.json) or, failing that, from the environment variable
+ * KILOFRAME_CDK_<KEY_IN_UPPER_SNAKE_CASE> (for example mediaPublicKeyPem -> KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM).
+ */
+
+/** Interface endpoints the private subnets can get, keyed by their service name suffix. */
+export const INTERFACE_ENDPOINT_NAMES = [
+  'sagemaker.api',
+  'sagemaker.runtime',
+  'bedrock-runtime',
+  'bedrock-agentcore',
+  'secretsmanager',
+  'sqs',
+  'sts',
+  'logs',
+  'monitoring',
+  'states',
+] as const;
+export type InterfaceEndpointName = (typeof INTERFACE_ENDPOINT_NAMES)[number];
+
+export interface KiloframeConfig {
+  account: string;
+  region: string;
+  /** Region of the CloudFront-scope WAF WebACL. Unused when webAclArn is given. */
+  wafRegion?: string;
+  /** An existing CloudFront-scope WebACL ARN; when set, no WAF is created. */
+  webAclArn?: string;
+  /** Custom domain for the distribution; needs certificateArn (an ACM certificate CloudFront can use). */
+  domainName?: string;
+  certificateArn?: string;
+  /** Container image of the API (Fastify behind the Lambda Web Adapter), arm64. */
+  apiImageUri: string;
+  /** Container image of the agent for AgentCore Runtime, arm64. The runtime is only declared when it is set. */
+  agentImageUri?: string;
+  /** PEM public key of the CloudFront key pair that signs the /media/* cookies. */
+  mediaPublicKeyPem: string;
+  /** ID of the AWS-managed S3 prefix list in the deployment Region (render subnet egress). */
+  s3PrefixListId: string;
+  /** Cognito Hosted UI domain prefix; no Hosted UI domain when unset. */
+  cognitoDomainPrefix?: string;
+  /** OAuth callback / logout URLs; default https://<distribution domain>/api/auth/callback and / */
+  cognitoCallbackUrls?: string[];
+  cognitoLogoutUrls?: string[];
+  /** Role still allowed to reach the table and the main bucket from outside the VPC (operations). */
+  opsRoleArn?: string;
+  interfaceEndpoints: InterfaceEndpointName[];
+  natGateways: number;
+  /** Explicit Availability Zones; when unset CDK looks them up (read-only) with the deploying credentials. */
+  availabilityZones?: string[];
+  maxAzs: number;
+  /** Requests per 5 minutes per IP before the WAF rate rule blocks. */
+  wafRateLimit: number;
+  /** EventBridge Scheduler expression of the periodic Lambda. */
+  scheduleExpression: string;
+  /** Domains NAT egress should be limited to. Recorded only: see README (egress allowlist). */
+  egressAllowedDomains: string[];
+}
+
+export type Lookup = (key: string) => string | undefined;
+
+const envName = (key: string) => 'KILOFRAME_CDK_' + key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+
+/** Context first, then KILOFRAME_CDK_* environment variables. */
+export function contextLookup(tryGetContext: (key: string) => unknown, env: NodeJS.ProcessEnv = process.env): Lookup {
+  return (key) => {
+    const v = tryGetContext(key) ?? env[envName(key)];
+    if (v == null) return undefined;
+    const s = String(v).trim();
+    return s === '' ? undefined : s;
+  };
+}
+
+const list = (v: string | undefined) =>
+  (v ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+function int(get: Lookup, key: string, dflt: number, min: number, max: number, errors: string[]): number {
+  const raw = get(key);
+  if (raw == null) return dflt;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) errors.push(`${key} must be an integer in [${min}, ${max}], got "${raw}"`);
+  return n;
+}
+
+/** Reads and validates every parameter; throws one error naming everything that is missing or malformed. */
+export function loadConfig(get: Lookup): KiloframeConfig {
+  const errors: string[] = [];
+  const need = (key: string) => {
+    const v = get(key);
+    if (v == null) errors.push(`missing ${key} (context -c ${key}=... or env ${envName(key)})`);
+    return v ?? '';
+  };
+
+  const account = get('account') ?? process.env.CDK_DEFAULT_ACCOUNT;
+  const region = get('region') ?? process.env.CDK_DEFAULT_REGION;
+  if (!account) errors.push(`missing account (context -c account=... or env ${envName('account')})`);
+  else if (!/^\d{12}$/.test(account)) errors.push(`account must be 12 digits`);
+  if (!region) errors.push(`missing region (context -c region=... or env ${envName('region')})`);
+
+  const webAclArn = get('webAclArn');
+  const wafRegion = webAclArn ? undefined : need('wafRegion');
+
+  const domainName = get('domainName');
+  const certificateArn = get('certificateArn');
+  if (!!domainName !== !!certificateArn) errors.push('domainName and certificateArn go together');
+
+  // A PEM passed through a single-line variable may carry literal "\n"
+  const mediaPublicKeyPem = need('mediaPublicKeyPem').replace(/\\n/g, '\n');
+  if (mediaPublicKeyPem && !/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----\s*$/.test(mediaPublicKeyPem)) {
+    errors.push('mediaPublicKeyPem must be a PEM public key (-----BEGIN PUBLIC KEY----- ...)');
+  }
+
+  const s3PrefixListId = need('s3PrefixListId');
+  if (s3PrefixListId && !/^pl-[0-9a-f]+$/.test(s3PrefixListId)) errors.push('s3PrefixListId must look like pl-xxxxxxxx');
+
+  const endpointsRaw = get('interfaceEndpoints');
+  const interfaceEndpoints = (
+    endpointsRaw == null ? [...INTERFACE_ENDPOINT_NAMES] : endpointsRaw === 'none' ? [] : list(endpointsRaw)
+  ) as InterfaceEndpointName[];
+  for (const e of interfaceEndpoints) {
+    if (!INTERFACE_ENDPOINT_NAMES.includes(e))
+      errors.push(`unknown interface endpoint "${e}" (known: ${INTERFACE_ENDPOINT_NAMES.join(', ')})`);
+  }
+
+  const cfg: KiloframeConfig = {
+    account: account ?? '',
+    region: region ?? '',
+    wafRegion,
+    webAclArn,
+    domainName,
+    certificateArn,
+    apiImageUri: need('apiImageUri'),
+    agentImageUri: get('agentImageUri'),
+    mediaPublicKeyPem,
+    s3PrefixListId,
+    cognitoDomainPrefix: get('cognitoDomainPrefix'),
+    cognitoCallbackUrls: get('cognitoCallbackUrls') ? list(get('cognitoCallbackUrls')) : undefined,
+    cognitoLogoutUrls: get('cognitoLogoutUrls') ? list(get('cognitoLogoutUrls')) : undefined,
+    opsRoleArn: get('opsRoleArn'),
+    interfaceEndpoints,
+    natGateways: int(get, 'natGateways', 1, 1, 3, errors),
+    availabilityZones: get('availabilityZones') ? list(get('availabilityZones')) : undefined,
+    maxAzs: int(get, 'maxAzs', 2, 2, 3, errors),
+    wafRateLimit: int(get, 'wafRateLimit', 2000, 10, 2_000_000_000, errors),
+    scheduleExpression: get('scheduleExpression') ?? 'rate(5 minutes)',
+    egressAllowedDomains: list(get('egressAllowedDomains')),
+  };
+  if (errors.length) throw new Error('Kiloframe CDK parameters:\n  - ' + errors.join('\n  - '));
+  return cfg;
+}
