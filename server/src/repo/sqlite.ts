@@ -105,6 +105,7 @@ export class SqliteRepo implements Repo {
       if (r.changes > 0) return 'ok';
       return get('SELECT 1 FROM users WHERE id = ?', id) ? 'last_admin' : 'not_found';
     },
+    setRole: async (id, role) => void run('UPDATE users SET role = ? WHERE id = ?', role, id),
     delete: async (id) => void run('DELETE FROM users WHERE id = ?', id),
   };
 

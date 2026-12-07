@@ -22,7 +22,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { useMe, useModelCatalog, useSystem } from '../lib/hooks';
+import { useCognitoAccounts, useMe, useModelCatalog, useSystem } from '../lib/hooks';
 import { useProject } from '../lib/project';
 import { useStudioEvent } from '../lib/events';
 import { registerStrings, setLanguage } from '../lib/i18n';
@@ -99,6 +99,7 @@ export function AppLayout({ fullBleed = false }: { fullBleed?: boolean }) {
   // Render pages only after the local model config is merged (the deploy wizard and image model dropdown need the full catalog)
   const catalogReady = useModelCatalog(!!me);
   const { data: sys } = useSystem();
+  const cognitoAccounts = useCognitoAccounts();
   const { projectId, projects, setProjectId } = useProject();
   const [pwOpen, setPwOpen] = useState(false);
 
@@ -143,9 +144,10 @@ export function AppLayout({ fullBleed = false }: { fullBleed?: boolean }) {
   const project = projects.find((p) => p.id === projectId);
 
   const logout = async () => {
-    await api('/api/auth/logout', { method: 'POST' });
+    const r = await api<{ ok: true; logoutUrl?: string }>('/api/auth/logout', { method: 'POST' });
     qc.clear();
-    window.location.href = '/';
+    // Cloud: also end the Cognito session (Hosted UI sign-out), which comes back to the studio
+    window.location.href = r.logoutUrl ?? '/';
   };
 
   return (
@@ -241,7 +243,9 @@ export function AppLayout({ fullBleed = false }: { fullBleed?: boolean }) {
                 onClick: () => setAppearance('cinematic'),
               },
               { type: 'divider' as const },
-              { key: 'pw', icon: <KeyOutlined />, label: t('ui.auth.changePassword'), onClick: () => setPwOpen(true) },
+              ...(cognitoAccounts
+                ? []
+                : [{ key: 'pw', icon: <KeyOutlined />, label: t('ui.auth.changePassword'), onClick: () => setPwOpen(true) }]),
               { key: 'out', icon: <LogoutOutlined />, label: t('ui.auth.logout'), onClick: logout },
             ],
           }}
