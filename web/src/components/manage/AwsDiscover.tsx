@@ -84,7 +84,7 @@ export interface Discovery {
 function applyToForm(form: FormInstance, d: Discovery) {
   form.setFieldValue(['aws', 'region'], d.region);
   form.setFieldValue(['aws', 'profile'], d.profile || '');
-  if (d.bucket) form.setFieldValue(['aws', 'bucket'], d.bucket);
+  if (d.bucket && !form.getFieldValue('bucketManaged')) form.setFieldValue(['aws', 'bucket'], d.bucket);
   const n = d.notifications;
   if (n?.queueUrl) {
     form.setFieldValue(['notifications', 'queueUrl'], n.queueUrl);

@@ -28,8 +28,8 @@ test('upload an image and a video: thumbnails, playback over a Range request, do
   await expect(photoThumb).toHaveAttribute('src', /^\/media\/p\//);
   const clipThumb = clip.getByRole('img', { name: 'e2e-clip' });
   await expectImageLoaded(clipThumb);
-  // The poster is made after the upload: until the list is fetched again the card uses the API's thumbnail route
-  await expect(clipThumb).toHaveAttribute('src', /^\/(media\/p\/|api\/assets\/[\w-]+\/thumb)/);
+  // The poster is made before the upload answers, so the new card has the /media URL at once
+  await expect(clipThumb).toHaveAttribute('src', /^\/media\/p\//);
 
   // Downloads keep the uploaded file name
   for (const [card, file] of [

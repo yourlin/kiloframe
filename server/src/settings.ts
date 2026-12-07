@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { defaultProfile, type Capability, type EndpointEntry, type ModuleKind, type ProviderKind } from '@kiloframe/shared';
 import { repo, now } from './repo/index.ts';
+import { MODE, optionalCloudSetting } from './mode.ts';
 
 export interface AgentConfig {
   id: string;
@@ -218,6 +219,9 @@ export function getSettings(): AppSettings {
     }
   }
   s.agents = pinPresetAgents(s.agents);
+  // Cloud: SageMaker reads and writes the main bucket (its results are copied into media/ there, server-side), never
+  // the stored setting; empty when KILOFRAME_BUCKET is missing, so a job fails with "configure the bucket"
+  if (MODE === 'cloud') s.aws.bucket = optionalCloudSetting('BUCKET') ?? '';
   return s;
 }
 const LEGACY_CAPS: Record<string, Capability[]> = { 'video-plus': ['generate', 'upscale'], image: ['generate', 'upscale'] };
@@ -275,6 +279,8 @@ export function publicSettings() {
     setPath(s, p, v ? `${MASK}${v.slice(-4)}` : '');
   }
   s.hfTokenFileDetected = fs.existsSync(path.join(os.homedir(), '.cache', 'huggingface', 'token'));
+  // Cloud: aws.bucket is the deployment's main bucket; the settings page shows it read-only
+  s.bucketManaged = MODE === 'cloud';
   return s;
 }
 
@@ -288,6 +294,8 @@ export function publicSettings() {
  */
 export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   const p = structuredClone(patch) as any;
+  // Cloud: the bucket is not a setting (getSettings), so a sent one (the whole settings form, prepare's result) is dropped
+  if (MODE === 'cloud' && p.aws && typeof p.aws === 'object') delete p.aws.bucket;
   const merged = () => {
     const current = getSettings();
     const q = structuredClone(p);

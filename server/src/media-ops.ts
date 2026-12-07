@@ -6,7 +6,7 @@ import path from 'node:path';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { repo, json } from './repo/index.ts';
 import { readablePath } from './blob.ts';
-import { ensureThumb, setVideoPoster, statStored, storeWritten } from './media.ts';
+import { ensureThumb, setVideoPoster, statStored } from './media.ts';
 import { extractFrame, probeMedia, type FrameAt, type MediaInfo } from './videotools.ts';
 import { optionalCloudSetting } from './mode.ts';
 
@@ -60,7 +60,6 @@ export class DirectMediaOps implements MediaOps {
     if (v.kind !== 'video' || !v.file_path) throw Object.assign(new Error('not a video'), { statusCode: 400 });
     const out = path.join(path.dirname(v.file_path), `frame-${Date.now()}.png`);
     const f = await extractFrame(await readablePath(v.file_path), at, out);
-    await storeWritten(out);
     const { createAsset } = await import('./tasks.ts');
     const id = await createAsset({
       projectId: v.project_id,

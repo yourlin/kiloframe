@@ -47,6 +47,11 @@ export interface BlobStore {
   delete(key: string): Promise<void>;
   /** Every object under a folder prefix (a key ending in '/', e.g. p/<projectId>/workspace/), sorted by key */
   list(prefix: string): Promise<BlobEntry[]>;
+  /**
+   * Copy an object of another prefix of the same bucket under a key without passing it through this process (S3 store
+   * only: a SageMaker async result into media/). False when the store cannot (another bucket): download it instead
+   */
+  importObject?(bucket: string, srcKey: string, key: string): Promise<boolean>;
 }
 
 export type KeyScope = 'p' | 'u' | 'admin';

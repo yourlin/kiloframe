@@ -247,6 +247,9 @@ export class Compute extends Construct {
     this.mediaSigningKey.grantRead(this.api);
     this.mediaOps.grantInvoke(this.api);
     this.api.addEnvironment('KILOFRAME_MEDIA_FUNCTION', this.mediaOps.functionName);
+    // The step makes each output's thumbnail before it answers (tasks.ts createAsset); its image has no ffmpeg either
+    this.mediaOps.grantInvoke(this.step);
+    this.step.addEnvironment('KILOFRAME_MEDIA_FUNCTION', this.mediaOps.functionName);
     this.api.addEnvironment('KILOFRAME_MEDIA_PRIVATE_KEY_SECRET', cfg.mediaPrivateKeySecretName);
     this.api.addEnvironment('KILOFRAME_MEDIA_COOKIE_HOURS', String(cfg.mediaCookieHours));
 

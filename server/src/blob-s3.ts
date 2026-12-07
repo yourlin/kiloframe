@@ -8,6 +8,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -22,7 +23,9 @@ import type { LocalBlobStore } from './blob.ts';
 
 /** The S3 calls this store makes: the SDK client, or a fake in tests */
 export interface S3Like {
-  send(cmd: HeadObjectCommand | GetObjectCommand | PutObjectCommand | DeleteObjectCommand | ListObjectsV2Command): Promise<any>;
+  send(
+    cmd: HeadObjectCommand | GetObjectCommand | PutObjectCommand | DeleteObjectCommand | ListObjectsV2Command | CopyObjectCommand,
+  ): Promise<any>;
 }
 
 /** S3 prefix of every BlobStore key (deploy/cdk: the /media/* behavior maps the URL path onto it) */
@@ -154,6 +157,28 @@ export class S3BlobStore implements BlobStore {
   async delete(key: string) {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: this.objectKey(key) }));
     this.forget(key);
+  }
+
+  /**
+   * Server-side copy of another object of this bucket (a SageMaker async result) under a key: the bytes never pass
+   * through this process and nothing is cached. Content-Type from the key's extension, as for put; false for another bucket.
+   * shortcut: one CopyObject call copies at most 5 GB; generation results are far smaller (switch to UploadPartCopy if not)
+   */
+  async importObject(bucket: string, srcKey: string, key: string) {
+    if (bucket !== this.bucket) return false;
+    const objectKey = this.objectKey(key);
+    await this.client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        Key: objectKey,
+        CopySource: `${this.bucket}/${encodeKey(srcKey)}`,
+        MetadataDirective: 'REPLACE',
+        ContentType: mimeOf(path.extname(key).slice(1)),
+        ...(expiresInADay(key) ? { TaggingDirective: 'REPLACE' as const, Tagging: EXPIRE_TAGGING } : {}),
+      }),
+    );
+    this.forget(key);
+    return true;
   }
 
   async list(prefix: string): Promise<BlobEntry[]> {

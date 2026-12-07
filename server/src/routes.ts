@@ -56,7 +56,8 @@ import { CognitoError, OAUTH_COOKIE, cognitoFromEnv, oauthCookieOptions, type Co
 import { ul, userLang, userIdLang, ll } from './lang.ts';
 import { sseHandler, pollHandler, emit } from './events.ts';
 import { longLivedKeysIn, publicSettings, updateSettings, getSettings, moduleEndpoints } from './settings.ts';
-import { createAsset, createTask, cancelTask, retryTask, taskView, mimeOf } from './tasks.ts';
+import { createAsset, createTask, cancelTask, retryTask, taskJson, taskView, mimeOf } from './tasks.ts';
+import { mediaUrlsFor, mediaUrlsIn } from './media-urls.ts';
 import type { FrameAt } from './videotools.ts';
 import { deleteDirector, directorOf, listDirectors, saveDirector } from './directors.ts';
 import {
@@ -155,7 +156,8 @@ import {
   type JyKind,
 } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
-import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg } from './media.ts';
+import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg, statStored } from './media.ts';
+import { readableStored, storeOutput, storeTree } from './task-outputs.ts';
 
 /** Header of a tool call that waits again on an open dialog (see the cost gate in /api/agent-tools) */
 const APPROVAL_HEADER = 'x-kiloframe-approval';
@@ -178,6 +180,7 @@ const projectView = async (p: ProjectRow) => {
     description: p.description,
     coverColor: p.cover_color,
     coverAssetId: cover?.kind === 'image' ? p.cover_asset_id : null,
+    mediaUrls: cover?.kind === 'image' ? await mediaUrlsFor(p.id, [cover.id]) : {},
     createdAt: p.created_at,
     updatedAt: p.updated_at,
     stats: await repo.projects.stats(p.id),
@@ -204,6 +207,11 @@ const projectOf = async (user: User, table: 'tasks' | 'workflows' | 'assets' | '
   const row = await { tasks: repo.tasks, workflows: repo.workflows, assets: repo.assets, chats: repo.chats }[table].get(id);
   if (!row) throw httpError(404, 'not found');
   return await project(user, row.project_id);
+};
+/** { workflow } with the media URLs of the assets its graph names (input nodes) */
+const workflowJson = async (w: WorkflowRow) => {
+  const workflow = workflowView(w);
+  return { workflow, mediaUrls: await mediaUrlsIn(w.project_id, workflow.graph) };
 };
 const workflowView = (w: WorkflowRow) => ({
   id: w.id,
@@ -791,18 +799,19 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       graph: b.graph ?? tpl?.graph ?? { nodes: [], edges: [] },
     });
     if (tpl?.coverUrl) await repo.workflows.update(id, { cover_url: tpl.coverUrl });
-    return { workflow: workflowView((await repo.workflows.get(id))!) };
+    return workflowJson((await repo.workflows.get(id))!);
   });
   app.get('/api/workflows/:id', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'workflows', (req.params as any).id);
-    return { workflow: workflowView((await repo.workflows.get((req.params as any).id))!) };
+    return workflowJson((await repo.workflows.get((req.params as any).id))!);
   });
   // ---- Film versions: snapshot the graph (+ the film it made) and restore it later ----
   app.get('/api/workflows/:id/versions', { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
-    await projectOf(req.user!, 'workflows', id);
+    const p = await projectOf(req.user!, 'workflows', id);
     const rows = await repo.workflowVersions.list(id, 50);
-    return { versions: rows.map((r) => ({ id: r.id, name: r.name, filmAssetId: r.film_asset_id, createdAt: r.created_at })) };
+    const versions = rows.map((r) => ({ id: r.id, name: r.name, filmAssetId: r.film_asset_id, createdAt: r.created_at }));
+    return { versions, mediaUrls: await mediaUrlsIn(p.id, versions) };
   });
   app.post('/api/workflows/:id/versions', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
@@ -831,7 +840,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     if (!v || v.workflow_id !== id) return reply.code(404).send({ error: 'version not found' });
     await saveWorkflow(p.id, req.user!.id, { id, graph: json(v.graph_json, { nodes: [], edges: [] }) });
     emit({ type: 'workflow', userId: p.owner_id, projectId: p.id, data: { id, source: 'user' } });
-    return { workflow: workflowView((await repo.workflows.get(id))!) };
+    return workflowJson((await repo.workflows.get(id))!);
   });
   app.delete('/api/workflows/:id/versions/:vid', { preHandler: requireUser }, async (req) => {
     const { id, vid } = req.params as { id: string; vid: string };
@@ -851,7 +860,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     // Every (auto)save of a canvas syncs the template saved from it; intermediate states with errors are not synced so the template isn't broken
     if (!issues.length && (await syncTemplateFromWorkflow(req.user!.id, id, w.name, w.graph)))
       emit({ type: 'templates', userId: req.user!.id, data: { id } });
-    return { workflow: w, issues };
+    return { workflow: w, issues, mediaUrls: await mediaUrlsIn(p.id, w.graph) };
   });
   app.delete('/api/workflows/:id', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'workflows', (req.params as any).id);
@@ -909,7 +918,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       limit: Math.min(500, Number(limit) || 200),
     });
     const page = pageOf(rows.map(taskView), offset);
-    return { tasks: page.items, next: page.next };
+    const named = page.items.map((t) => ({ graph: t.graph, nodeStates: t.nodeStates }));
+    return { tasks: page.items, next: page.next, mediaUrls: await mediaUrlsIn(p.id, named) };
   });
   app.post('/api/projects/:pid/generate', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -933,7 +943,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/tasks/:id', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
-    return { task: taskView((await repo.tasks.get((req.params as any).id))!) };
+    return { task: await taskJson((await repo.tasks.get((req.params as any).id))!) };
   });
   app.get('/api/tasks/:id/logs', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
@@ -1376,17 +1386,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     if (!info) return reply.code(404).send({ error: 'no media' });
     return info;
   });
-  // Kept as a fallback: asset JSON carries thumbUrl (/media/...) once the thumbnail exists; this route makes it for older
-  // assets (and before the save-time one is ready) and serves callers that only know an asset id
+  // Kept as a fallback on this machine: asset JSON carries thumbUrl (/media/...) once the thumbnail exists; this route
+  // makes it for older assets. Not in the cloud (fileRouteGone)
   app.get('/api/assets/:id/thumb', { preHandler: requireUser }, async (req, reply) => {
+    if (MODE === 'cloud') return fileRouteGone(reply);
     const id = (req.params as any).id;
     await projectOf(req.user!, 'assets', id);
     try {
       const f = await mediaOps.thumb(id);
       if (!f) return reply.code(404).send({ error: 'no thumbnail for this kind' });
-      // Cloud: the API sends no files; the thumbnail is an S3 object under /media (signed cookies)
-      const key = MODE === 'cloud' ? blobs.keyOf(f) : null;
-      if (key) return reply.header('Cache-Control', 'no-store').redirect(blobs.url(key), 302);
       return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(f));
     } catch (e) {
       return reply
@@ -1658,7 +1666,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const b = (req.body ?? {}) as { assetId?: string; role?: string };
     await projectOf(req.user!, 'assets', String(b.assetId ?? ''));
     const a = (await repo.assets.get(String(b.assetId)))!;
-    if (a.kind !== 'image' || !a.file_path || !fs.existsSync(a.file_path))
+    if (a.kind !== 'image' || !a.file_path || !(await statStored(a.file_path)))
       return reply.code(400).send({ error: ul(req.user, '只能添加图片', 'Only images can be added') });
     const m = json<Record<string, any>>(a.meta_json, {});
     const role = (['main', 'turnaround', 'expressions', 'other'].includes(String(b.role)) ? b.role : 'other') as CharImageRole;
@@ -1672,7 +1680,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     if (!b.assetId) return { character: await setVoiceSample(req.user!.id, (req.params as any).id, null) };
     await projectOf(req.user!, 'assets', String(b.assetId));
     const a = (await repo.assets.get(String(b.assetId)))!;
-    if (a.kind !== 'audio' || !a.file_path || !fs.existsSync(a.file_path))
+    if (a.kind !== 'audio' || !a.file_path || !(await statStored(a.file_path)))
       return reply.code(400).send({ error: ul(req.user, '请选择一段音频', 'Please pick an audio clip') });
     return { character: await setVoiceSample(req.user!.id, (req.params as any).id, a.file_path, String(b.text ?? '')) };
   });
@@ -1928,7 +1936,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           seconds: meta.seconds,
           description: meta.description ?? meta.desc,
         };
-        if (!x.file_path || !fs.existsSync(x.file_path) || !['image', 'video'].includes(x.kind))
+        const src = ['image', 'video'].includes(x.kind) ? await readableStored(x.file_path) : null;
+        if (!src)
           return {
             ...info,
             images: [],
@@ -1940,7 +1949,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           const scale = 'scale=w=1024:h=1024:force_original_aspect_ratio=decrease';
           if (x.kind === 'image') {
             const out = path.join(dir, 'v.jpg');
-            await ffmpeg(['-i', x.file_path, '-vf', scale, '-frames:v', '1', '-q:v', '4', out], 30_000);
+            await ffmpeg(['-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '4', out], 30_000);
             shots.push(out);
           } else {
             const secs = Number(meta.seconds) || 4;
@@ -1948,7 +1957,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
             for (let i = 0; i < n; i++) {
               const at = ((i + 0.5) / n) * secs;
               const out = path.join(dir, `f${i}.jpg`);
-              await ffmpeg(['-ss', at.toFixed(2), '-i', x.file_path, '-vf', scale, '-frames:v', '1', '-q:v', '5', out], 30_000);
+              await ffmpeg(['-ss', at.toFixed(2), '-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '5', out], 30_000);
               if (fs.existsSync(out)) shots.push(out);
             }
           }
@@ -2105,15 +2114,21 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
                   if (st.status === 'succeeded' && st.outputs) out[nid] = st.outputs as Record<string, unknown>;
               return out;
             },
-            assetPath: async (aid: string) => inProject(await repo.assets.get(aid), p.id)?.file_path ?? null,
+            // A local file to read (cloud: downloaded from the store). shortcut: only the asset file itself; a 3D asset's
+            // other files next to it (model code, views) are read from this disk, so 3D assets need the local store
+            // until those are downloaded too
+            assetPath: async (aid: string) => readableStored(inProject(await repo.assets.get(aid), p.id)?.file_path),
             // 3D assets (save_model3d): files go under this project's asset folder
             assetDir: () => path.join(ASSETS_DIR, p.id, 'model3d', uid()),
-            saveAsset: (x: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) =>
-              createAsset({ projectId: p.id, ...x }),
+            saveAsset: async (x: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) => {
+              await storeTree(path.dirname(x.filePath), [x.filePath]); // cloud: the model's other files
+              return createAsset({ projectId: p.id, ...x });
+            },
             updateAsset: async (aid: string, x: { name: string; filePath: string; meta: unknown }) => {
               const row = inProject(await repo.assets.get(aid), p.id);
               if (!row) return;
-              await repo.assets.update(aid, { name: x.name, file_path: x.filePath, size: fs.statSync(x.filePath).size });
+              await storeTree(path.dirname(x.filePath), [x.filePath]);
+              await repo.assets.update(aid, { name: x.name, file_path: x.filePath, size: await storeOutput(x.filePath) });
               await repo.assets.mergeMeta(aid, x.meta as Record<string, unknown>);
               emit({ type: 'asset', projectId: p.id, userId: p.owner_id, data: { id: aid } });
             },
@@ -2187,7 +2202,16 @@ let saasMod: Promise<any> | null = null;
 const saasModule = () =>
   (saasMod ??= fs.existsSync(path.join(import.meta.dirname, 'saas', 'index.ts')) ? import(SAAS_MODULE) : Promise.resolve(null));
 
+/**
+ * Cloud answer of the per-asset file and thumbnail routes: 410 Gone, not a redirect. The API sends no files (and makes
+ * no thumbnails on request): every asset JSON carries its /media/... url / thumbUrl, and JSON that names assets by id
+ * carries `mediaUrls`. A 410 makes a caller that still builds the old URL show up instead of costing an API call per image.
+ */
+const fileRouteGone = (reply: FastifyReply) =>
+  reply.code(410).send({ error: 'gone', hint: 'use the /media URL of the asset JSON (url, thumbUrl) or of mediaUrls' });
+
 async function serveFile(req: FastifyRequest, reply: FastifyReply) {
+  if (MODE === 'cloud') return fileRouteGone(reply);
   const id = (req.params as any).id;
   await projectOf(req.user!, 'assets', id);
   const a = (await repo.assets.get(id))!;
