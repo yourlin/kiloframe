@@ -35,6 +35,7 @@ const MODULE_PREFIX: Record<ModuleKind, string> = {
 import { getSettings, updateSettings, resolveHfToken, moduleEndpoints, endpointsPatch } from './settings.ts';
 import { instanceQuota } from './resources.ts';
 import { emit } from './events.ts';
+import { scheduler } from './scheduler.ts';
 import { smClient } from './providers/aws.ts';
 import { get } from './db.ts';
 
@@ -143,7 +144,7 @@ try {
   /* first run */
 }
 pruneFailedLogs();
-setInterval(pruneFailedLogs, 3600_000).unref();
+scheduler.register('deploy.pruneFailedLogs', 3600_000, pruneFailedLogs);
 const ENDPOINT_RE = /\b((?:kiloframe|muse)-(?:image|video|music|h3|yue2)-\d{8}-\d{6})\b/;
 let lastEmit = 0;
 function push(job: DeployJob, force = false) {

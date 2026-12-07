@@ -51,7 +51,7 @@ import {
   type User,
 } from './auth.ts';
 import { ul, userLang, userIdLang, ll } from './lang.ts';
-import { sseHandler, emit, subscribe } from './events.ts';
+import { sseHandler, pollHandler, emit, subscribe } from './events.ts';
 import { longLivedKeysIn, publicSettings, updateSettings, getSettings, moduleEndpoints } from './settings.ts';
 import { createAsset, createTask, cancelTask, retryTask, taskView, mimeOf, type TaskRow } from './tasks.ts';
 import { extractFrame, probeMedia, type FrameAt } from './videotools.ts';
@@ -127,6 +127,7 @@ import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as B
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
+import { EVENT_TRANSPORT } from './mode.ts';
 import { assetUrls, blobs, parseProjectKey, sendLocalFile, validKey } from './blob.ts';
 import { submitReview } from './human.ts';
 import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';
@@ -622,9 +623,11 @@ export async function registerRoutes(app: FastifyInstance) {
       browserNotifications: s.notifications.browser,
       agents: s.agents.filter((a) => a.enabled).map((a) => ({ id: a.id, name: a.name })),
       defaultAgentId: s.defaultAgentId,
+      eventTransport: EVENT_TRANSPORT,
     };
   });
   app.get('/api/events', { preHandler: requireUser }, sseHandler);
+  app.get('/api/events/poll', { preHandler: requireUser }, pollHandler);
 
   // ---------------- settings (admin) ----------------
   app.get('/api/settings', { preHandler: requireAdmin }, async () => ({ settings: publicSettings() }));
