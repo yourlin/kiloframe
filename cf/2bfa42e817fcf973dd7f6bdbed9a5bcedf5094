@@ -1,0 +1,753 @@
+.dockerignore
+  s_99bc5fba4234b2::t_c4b5d6eb021f48 1-12
+.editorconfig
+  s_99bc5fba4234b2::t_7ac255e659c962 1-15
+.gitignore
+  s_99bc5fba4234b2::t_0de4ee43d4a9a4 1-63
+.gitleaksignore
+  s_99bc5fba4234b2::t_460a263084a645 1-14
+.nvmrc
+  s_99bc5fba4234b2::t_127bcd0a6c0c4e 1
+.prettierignore
+  s_99bc5fba4234b2::t_ea91428211d773 1-10
+.prettierrc.json
+  s_99bc5fba4234b2::t_f45b8aa9a12a1d 1-8
+.vscode/extensions.json
+  s_99bc5fba4234b2::t_ce0d13342dd1b9 1
+.vscode/settings.json
+  s_99bc5fba4234b2::t_8addf8ff2c8852 1-11
+CODE_OF_CONDUCT.md
+  s_99bc5fba4234b2::t_5a3927ce8c6cb7 1-5
+CONTRIBUTING.md
+  s_99bc5fba4234b2::t_d6f4d11a6b457d 1-57
+Dockerfile
+  s_99bc5fba4234b2::t_b25c326f4bf420 1-40
+LICENSE
+  s_99bc5fba4234b2::t_f891f9d3ff0e80 1-16
+NOTICE
+  s_99bc5fba4234b2::t_8c2dbc87e3db39 1
+README.md
+  s_99bc5fba4234b2::t_06bd4f667750e0 1-193
+README.zh-CN.md
+  s_99bc5fba4234b2::t_ea201723883626 1-137
+THIRD-PARTY-LICENSES
+  s_99bc5fba4234b2::t_38489beaa9eb5f 1-786
+compose.yaml
+  s_99bc5fba4234b2::t_65bd91cae2f3ab 1-25
+config/models.example.yaml
+  s_99bc5fba4234b2::t_3a562d3a35a6aa 1-146
+deploy/ec2/kiloframe-ec2.yaml
+  s_99bc5fba4234b2::t_41fae436840162 1-454
+docs/models.md
+  s_99bc5fba4234b2::t_664a3f497b5270 1-278
+docs/models.zh-CN.md
+  s_99bc5fba4234b2::t_12752b5bdd1b04 1-235
+docs/run-modes.md
+  s_99bc5fba4234b2::t_1089d9d2c42b03 1-140
+docs/run-modes.zh-CN.md
+  s_99bc5fba4234b2::t_d477a64d113853 1-115
+eslint.config.js
+  s_99bc5fba4234b2::t_418d245e16e967 1-53
+package.json
+  s_99bc5fba4234b2::t_e548d5b7942765 1-38
+pnpm-lock.yaml
+  s_99bc5fba4234b2::t_80bbd4a4572725 1-7347
+pnpm-workspace.yaml
+  s_99bc5fba4234b2::t_ba5b8995cd2cfd 1-10
+sagemaker/.gitignore
+  s_99bc5fba4234b2::t_c599ff53cc1075 1-4
+sagemaker/README.md
+  s_99bc5fba4234b2::t_9615147cfd1055 1-392
+sagemaker/avatar/Dockerfile
+  s_99bc5fba4234b2::t_79da09021a7f5d 1-62
+sagemaker/avatar/attn_shim.py
+  s_99bc5fba4234b2::t_aceab116c9ca8a 1-104
+sagemaker/avatar/buildspec.yml
+  s_99bc5fba4234b2::t_bbffebadbf660c 1-16
+sagemaker/avatar/constraints/system.txt
+  s_99bc5fba4234b2::t_dc1655e2021b96 1-94
+sagemaker/avatar/runner.py
+  s_99bc5fba4234b2::t_c2b5c56807b4a2 1-181
+sagemaker/avatar/serve.py
+  s_99bc5fba4234b2::t_40b1811bb27d2f 1-75
+sagemaker/cleanup.py
+  s_99bc5fba4234b2::t_c11549cb283beb 1-131
+sagemaker/common/cli_contract.py
+  s_99bc5fba4234b2::t_7204756a57b09f 1-102
+sagemaker/common/deploy_common.py
+  s_99bc5fba4234b2::t_e5a71332a98634 1-626
+sagemaker/common/studio_runtime.py
+  s_99bc5fba4234b2::t_6ce0759b6fd861 1-422
+sagemaker/image/byoc/Dockerfile
+  s_99bc5fba4234b2::t_3c9bcbd6241e6a 1-108
+sagemaker/image/byoc/buildspec.yml
+  s_99bc5fba4234b2::t_1d46f3fd3c89f0 1-18
+sagemaker/image/byoc/constraints/system.txt
+  s_99bc5fba4234b2::t_6ed86736a5c7b8 1-79
+sagemaker/image/byoc/constraints/venv-seedvr2.txt
+  s_99bc5fba4234b2::t_77782927581c5f 1-7
+sagemaker/image/byoc/serve.py
+  s_99bc5fba4234b2::t_ffe6b22ae9de4b 1-103
+sagemaker/image/code/inference.py
+  s_99bc5fba4234b2::t_7146853d89fc4b 1-51
+sagemaker/image/code/requirements.txt
+  s_99bc5fba4234b2::t_9132da210e3e26 1-16
+sagemaker/image/cutout.py
+  s_99bc5fba4234b2::t_6566dde771b8ac 1-153
+sagemaker/image/deploy_image.py
+  s_99bc5fba4234b2::t_2b813869780063 1-140
+sagemaker/image/image_runner.py
+  s_99bc5fba4234b2::t_15f76faf66474e 1-416
+sagemaker/image/local_worker.py
+  s_99bc5fba4234b2::t_7506123289a6e7 1-43
+sagemaker/image/seedvr2.py
+  s_99bc5fba4234b2::t_5953e0125e9039 1-152
+sagemaker/image/upscale.py
+  s_99bc5fba4234b2::t_46a0ea261e956c 1-352
+sagemaker/infra/adopt_endpoint.py
+  s_99bc5fba4234b2::t_8db9bd17460e1c 1-77
+sagemaker/infra/build_image.py
+  s_99bc5fba4234b2::t_d062bd58966c11 1-455
+sagemaker/infra/lock_deps.py
+  s_99bc5fba4234b2::t_83576edc860e96 1-152
+sagemaker/infra/prepare.py
+  s_99bc5fba4234b2::t_200aad79c14503 1-274
+sagemaker/infra/setup_notifications.py
+  s_99bc5fba4234b2::t_2e02af419b1852 1-148
+sagemaker/infra/stage_weights.py
+  s_99bc5fba4234b2::t_497def6cec35c8 1-540
+sagemaker/music/Dockerfile
+  s_99bc5fba4234b2::t_f358b1539554c5 1-54
+sagemaker/music/buildspec.yml
+  s_99bc5fba4234b2::t_3a00e54c986c45 1-18
+sagemaker/music/constraints/system.txt
+  s_99bc5fba4234b2::t_4c2f7196764827 1-78
+sagemaker/music/deploy_music.py
+  s_99bc5fba4234b2::t_6006f22611ffb1 1-178
+sagemaker/music/engines.py
+  s_99bc5fba4234b2::t_2bc43e4e604317 1-265
+sagemaker/music/entrypoint.sh
+  s_99bc5fba4234b2::t_3826506df5574d 1-8
+sagemaker/music/runner.py
+  s_99bc5fba4234b2::t_ac56c73af6dabb 1-221
+sagemaker/music/selftest.py
+  s_99bc5fba4234b2::t_014ec21d1907bc 1-120
+sagemaker/music/serve.py
+  s_99bc5fba4234b2::t_3a6933540edad2 1-129
+sagemaker/pyproject.toml
+  s_99bc5fba4234b2::t_1bc9c37c1d2725 1-12
+sagemaker/tests/test_adopt.py
+  s_99bc5fba4234b2::t_978aed6627d01e 1-111
+sagemaker/tests/test_avatar.py
+  s_99bc5fba4234b2::t_e42554c3634a79 1-94
+sagemaker/tests/test_build_image.py
+  s_99bc5fba4234b2::t_0c7edfdb9ef836 1-327
+sagemaker/tests/test_deploy_fixes.py
+  s_99bc5fba4234b2::t_ac8dc3309a53a9 1-203
+sagemaker/tests/test_hf_token_env.py
+  s_99bc5fba4234b2::t_756391a3a50db2 1-47
+sagemaker/tests/test_image.py
+  s_99bc5fba4234b2::t_67bcce41b1913e 1-265
+sagemaker/tests/test_instance_pools.py
+  s_99bc5fba4234b2::t_9ba840fc950015 1-79
+sagemaker/tests/test_lipsync.py
+  s_99bc5fba4234b2::t_40df569d1582c1 1-112
+sagemaker/tests/test_lock_deps.py
+  s_99bc5fba4234b2::t_54c0e813d72017 1-57
+sagemaker/tests/test_modular.py
+  s_99bc5fba4234b2::t_37b62a9b511654 1-134
+sagemaker/tests/test_music.py
+  s_99bc5fba4234b2::t_5ddd0c13341d42 1-599
+sagemaker/tests/test_oneclick.py
+  s_99bc5fba4234b2::t_8bec7774fee30d 1-599
+sagemaker/tests/test_quant.py
+  s_99bc5fba4234b2::t_ff645ba02e7ef4 1-216
+sagemaker/tests/test_sdcpp.py
+  s_99bc5fba4234b2::t_2de7b96cac437d 1-233
+sagemaker/tests/test_speech.py
+  s_99bc5fba4234b2::t_43cb1e278609b3 1-143
+sagemaker/tests/test_stage_weights.py
+  s_99bc5fba4234b2::t_67a3d2960964b5 1-474
+sagemaker/tests/test_upscale.py
+  s_99bc5fba4234b2::t_1d6d255a35098b 1-166
+sagemaker/tests/test_wan_separate.py
+  s_99bc5fba4234b2::t_894c1a4da94770 1-113
+sagemaker/tests/test_warm.py
+  s_99bc5fba4234b2::t_258e89d15d91e6 1-235
+sagemaker/utils/sns_client.py
+  s_99bc5fba4234b2::t_2f10393cc96e2c 1-66
+sagemaker/video/deploy_video.py
+  s_99bc5fba4234b2::t_c9603b8c071c8e 1-209
+sagemaker/video/sdcpp/Dockerfile
+  s_99bc5fba4234b2::t_6ed0d80b5a80d4 1-218
+sagemaker/video/sdcpp/buildspec.yml
+  s_99bc5fba4234b2::t_40c9a165d79080 1-18
+sagemaker/video/sdcpp/constraints/system.txt
+  s_99bc5fba4234b2::t_fa4db66114df26 1-24
+sagemaker/video/sdcpp/constraints/venv-cosy.txt
+  s_99bc5fba4234b2::t_bf659b844ac7d0 1-53
+sagemaker/video/sdcpp/constraints/venv-seedvr2.txt
+  s_99bc5fba4234b2::t_15cbca7e3f4ce9 1-17
+sagemaker/video/sdcpp/constraints/venv-speech.txt
+  s_99bc5fba4234b2::t_e349b7301c847f 1-18
+sagemaker/video/sdcpp/constraints/venv.txt
+  s_99bc5fba4234b2::t_321550349d09b0 1-116
+sagemaker/video/sdcpp/cosy.py
+  s_99bc5fba4234b2::t_eea63eb993cd0b 1-194
+sagemaker/video/sdcpp/entrypoint.sh
+  s_99bc5fba4234b2::t_d17e92b9387ea3 1-7
+sagemaker/video/sdcpp/lipsync.py
+  s_99bc5fba4234b2::t_ea6c2682d4e3f3 1-297
+sagemaker/video/sdcpp/lipsync_face_detector.py
+  s_99bc5fba4234b2::t_1e184df7932bec 1-100
+sagemaker/video/sdcpp/sd_common.py
+  s_99bc5fba4234b2::t_1b31b9591f0612 1-124
+sagemaker/video/sdcpp/separate.py
+  s_99bc5fba4234b2::t_c4390e212cab30 1-188
+sagemaker/video/sdcpp/serve.py
+  s_99bc5fba4234b2::t_aa04583eda60b8 1-224
+sagemaker/video/sdcpp/speech.py
+  s_99bc5fba4234b2::t_24757aa7582443 1-320
+sagemaker/video/sdcpp/speech_worker.py
+  s_99bc5fba4234b2::t_7b7e9e98b72f4e 1-51
+sagemaker/video/sdcpp/wan_runner.py
+  s_99bc5fba4234b2::t_d77e8e20b1fe19 1-248
+scripts/container-run.sh
+  s_99bc5fba4234b2::t_d5df125fb3607b 1-22
+scripts/quickstart.sh
+  s_99bc5fba4234b2::t_3da767cda1ab5d 1-71
+server/jianying/export_draft.py
+  s_99bc5fba4234b2::t_5ce5f08b62b65f 1-116
+server/package.json
+  s_99bc5fba4234b2::t_710e4350600002 1-49
+server/src/acp/chat.ts
+  s_99bc5fba4234b2::t_c1001dd3371bc4 1-637
+server/src/acp/craft.ts
+  s_99bc5fba4234b2::t_d1f9a9842e28e7 1-55
+server/src/acp/detect.ts
+  s_99bc5fba4234b2::t_2098e96d24db09 1-62
+server/src/acp/manager.ts
+  s_99bc5fba4234b2::t_250b36698824ac 1-319
+server/src/acp/prompts.ts
+  s_99bc5fba4234b2::t_90c85ded1432a8 1-271
+server/src/agentTokens.ts
+  s_99bc5fba4234b2::t_e6dfbc2edb769d 1-73
+server/src/auth.ts
+  s_99bc5fba4234b2::t_5e6a0336cd54ba 1-167
+server/src/characters.ts
+  s_99bc5fba4234b2::t_bfd8c063d362ed 1-176
+server/src/cli/reset-password.ts
+  s_99bc5fba4234b2::t_2aee1e7110ae3a 1-37
+server/src/config.ts
+  s_99bc5fba4234b2::t_75f625bde8ccc0 1-26
+server/src/cost.ts
+  s_99bc5fba4234b2::t_8d04c298686aa8 1-138
+server/src/db.ts
+  s_99bc5fba4234b2::t_9517a0548c0b91 1-178
+server/src/deploy.ts
+  s_99bc5fba4234b2::t_df1d686a3ecc08 1-963
+server/src/directors.ts
+  s_99bc5fba4234b2::t_bad9e4ebfe1a68 1-102
+server/src/events.ts
+  s_99bc5fba4234b2::t_e5189326e9e48d 1-53
+server/src/feedback.ts
+  s_99bc5fba4234b2::t_d7ef09084a0aed 1-163
+server/src/human.ts
+  s_99bc5fba4234b2::t_99f802a8289176 1-416
+server/src/index.ts
+  s_99bc5fba4234b2::t_ba0865b3ccd209 1-84
+server/src/jianying.ts
+  s_99bc5fba4234b2::t_17e5535634fe50 1-241
+server/src/lang.ts
+  s_99bc5fba4234b2::t_15d66d1d9667a5 1-45
+server/src/mcp/bridge.mjs
+  s_99bc5fba4234b2::t_7bd8d99522eb65 1-565
+server/src/media.ts
+  s_99bc5fba4234b2::t_bf39a9a609cef8 1-171
+server/src/models-config.ts
+  s_99bc5fba4234b2::t_c84fc40cf6b5cb 1-168
+server/src/perf.ts
+  s_99bc5fba4234b2::t_9339e0f58c8921 1-309
+server/src/providers/aws.ts
+  s_99bc5fba4234b2::t_64d195632db7e1 1-50
+server/src/providers/discover.ts
+  s_99bc5fba4234b2::t_d4c10f1d51bc86 1-192
+server/src/providers/index.ts
+  s_99bc5fba4234b2::t_5e77e4e0130ed6 1-45
+server/src/providers/mock.ts
+  s_99bc5fba4234b2::t_1e4f28bcb0050c 1-494
+server/src/providers/notifications.ts
+  s_99bc5fba4234b2::t_0e1f520dc8d114 1-106
+server/src/providers/polly.ts
+  s_99bc5fba4234b2::t_56f1220c490bc6 1-88
+server/src/providers/sagemaker.ts
+  s_99bc5fba4234b2::t_25229f9351d9cd 1-612
+server/src/providers/types.ts
+  s_99bc5fba4234b2::t_751a39827fd195 1-127
+server/src/resources.ts
+  s_99bc5fba4234b2::t_16723af85b3870 1-366
+server/src/routes-extra.ts
+  s_99bc5fba4234b2::t_8bf11fdfe73652 1-318
+server/src/routes-ui.ts
+  s_99bc5fba4234b2::t_0d3a928d857456 1-200
+server/src/routes.ts
+  s_99bc5fba4234b2::t_3842e3f2e6da27 1-2233
+server/src/settings.ts
+  s_99bc5fba4234b2::t_bf7ff315a067d7 1-266
+server/src/tasks.ts
+  s_99bc5fba4234b2::t_baa88956e5cc56 1-2124
+server/src/templates.ts
+  s_99bc5fba4234b2::t_f7b855256f371a 1-646
+server/src/usertemplates.ts
+  s_99bc5fba4234b2::t_6f0a46270249d8 1-222
+server/src/videotools.ts
+  s_99bc5fba4234b2::t_0871217caf38cb 1-473
+server/src/webpage.ts
+  s_99bc5fba4234b2::t_60c2dfbd87c75e 1-112
+server/src/workflow-covers.ts
+  s_99bc5fba4234b2::t_5505e08b03812a 1-95
+server/test/agent-pins.test.ts
+  s_99bc5fba4234b2::t_2084d1df00432f 1-53
+server/test/asset-mime.test.ts
+  s_99bc5fba4234b2::t_0031de354ab16a 1-60
+server/test/collab.test.ts
+  s_99bc5fba4234b2::t_5a6702d40c4c2c 1-136
+server/test/cost-gate.test.ts
+  s_99bc5fba4234b2::t_f83f8fc927e222 1-174
+server/test/human.test.ts
+  s_99bc5fba4234b2::t_e398bbc9acea9e 1-236
+server/test/models-config.test.ts
+  s_99bc5fba4234b2::t_54c0447f6cc9dc 1-195
+server/test/network.test.ts
+  s_99bc5fba4234b2::t_1b09bc26153806 1-31
+server/test/refs.test.ts
+  s_99bc5fba4234b2::t_85718d5c7d0285 1-87
+server/test/resources.test.ts
+  s_99bc5fba4234b2::t_e566c5bcc40c22 1-209
+server/test/templates.test.ts
+  s_99bc5fba4234b2::t_e27c578cd07d10 1-115
+server/test/ui.test.ts
+  s_99bc5fba4234b2::t_2fb9eeeec3b9b8 1-149
+server/test/videotools.test.ts
+  s_99bc5fba4234b2::t_83cf9f7782152f 1-160
+server/test/workflow-covers.test.ts
+  s_99bc5fba4234b2::t_a30629b3ed15d2 1-123
+server/test/workflow-versions.test.ts
+  s_99bc5fba4234b2::t_c9a2e4c7fc7c36 1-60
+server/tsconfig.json
+  s_99bc5fba4234b2::t_44039d554378a2 1-5
+shared/index.ts
+  s_99bc5fba4234b2::t_36057a0c1aa2ec 1-3993
+shared/package.json
+  s_99bc5fba4234b2::t_4c3e8596b50ae8 1-8
+shared/workflow-covers.ts
+  s_99bc5fba4234b2::t_bb6903f53b8540 1-26
+tsconfig.base.json
+  s_99bc5fba4234b2::t_974ac2ebb0d579 1-15
+web/index.html
+  s_99bc5fba4234b2::t_a5c636567cbd6c 1-25
+web/package.json
+  s_99bc5fba4234b2::t_f860c1a0daece8 1-42
+web/src/App.tsx
+  s_99bc5fba4234b2::t_723d63f1181a22 1-154
+web/src/components/AssetPicker.tsx
+  s_99bc5fba4234b2::t_cb36b18344c09d 1-114
+web/src/components/Brand.tsx
+  s_99bc5fba4234b2::t_d318d4ae5b220b 1-17
+web/src/components/CapacityBanner.tsx
+  s_99bc5fba4234b2::t_b66a10157e68cb 1-131
+web/src/components/ChangePasswordModal.tsx
+  s_99bc5fba4234b2::t_2a7ee1841b8a94 1-78
+web/src/components/CharacterSelect.tsx
+  s_99bc5fba4234b2::t_15cae46f4e9eb6 1-35
+web/src/components/HoverVideo.tsx
+  s_99bc5fba4234b2::t_5a5e127336ed15 1-32
+web/src/components/InlineTitle.tsx
+  s_99bc5fba4234b2::t_58f73ba3e69b18 1-38
+web/src/components/LanguagePicker.tsx
+  s_99bc5fba4234b2::t_4b1e578373cbd8 1-56
+web/src/components/MediaPreview.tsx
+  s_99bc5fba4234b2::t_3ea7b6dfd8aeb1 1-105
+web/src/components/ModeSwitch.tsx
+  s_99bc5fba4234b2::t_79cfb5a3d0c3e0 1-59
+web/src/components/ModuleIcon.tsx
+  s_99bc5fba4234b2::t_fe7a1c87e2fe0f 1-9
+web/src/components/NotificationBell.tsx
+  s_99bc5fba4234b2::t_4ca637a3a1897a 1-108
+web/src/components/PageElements.tsx
+  s_99bc5fba4234b2::t_cad495a682c3cf 1-50
+web/src/components/PageHead.tsx
+  s_99bc5fba4234b2::t_2965b70d1ce11a 1-38
+web/src/components/ProjectCover.tsx
+  s_99bc5fba4234b2::t_fb7d87f3b8b914 1-26
+web/src/components/RecentCanvases.tsx
+  s_99bc5fba4234b2::t_a4e1d5ccd9707d 1-46
+web/src/components/ResourceDownloads.tsx
+  s_99bc5fba4234b2::t_37db134736ec58 1-95
+web/src/components/ReviewPanel.tsx
+  s_99bc5fba4234b2::t_0abb06ea524bba 1-148
+web/src/components/SafeZone.tsx
+  s_99bc5fba4234b2::t_fa02c5a27bdbb9 1-137
+web/src/components/SongPlayer.tsx
+  s_99bc5fba4234b2::t_7369353f6e8d47 1-128
+web/src/components/StickyAction.tsx
+  s_99bc5fba4234b2::t_d7e65573cb2d28 1-25
+web/src/components/TaskProgressCard.tsx
+  s_99bc5fba4234b2::t_db4261bf66bc55 1-166
+web/src/components/TaskQueueButton.tsx
+  s_99bc5fba4234b2::t_fe1e8facbb2d41 1-46
+web/src/components/ThemeSwitcher.tsx
+  s_99bc5fba4234b2::t_388ba348a0184d 1-33
+web/src/components/WorkflowCoverPicker.tsx
+  s_99bc5fba4234b2::t_c4237b477ab65a 1-154
+web/src/components/assets/AssetBrowser.tsx
+  s_99bc5fba4234b2::t_c06d7edd3a8848 1-215
+web/src/components/assets/FeaturedTemplates.tsx
+  s_99bc5fba4234b2::t_76af99097f4a96 1-201
+web/src/components/assets/FilmVersions.tsx
+  s_99bc5fba4234b2::t_ce857a06263608 1-128
+web/src/components/assets/storyboardModel.ts
+  s_99bc5fba4234b2::t_90d5bdbc845ac0 1-361
+web/src/components/canvas/AddNodeMenu.tsx
+  s_99bc5fba4234b2::t_829aab5dd138d3 1-166
+web/src/components/canvas/AllTools.tsx
+  s_99bc5fba4234b2::t_a35c261b7a492c 1-78
+web/src/components/canvas/BottomBar.tsx
+  s_99bc5fba4234b2::t_65fa8a23a935f3 1-73
+web/src/components/canvas/CanvasDrawers.tsx
+  s_99bc5fba4234b2::t_ed627582edb6fa 1-213
+web/src/components/canvas/CanvasSwitcher.tsx
+  s_99bc5fba4234b2::t_23a40a594a0e8f 1-73
+web/src/components/canvas/CanvasTools.tsx
+  s_99bc5fba4234b2::t_67c86f43a2d97e 1-116
+web/src/components/canvas/FindNode.tsx
+  s_99bc5fba4234b2::t_d80b53a6485398 1-64
+web/src/components/canvas/FloatingPanel.tsx
+  s_99bc5fba4234b2::t_24da3ee5ac76ad 1-109
+web/src/components/canvas/GroupFrame.tsx
+  s_99bc5fba4234b2::t_bf71f631186262 1-37
+web/src/components/canvas/MediaViewer.tsx
+  s_99bc5fba4234b2::t_dd244a5ee2dd37 1-183
+web/src/components/canvas/NodeMode.tsx
+  s_99bc5fba4234b2::t_1f86343005245a 1-64
+web/src/components/canvas/NodePreview.tsx
+  s_99bc5fba4234b2::t_a733578bf31699 1-131
+web/src/components/canvas/SaveTemplate.tsx
+  s_99bc5fba4234b2::t_67543dff3d5709 1-55
+web/src/components/canvas/ShortcutHelp.tsx
+  s_99bc5fba4234b2::t_3f533006320f11 1-25
+web/src/components/canvas/context.ts
+  s_99bc5fba4234b2::t_0565ce321cdab8 1-26
+web/src/components/canvas/groupContext.ts
+  s_99bc5fba4234b2::t_8b9f5bf4b32f7e 1-4
+web/src/components/canvas/media.ts
+  s_99bc5fba4234b2::t_827780a5fbe6fc 1-57
+web/src/components/canvas/ops.ts
+  s_99bc5fba4234b2::t_0c4a08a299227e 1-286
+web/src/components/canvas/prefs.ts
+  s_99bc5fba4234b2::t_f0fe32bc5db5e5 1-56
+web/src/components/canvas/strings.ts
+  s_99bc5fba4234b2::t_6dcc2585d77ab1 1-361
+web/src/components/canvas/tools.ts
+  s_99bc5fba4234b2::t_6a196e4f44acc4 1-97
+web/src/components/canvas/useHistory.ts
+  s_99bc5fba4234b2::t_0617d91dc2fbab 1-77
+web/src/components/chat/AgentDock.tsx
+  s_99bc5fba4234b2::t_b115acfdd7cadf 1-497
+web/src/components/chat/ChatCollab.tsx
+  s_99bc5fba4234b2::t_649631a6c2f732 1-201
+web/src/components/chat/ChatPanel.tsx
+  s_99bc5fba4234b2::t_cb7716f066872c 1-655
+web/src/components/chat/PermissionDialog.tsx
+  s_99bc5fba4234b2::t_43feae6260fe64 1-105
+web/src/components/chat/Readable.tsx
+  s_99bc5fba4234b2::t_f9968804d8b007 1-403
+web/src/components/chat/ScriptSetter.tsx
+  s_99bc5fba4234b2::t_0f2ac4f4fadf6f 1-263
+web/src/components/chat/agentModes.ts
+  s_99bc5fba4234b2::t_2d5218d757cf30 1-287
+web/src/components/chat/chat.css
+  s_99bc5fba4234b2::t_ad664c2e5e1df3 1-204
+web/src/components/chat/options.ts
+  s_99bc5fba4234b2::t_79de36d39f27eb 1-14
+web/src/components/compose/Attachments.tsx
+  s_99bc5fba4234b2::t_2f8a722fa8194f 1-328
+web/src/components/compose/ComposePrefs.tsx
+  s_99bc5fba4234b2::t_5a25b003ab908e 1-524
+web/src/components/compose/Platforms.tsx
+  s_99bc5fba4234b2::t_5fe6b482f4b9a5 1-88
+web/src/components/compose/SlateCard.tsx
+  s_99bc5fba4234b2::t_7ec820a1896a79 1-128
+web/src/components/compose/VisualPref.tsx
+  s_99bc5fba4234b2::t_350f0cb1d7193f 1-256
+web/src/components/compose/WorkflowPick.tsx
+  s_99bc5fba4234b2::t_9da2191021f5c8 1-201
+web/src/components/compose/draft.ts
+  s_99bc5fba4234b2::t_6187d175d6d008 1-600
+web/src/components/compose/materials.ts
+  s_99bc5fba4234b2::t_564c184112ab00 1-243
+web/src/components/compose/musicPlugins.ts
+  s_99bc5fba4234b2::t_c5663058b625c8 1-15
+web/src/components/compose/useAttachments.ts
+  s_99bc5fba4234b2::t_334b6461632b6d 1-271
+web/src/components/flow/GenSourceSelect.tsx
+  s_99bc5fba4234b2::t_5f68fcc5cf887c 1-48
+web/src/components/flow/Inspector.tsx
+  s_99bc5fba4234b2::t_7d0e181049475f 1-113
+web/src/components/flow/NodePalette.tsx
+  s_99bc5fba4234b2::t_a272720991b563 1-97
+web/src/components/flow/ParamField.tsx
+  s_99bc5fba4234b2::t_19f6370a024f03 1-215
+web/src/components/flow/PromptTools.tsx
+  s_99bc5fba4234b2::t_0439ea16cf60b5 1-166
+web/src/components/flow/QuickActions.tsx
+  s_99bc5fba4234b2::t_59a7b14a0d7d91 1-58
+web/src/components/flow/RefText.tsx
+  s_99bc5fba4234b2::t_e882439dc260d0 1-119
+web/src/components/flow/StoryboardActions.tsx
+  s_99bc5fba4234b2::t_68818c750e8c95 1-62
+web/src/components/flow/StudioNode.tsx
+  s_99bc5fba4234b2::t_42adfcfcd36f90 1-239
+web/src/components/flow/VariantSelect.tsx
+  s_99bc5fba4234b2::t_381d59dee250d3 1-77
+web/src/components/flow/contexts.ts
+  s_99bc5fba4234b2::t_fc168d621f579f 1-26
+web/src/components/flow/genSources.ts
+  s_99bc5fba4234b2::t_bbf90a70213da3 1-36
+web/src/components/flow/graph.ts
+  s_99bc5fba4234b2::t_653842bb3e94e0 1-119
+web/src/components/guide/GuideProgress.tsx
+  s_99bc5fba4234b2::t_f89ff2ee3ea6f3 1-340
+web/src/components/guide/Outputs.tsx
+  s_99bc5fba4234b2::t_c9683ca36f9b15 1-129
+web/src/components/guide/StepSummary.tsx
+  s_99bc5fba4234b2::t_17d0dc34471b1b 1-58
+web/src/components/guide/agentSteps.ts
+  s_99bc5fba4234b2::t_777d771fd73488 1-353
+web/src/components/guide/guide.css
+  s_99bc5fba4234b2::t_2fc07a4a6d0175 1-570
+web/src/components/guide/strings.ts
+  s_99bc5fba4234b2::t_5f5d6c9f6504a4 1-186
+web/src/components/manage/AgentsTab.tsx
+  s_99bc5fba4234b2::t_de4fa79c8425d4 1-353
+web/src/components/manage/AudioPlugins.tsx
+  s_99bc5fba4234b2::t_54431fdcb8e8f4 1-328
+web/src/components/manage/AwsDiscover.tsx
+  s_99bc5fba4234b2::t_c2f969a5f06679 1-211
+web/src/components/manage/CloudTab.tsx
+  s_99bc5fba4234b2::t_498da8e82269db 1-199
+web/src/components/manage/DeployWizard.tsx
+  s_99bc5fba4234b2::t_13db08cda05ec1 1-495
+web/src/components/manage/ExternalAgents.tsx
+  s_99bc5fba4234b2::t_07854966f2e1c7 1-241
+web/src/components/manage/ExternalServices.tsx
+  s_99bc5fba4234b2::t_6cf07c20d34b70 1-77
+web/src/components/manage/JobProgress.tsx
+  s_99bc5fba4234b2::t_4af010cd268268 1-215
+web/src/components/manage/ModelCacheTab.tsx
+  s_99bc5fba4234b2::t_588589fb4ff9c2 1-384
+web/src/components/manage/ModelDeploymentPanel.tsx
+  s_99bc5fba4234b2::t_87cc25eb173893 1-622
+web/src/components/manage/SettingsUsers.tsx
+  s_99bc5fba4234b2::t_73b4469f8d3430 1-189
+web/src/components/manage/errors.ts
+  s_99bc5fba4234b2::t_90e2fce9fa98b2 1-8
+web/src/components/manage/saasStatus.ts
+  s_99bc5fba4234b2::t_ff4ee28ec775d1 1-25
+web/src/components/manage/util.ts
+  s_99bc5fba4234b2::t_dad33f711ec1ff 1-22
+web/src/components/module/FramePicker.tsx
+  s_99bc5fba4234b2::t_716b2253bbf0c7 1-134
+web/src/components/module/LyricsEditor.tsx
+  s_99bc5fba4234b2::t_2d748c265fa30b 1-46
+web/src/components/module/ModuleShell.tsx
+  s_99bc5fba4234b2::t_527a362ee0244a 1-161
+web/src/components/module/PromptIdeas.tsx
+  s_99bc5fba4234b2::t_574951e37caaae 1-19
+web/src/components/module/fields.tsx
+  s_99bc5fba4234b2::t_7df6dee34abbed 1-98
+web/src/components/module/utils.ts
+  s_99bc5fba4234b2::t_5d6ae3d39c197b 1-8
+web/src/components/motion/GlbViewer.tsx
+  s_99bc5fba4234b2::t_29a992c5e1c8a8 1-170
+web/src/components/motion/Model3DViewer.tsx
+  s_99bc5fba4234b2::t_fb3a36b56182e9 1-220
+web/src/components/motion/MotionShotEditor.tsx
+  s_99bc5fba4234b2::t_ff7a38daba9bd0 1-85
+web/src/components/motion/MotionStyleSelect.tsx
+  s_99bc5fba4234b2::t_607b88fd1c08e2 1-19
+web/src/components/motion/StylesGallery.tsx
+  s_99bc5fba4234b2::t_1c6594f2d9e51d 1-92
+web/src/components/motion/hooks.ts
+  s_99bc5fba4234b2::t_3c642ce22f0894 1-21
+web/src/components/motion/strings.ts
+  s_99bc5fba4234b2::t_6a88f62b52c971 1-64
+web/src/components/perf/TaskPerf.tsx
+  s_99bc5fba4234b2::t_b9b03ca3f7da73 1-242
+web/src/components/perf/charts.tsx
+  s_99bc5fba4234b2::t_259c0974d449d8 1-210
+web/src/components/task/FilmRevise.tsx
+  s_99bc5fba4234b2::t_f44b05b1054457 1-662
+web/src/components/task/RunDetails.tsx
+  s_99bc5fba4234b2::t_d261413db28a55 1-208
+web/src/components/task/RunSteps.tsx
+  s_99bc5fba4234b2::t_ed130dbc20096e 1-140
+web/src/components/task/TaskStage.tsx
+  s_99bc5fba4234b2::t_3007ff674cfc86 1-193
+web/src/components/task/ThumbPager.tsx
+  s_99bc5fba4234b2::t_e5717becea410b 1-89
+web/src/components/task/taskUtil.ts
+  s_99bc5fba4234b2::t_147c1789d474eb 1-103
+web/src/components/taskStatus.ts
+  s_99bc5fba4234b2::t_9b99da9c0dabe4 1-21
+web/src/components/works/Feedback.tsx
+  s_99bc5fba4234b2::t_ca6617d3827f89 1-311
+web/src/components/works/JianyingExport.tsx
+  s_99bc5fba4234b2::t_933db1d2d96f12 1-340
+web/src/components/works/MuserDesk.tsx
+  s_99bc5fba4234b2::t_9eedce6f47bab9 1-160
+web/src/components/works/Stars.tsx
+  s_99bc5fba4234b2::t_84310f96303ee2 1-88
+web/src/components/works/WorkDetail.tsx
+  s_99bc5fba4234b2::t_65e266c997d1c3 1-1375
+web/src/components/works/ratings.ts
+  s_99bc5fba4234b2::t_ffc70249c73fd6 1-33
+web/src/components/works/strings.ts
+  s_99bc5fba4234b2::t_1322b2d52a93fe 1-228
+web/src/i18n/asyncCreator.ts
+  s_99bc5fba4234b2::t_a2b3c7fedfc194 1-29
+web/src/i18n/chat.ts
+  s_99bc5fba4234b2::t_181da45f6fd4c3 1-129
+web/src/i18n/cloud.ts
+  s_99bc5fba4234b2::t_59c2b9ba99dedf 1-152
+web/src/i18n/cloudManagement.ts
+  s_99bc5fba4234b2::t_612e1e3ba621c5 1-60
+web/src/i18n/design.ts
+  s_99bc5fba4234b2::t_9933615f2092c7 1-142
+web/src/i18n/manage.ts
+  s_99bc5fba4234b2::t_227cafb6871804 1-167
+web/src/i18n/module.ts
+  s_99bc5fba4234b2::t_df6d187f21c916 1-107
+web/src/i18n/refine.ts
+  s_99bc5fba4234b2::t_4533b8179c0d76 1-204
+web/src/i18n/workflow.ts
+  s_99bc5fba4234b2::t_ea856c6b3d5c0b 1-92
+web/src/layout/AppLayout.tsx
+  s_99bc5fba4234b2::t_448de974f9039c 1-286
+web/src/lib/AppearanceProvider.tsx
+  s_99bc5fba4234b2::t_bde6eccf98aec9 1-53
+web/src/lib/api.ts
+  s_99bc5fba4234b2::t_a08f00688fc3ab 1-177
+web/src/lib/appearance.ts
+  s_99bc5fba4234b2::t_432314483a1a39 1-19
+web/src/lib/characters.ts
+  s_99bc5fba4234b2::t_307172a546ad85 1-29
+web/src/lib/cloudManagement.ts
+  s_99bc5fba4234b2::t_3403b353d4bac1 1-58
+web/src/lib/events.ts
+  s_99bc5fba4234b2::t_8b0d37f394dceb 1-74
+web/src/lib/hooks.ts
+  s_99bc5fba4234b2::t_45dfd6a8fd807a 1-120
+web/src/lib/i18n.ts
+  s_99bc5fba4234b2::t_b215b603173a14 1-667
+web/src/lib/legacyStorage.ts
+  s_99bc5fba4234b2::t_d4ef919e123dcf 1-13
+web/src/lib/openOnCanvas.ts
+  s_99bc5fba4234b2::t_0bf77c1f5b19f1 1-24
+web/src/lib/pageScope.ts
+  s_99bc5fba4234b2::t_a52009a860210f 1-5
+web/src/lib/project.tsx
+  s_99bc5fba4234b2::t_e81cafc22b8c15 1-33
+web/src/lib/settingsPatch.ts
+  s_99bc5fba4234b2::t_22e9e13310da4f 1-50
+web/src/lib/taskInput.ts
+  s_99bc5fba4234b2::t_5919f0cce7d5e7 1-127
+web/src/lib/viewPref.ts
+  s_99bc5fba4234b2::t_2e941f4ef30392 1-47
+web/src/main.tsx
+  s_99bc5fba4234b2::t_b6cdf464d53ec1 1-65
+web/src/pages.css
+  s_99bc5fba4234b2::t_ef9a3718adfd10 1-2777
+web/src/pages/Characters.tsx
+  s_99bc5fba4234b2::t_f22168b241de6f 1-331
+web/src/pages/Chat.tsx
+  s_99bc5fba4234b2::t_a9b7a262933898 1-26
+web/src/pages/DeployPage.tsx
+  s_99bc5fba4234b2::t_27fc613dd594e7 1-92
+web/src/pages/GuidePage.tsx
+  s_99bc5fba4234b2::t_0a07525e18ba62 1-251
+web/src/pages/Home.tsx
+  s_99bc5fba4234b2::t_953720423a5e59 1-367
+web/src/pages/ImageModule.tsx
+  s_99bc5fba4234b2::t_9c3bdb695d421a 1-264
+web/src/pages/Library.tsx
+  s_99bc5fba4234b2::t_b5f48ed652bc01 1-391
+web/src/pages/Login.tsx
+  s_99bc5fba4234b2::t_53f7795f448aad 1-79
+web/src/pages/ModelDeployments.tsx
+  s_99bc5fba4234b2::t_80cee42d3f8fd0 1-123
+web/src/pages/MusicModule.tsx
+  s_99bc5fba4234b2::t_b2ec43da8eb892 1-333
+web/src/pages/Perf.tsx
+  s_99bc5fba4234b2::t_80c74c72a05d38 1-197
+web/src/pages/Projects.tsx
+  s_99bc5fba4234b2::t_dd83789953a45e 1-329
+web/src/pages/Settings.tsx
+  s_99bc5fba4234b2::t_b759d3b1d3016c 1-408
+web/src/pages/Storyboard.tsx
+  s_99bc5fba4234b2::t_04aced35aa55cb 1-692
+web/src/pages/VideoModule.tsx
+  s_99bc5fba4234b2::t_4811f1a4b34177 1-298
+web/src/pages/Wizard.tsx
+  s_99bc5fba4234b2::t_123a3d61fa68e0 1-397
+web/src/pages/WorkPage.tsx
+  s_99bc5fba4234b2::t_e973ba02db8e5a 1-17
+web/src/pages/WorkflowEditor.tsx
+  s_99bc5fba4234b2::t_f61a64a478b8f1 1-1418
+web/src/pages/Workflows.tsx
+  s_99bc5fba4234b2::t_20ca0efec9e584 1-280
+web/src/pages/Works.tsx
+  s_99bc5fba4234b2::t_b6a2e5f0785b45 1-595
+web/src/pages/WorksPick.tsx
+  s_99bc5fba4234b2::t_cba94673640630 1-227
+web/src/shell.css
+  s_99bc5fba4234b2::t_1cd9b8c55e3437 1-2521
+web/src/studio.css
+  s_99bc5fba4234b2::t_f6239e19650779 1-1676
+web/src/styles.css
+  s_99bc5fba4234b2::t_06fb5f9b5bde4d 1-2692
+web/src/styles/canvas.css
+  s_99bc5fba4234b2::t_44918f7ced0be8 1-763
+web/src/styles/outside.css
+  s_99bc5fba4234b2::t_e79d4485d2ddbb 1-828
+web/src/theme.ts
+  s_99bc5fba4234b2::t_d828c166a0841f 1-115
+web/src/themes.css
+  s_99bc5fba4234b2::t_07668a76c57048 1-347
+web/tests/appearance.test.ts
+  s_99bc5fba4234b2::t_c94575cfb12e8a 1-65
+web/tests/pageScope.test.ts
+  s_99bc5fba4234b2::t_673cb135a8dbfa 1-46
+web/tests/settingsPatch.test.ts
+  s_99bc5fba4234b2::t_b550510934c32d 1-76
+web/tsconfig.json
+  s_99bc5fba4234b2::t_2e57e815c68d06 1-5
+web/vite.config.ts
+  s_99bc5fba4234b2::t_ee45387ae2bbc5 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cf2bfa42e817fcf973dd7f6bdbed9a5bcedf5094",
+  "prompts": {},
+  "sessions": {
+    "s_99bc5fba4234b2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81eca96e-e3b7-4e01-8a49-d1d940d9d922",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "yourlin <6930286+yourlin@users.noreply.github.com>"
+    }
+  }
+}
