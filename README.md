@@ -145,7 +145,7 @@ Details: [docs/run-modes.md](docs/run-modes.md). Node.js dependencies always ins
 `pnpm-lock.yaml` (`pnpm install --frozen-lockfile`); the version ranges in the `package.json` files only matter when
 the lock file is regenerated.
 
-Requirements for local mode: Node.js 24+ (26 recommended), pnpm 10 (`corepack enable`), Python 3.10+, and AWS
+Requirements for local mode: Node.js 24+ (26 recommended), pnpm 10 (`npm install -g pnpm@10.30.3`; Node.js 25+ no longer ships corepack), Python 3.10+, and AWS
 credentials for deployment; ffmpeg is optional. First login is `admin` / `password`: you must change the password,
 then choose the interface language (English or Chinese) for the UI, the sample project and the templates.
 

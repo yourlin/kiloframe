@@ -6,7 +6,7 @@
 # 127.0.0.1 only. Do not publish it on all interfaces — use an SSH tunnel to reach it from another machine.
 FROM node:26-bookworm-slim AS build
 WORKDIR /app
-RUN corepack enable
+RUN npm install -g pnpm@10.30.3
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY shared/package.json shared/
 COPY server/package.json server/
@@ -21,7 +21,7 @@ FROM node:26-bookworm-slim
 # python3 + venv: one-click deployment scripts (boto3 is installed into data/pyenv on first deploy)
 # ffmpeg: demo-mode placeholders, trimming, composing, frame grabs; git: ACP agents launched through npx
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg git ca-certificates \
-    && apt-get clean && rm -rf /var/lib/apt/lists/* && corepack enable
+    && apt-get clean && rm -rf /var/lib/apt/lists/* && npm install -g pnpm@10.30.3
 WORKDIR /app
 COPY --from=build /app /app
 COPY sagemaker/ sagemaker/

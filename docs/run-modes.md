@@ -26,7 +26,7 @@ scripts/quickstart.sh --dev      # development mode: Vite on http://localhost:51
 scripts/quickstart.sh --check    # only check prerequisites
 ```
 
-Requirements: Node.js 24+ (26 recommended), pnpm 10 (`corepack enable`) and Python 3.10+ (used by the deployment
+Requirements: Node.js 24+ (26 recommended), pnpm 10 (`npm install -g pnpm@10.30.3`; Node.js 25+ no longer ships corepack) and Python 3.10+ (used by the deployment
 scripts; a private virtual environment with boto3 is created on first deployment). ffmpeg is optional (demo-mode
 placeholder videos, trimming, composing). Set `KILOFRAME_PORT` to use another port; this also works in development
 mode, where the Vite dev server proxies `/api` to that port.
