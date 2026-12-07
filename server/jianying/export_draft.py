@@ -5,6 +5,8 @@ The spec mirrors the Studio film: the clips in order on one video track (dissolv
 music on an audio track (volume, start offset, looped to the film length, fade-out), subtitles as editable text.
 Every file is copied into the draft folder by jianying-pro, so the draft does not depend on Studio's data folder.
 Run with jianying-pro's Python (it needs that venv's packages); JY_SKILL_ROOT points at the jianying-pro checkout.
+JY_DRAFTS_ROOT, when set, is the folder to write the draft into instead of JianYing's own drafts folder (a package that
+Studio zips for download).
 """
 import contextlib
 import json
@@ -27,7 +29,8 @@ def build(spec):
     import pyJianYingDraft as draft  # vendored by jianying-pro
 
     us = lambda s: int(round(float(s) * 1_000_000))
-    p = JyProject(spec["name"], width=int(spec["width"]), height=int(spec["height"]), overwrite=False)
+    root = os.environ.get("JY_DRAFTS_ROOT", "").strip() or None
+    p = JyProject(spec["name"], width=int(spec["width"]), height=int(spec["height"]), drafts_root=root, overwrite=False)
     look = spec.get("look") or {}
     track = "VideoTrack"
     # A transition picked from JianYing's library wins over the film's own dissolve
