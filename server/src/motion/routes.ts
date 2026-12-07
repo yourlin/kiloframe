@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { requireAdmin, requireUser } from '../auth.ts';
 import { DATA_DIR } from '../config.ts';
+import { MODE } from '../mode.ts';
 import { renderScene } from './render.ts';
 import { fontDownloads, prefetchFonts } from './fonts.ts';
 import { pruneBundleCache } from './runtime.ts';
@@ -16,6 +17,7 @@ import {
   muserInfo,
   pluginSettings,
   prefetchMuser,
+  projectProblems,
   savePluginSettings,
   scannedPlugins,
   scanPlugins,
@@ -26,6 +28,8 @@ import { createTask } from '../tasks.ts';
 import { emit } from '../events.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
 import { deskStatus, openDesk, stopDesk } from './muser-view.ts';
+import { projectSeconds } from './music.ts';
+import { blobs } from '../blob.ts';
 import { MODEL3D_FILES, modelDirOf } from './model3d-agent.ts';
 
 const CACHE_DIR = path.join(DATA_DIR, 'motion-cache');
@@ -69,16 +73,61 @@ function ownTask(user: { id: string; role?: string }, taskId: string) {
   return p && (p.owner_id === user.id || user.role === 'admin') ? { ...t, owner: p.owner_id } : null;
 }
 
-export function registerMotionRoutes(app: FastifyInstance) {
+type OwnTask = NonNullable<ReturnType<typeof ownTask>>;
+
+/** The procedural-music node of a work and the arrangement file its version was rendered from (next to its audio) */
+function arrangementOf(t: OwnTask) {
+  const graph = JSON.parse(t.graph_json) as WorkflowGraph;
+  const node = graph.nodes.find((n) => n.type === 'music.procedural');
+  if (!node) return { error: 'not a procedural-music work' } as const;
+  const states = JSON.parse(t.node_states_json || '{}') as Record<string, { outputs?: { audio?: { assetId?: string } } }>;
+  const assetId = states[node.id]?.outputs?.audio?.assetId;
+  const a = assetId ? get<{ file_path: string | null }>('SELECT file_path FROM assets WHERE id = ?', assetId) : undefined;
+  const file = a?.file_path ? path.join(path.dirname(a.file_path), 'music.muser.json') : '';
+  if (!file || !fs.existsSync(file)) return { error: 'this version has no arrangement file' } as const;
+  return { graph, node, file };
+}
+
+/** Problems shown when an uploaded project cannot be used: what to change */
+const UPLOAD_HINT =
+  'Replace plugin, SFZ and file-based sounds with built-in muser instruments, or render the song on your own machine and upload the audio as an ordinary asset.';
+
+export interface MotionRouteDeps {
+  /** Starts a run of a workflow graph (tests stub it so no render starts) */
+  createTask?: typeof createTask;
+}
+
+export function registerMotionRoutes(app: FastifyInstance, deps: MotionRouteDeps = {}) {
+  const startTask = deps.createTask ?? createTask;
   // Fonts live outside the source tree: download the catalog in the background at startup
   prefetchFonts();
   pruneBundleCache(true);
 
+  /** The edited arrangement replaces the node's arrangement; the run is the next version of the work */
+  const nextVersion = (
+    t: OwnTask,
+    userId: string,
+    graph: WorkflowGraph,
+    nodeId: string,
+    arrangement: Record<string, unknown>,
+    seconds?: number,
+  ) => {
+    const next: WorkflowGraph = structuredClone(graph);
+    const n = next.nodes.find((x) => x.id === nodeId)!;
+    n.data.params = { ...n.data.params, arrangement: JSON.stringify(arrangement), ...(seconds ? { seconds } : {}) };
+    if (t.workflow_id)
+      run('UPDATE workflows SET graph_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(next), Date.now(), t.workflow_id);
+    const id = startTask({ projectId: t.project_id, graph: next, title: t.title, source: 'workflow', userId, workflowId: t.workflow_id });
+    emit({ type: 'workflow', userId: t.owner, projectId: t.project_id, data: { id: t.workflow_id, source: 'user' } });
+    return id;
+  };
+
   // ---- The muser desk for a procedural-music work: tracks, sounds (VST too), mix, effects; saving makes a new version ----
+  // Not in the cloud (it is a page on this machine's loopback): there the project is downloaded and uploaded instead
   app.get('/api/motion/desk/:taskId', { preHandler: requireUser }, async (req, reply) => {
     const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
-    return deskStatus(t.id);
+    return { ...deskStatus(t.id), cloud: MODE === 'cloud' };
   });
   app.delete('/api/motion/desk/:taskId', { preHandler: requireUser }, async (req, reply) => {
     const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
@@ -90,37 +139,54 @@ export function registerMotionRoutes(app: FastifyInstance) {
     const user = req.user!;
     const t = ownTask(user, (req.params as { taskId: string }).taskId);
     if (!t) return reply.code(404).send({ error: 'not found' });
-    const graph = JSON.parse(t.graph_json) as WorkflowGraph;
-    const node = graph.nodes.find((n) => n.type === 'music.procedural');
-    if (!node) return reply.code(400).send({ error: 'not a procedural-music work' });
-    // The arrangement this version was rendered from (written next to its audio)
-    const states = JSON.parse(t.node_states_json || '{}') as Record<string, { outputs?: { audio?: { assetId?: string } } }>;
-    const assetId = states[node.id]?.outputs?.audio?.assetId;
-    const a = assetId ? get<{ file_path: string | null }>('SELECT file_path FROM assets WHERE id = ?', assetId) : undefined;
-    const projFile = a?.file_path ? path.join(path.dirname(a.file_path), 'music.muser.json') : '';
-    if (!projFile || !fs.existsSync(projFile)) return reply.code(400).send({ error: 'this version has no arrangement file' });
-    const project = JSON.parse(fs.readFileSync(projFile, 'utf8'));
+    if (MODE === 'cloud') return reply.code(400).send({ error: 'desk_unavailable' });
+    const src = arrangementOf(t);
+    if ('error' in src) return reply.code(400).send({ error: src.error });
+    const project = JSON.parse(fs.readFileSync(src.file, 'utf8'));
     try {
-      return await openDesk(t.id, project, (arrangement) => {
-        // The saved arrangement replaces the node's arrangement; the run is the next version of the work
-        const next: WorkflowGraph = structuredClone(graph);
-        const n = next.nodes.find((x) => x.id === node.id)!;
-        n.data.params = { ...n.data.params, arrangement: JSON.stringify(arrangement) };
-        if (t.workflow_id)
-          run('UPDATE workflows SET graph_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(next), Date.now(), t.workflow_id);
-        const id = createTask({
-          projectId: t.project_id,
-          graph: next,
-          title: t.title,
-          source: 'workflow',
-          userId: user.id,
-          workflowId: t.workflow_id,
-        });
-        emit({ type: 'workflow', userId: t.owner, projectId: t.project_id, data: { id: t.workflow_id, source: 'user' } });
-        return id;
-      });
+      return await openDesk(t.id, project, (arrangement) => nextVersion(t, user.id, src.graph, src.node.id, arrangement));
     } catch (e) {
       return reply.code(500).send({ error: (e as Error).message });
+    }
+  });
+
+  // ---- The muser project of a version, to edit with `muser studio` on the user's own machine, and back ----
+  app.get('/api/motion/muser/:taskId', { preHandler: requireUser }, async (req, reply) => {
+    const t = ownTask(req.user!, (req.params as { taskId: string }).taskId);
+    if (!t) return reply.code(404).send({ error: 'not found' });
+    const src = arrangementOf(t);
+    if ('error' in src) return reply.code(400).send({ error: src.error });
+    const key = blobs.keyOf(src.file);
+    if (!key) return reply.code(400).send({ error: 'this version has no arrangement file' });
+    return { name: 'song.muser.json', url: blobs.url(key, { download: 'song.muser.json' }) };
+  });
+  /** Upload an edited song.muser.json ({ text }): checked like make_music (no plugins in the cloud), then the next version */
+  app.post('/api/motion/muser/:taskId', { preHandler: requireUser }, async (req, reply) => {
+    const user = req.user!;
+    const t = ownTask(user, (req.params as { taskId: string }).taskId);
+    if (!t) return reply.code(404).send({ error: 'not found' });
+    const src = arrangementOf(t);
+    if ('error' in src) return reply.code(400).send({ error: src.error });
+    const text = (req.body as { text?: unknown } | null)?.text;
+    if (typeof text !== 'string' || !text.trim())
+      return reply.code(400).send({ error: 'invalid_project', problems: ['the file is empty'] });
+    let project: unknown;
+    try {
+      project = JSON.parse(text);
+    } catch (e) {
+      return reply.code(400).send({ error: 'invalid_project', problems: [`not valid JSON: ${(e as Error).message}`] });
+    }
+    const problems = projectProblems(project);
+    if (problems.length) return reply.code(400).send({ error: 'invalid_project', problems: problems.slice(0, 20), hint: UPLOAD_HINT });
+    const arrangement = project as Record<string, unknown>;
+    // As make_music: as long as the song plays, when its length can be read
+    const natural = projectSeconds(arrangement);
+    const seconds = natural ? Math.min(900, Math.max(6, Math.round(natural))) : undefined;
+    try {
+      return { ok: true, taskId: nextVersion(t, user.id, src.graph, src.node.id, arrangement, seconds) };
+    } catch (e) {
+      const err = e as Error & { statusCode?: number };
+      return reply.code(err.statusCode === 400 ? 400 : 500).send({ error: err.message });
     }
   });
   /** Background resource downloads (fonts), for the progress indicator */

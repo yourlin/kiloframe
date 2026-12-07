@@ -41,6 +41,14 @@ registerStrings({
       narrationNone: '这部片没有旁白配音',
       mute: '静音片段原声（去掉 Studio 的配音，只留配乐）',
       summary: '已选 {{n}} 项剪映素材',
+      exportPack: '下载剪映草稿包',
+      goPack: '生成草稿包',
+      pack: '打包下载：草稿和素材打成一个 zip，拿到装了剪映的电脑上解压',
+      packOnly: '这台服务器上没有剪映，草稿会和素材一起打成 zip 供下载',
+      packed: '已打包剪映草稿「{{name}}」：{{clips}} 段{{music}}{{subs}}{{narr}}，{{size}} MB',
+      unzip:
+        '把 zip 解压到剪映草稿目录（解压出的文件夹就是草稿），然后重新打开剪映：\nmacOS：~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft\nWindows：%LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft\n草稿包在服务器上保留约 1 天',
+      again: '下载草稿包',
     },
   },
   en: {
@@ -85,6 +93,14 @@ registerStrings({
       narrationNone: 'This film has no narration',
       mute: "Mute the clips' own sound (drop the Studio voice-over, keep the music)",
       summary: '{{n}} JianYing items picked',
+      exportPack: 'Download a JianYing draft package',
+      goPack: 'Make the package',
+      pack: 'Download as a package: the draft and its media in one zip, to unzip on a computer with JianYing',
+      packOnly: 'JianYing is not on this server: the draft and its media are packed as a zip to download',
+      packed: 'JianYing draft "{{name}}" packed: {{clips}} clips{{music}}{{subs}}{{narr}}, {{size}} MB',
+      unzip:
+        "Unzip it into JianYing's drafts folder (the unzipped folder is the draft), then reopen JianYing:\nmacOS: ~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft\nWindows: %LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft\nThe package is kept on the server for about a day",
+      again: 'Download the package',
     },
   },
 });
@@ -99,6 +115,10 @@ interface Item {
   cats: string[];
 }
 interface Result {
+  mode?: 'local' | 'package';
+  /** Package: the zip's download URL and size */
+  url?: string;
+  size?: number;
   name: string;
   clips: number;
   subtitles: number;
@@ -203,11 +223,26 @@ function Picker({
   );
 }
 
+/** Whether the export can run here; `local`: JianYing's drafts folder is on the server's machine (else a zip package) */
+function useJianying() {
+  const { data } = useQuery({
+    queryKey: ['jianying'],
+    queryFn: () => api<{ available: boolean; local?: boolean; package?: boolean }>('/api/jianying'),
+    staleTime: 60_000,
+  });
+  return { available: !!data?.available, local: !!data?.local };
+}
+
 /** Whether jianying-pro is installed on this machine (the export is offered only then) */
 export function useJianyingAvailable() {
-  const { data } = useQuery({ queryKey: ['jianying'], queryFn: () => api<{ available: boolean }>('/api/jianying'), staleTime: 60_000 });
-  return !!data?.available;
+  return useJianying().available;
 }
+
+const fetchFile = (url: string) => {
+  const a = document.createElement('a');
+  a.href = url;
+  a.click();
+};
 
 /**
  * A finished video work → a JianYing draft on this machine, dressed with JianYing's own library (shown only when jianying-pro is installed).
@@ -226,7 +261,9 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
   const [look, setLook] = useState<Partial<Record<Kind, { id: string; name: string }>>>({});
   const [narration, setNarration] = useState(true);
   const [mute, setMute] = useState(false);
-  const available = useJianyingAvailable();
+  const { available, local } = useJianying();
+  const [packChoice, setPackChoice] = useState(false);
+  const pack = !local || packChoice;
   if (!available || task.status !== 'succeeded') return null;
   // Captions drawn by the style kit (not soft): the draft cannot have them as text
   const burned = task.graph.nodes.some((n) => n.type === 'motion.scene' && n.data?.params?.caption_mode !== 'soft');
@@ -242,15 +279,18 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
         look: Object.fromEntries(Object.entries(look).map(([k, v]) => [k, v?.id])),
         narration: hasNarration && narration,
         muteVoice: hasNarration && narration && mute,
+        package: pack,
       };
       const r = await api<Result>(`/api/tasks/${task.id}/jianying`, { body });
       setDone(r);
       setOpen(false);
+      if (r.mode === 'package' && r.url) fetchFile(r.url);
       if (controlled)
         notification.success({
           message: t('ui.jy.title'),
           description: [
             doneText(r),
+            r.mode === 'package' ? t('ui.jy.unzip') : '',
             r.vip?.length ? t('ui.jy.vip', { n: r.vip.length }) : '',
             !r.subtitles && burned ? t('ui.jy.burned') : '',
           ]
@@ -266,7 +306,8 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
     }
   };
   const doneText = (r: Result) =>
-    t('ui.jy.done', {
+    t(r.mode === 'package' ? 'ui.jy.packed' : 'ui.jy.done', {
+      size: ((r.size ?? 0) / 1e6).toFixed(1),
       name: r.name,
       clips: r.clips,
       music: r.music ? t('ui.jy.music') : '',
@@ -281,7 +322,7 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
       centered
       width="min(1280px, calc(100vw - 64px))"
       className="kf-jy-modal"
-      okText={t('ui.jy.go')}
+      okText={pack ? t('ui.jy.goPack') : t('ui.jy.go')}
       okButtonProps={{ loading: busy, icon: <ScissorOutlined /> }}
       onOk={() => void run()}
       destroyOnHidden
@@ -317,17 +358,41 @@ export function JianyingExport({ task, open: openProp, onClose }: { task: Task; 
         )}
         {picked > 0 && <span className="kf-jy-count">{t('ui.jy.summary', { n: picked })}</span>}
       </div>
+      <div className="kf-jy-sound">
+        {local ? (
+          <label>
+            <Switch size="small" checked={packChoice} onChange={setPackChoice} /> {t('ui.jy.pack')}
+          </label>
+        ) : (
+          <Typography.Text type="secondary">{t('ui.jy.packOnly')}</Typography.Text>
+        )}
+      </div>
+      {pack && (
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, whiteSpace: 'pre-line', marginTop: 8 }}>
+          {t('ui.jy.unzip')}
+        </Typography.Paragraph>
+      )}
     </Modal>
   );
   if (controlled) return dialog;
   return (
     <div className="kf-jy">
       <Button icon={<ScissorOutlined />} loading={busy} onClick={() => setOpen(true)}>
-        {busy ? t('ui.jy.exporting') : t('ui.jy.export')}
+        {busy ? t('ui.jy.exporting') : local ? t('ui.jy.export') : t('ui.jy.exportPack')}
       </Button>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {done ? doneText(done) : t('ui.jy.hint')}
       </Typography.Text>
+      {done?.mode === 'package' && done.url && (
+        <>
+          <Button size="small" type="link" onClick={() => fetchFile(done.url!)}>
+            {t('ui.jy.again')}
+          </Button>
+          <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'pre-line' }}>
+            {t('ui.jy.unzip')}
+          </Typography.Text>
+        </>
+      )}
       {!!done?.vip?.length && (
         <Typography.Text type="warning" style={{ fontSize: 12 }}>
           {t('ui.jy.vip', { n: done.vip.length })}

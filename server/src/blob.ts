@@ -23,6 +23,8 @@ export interface BlobStore {
   localPath(key: string): string;
   exists(key: string): boolean;
   stat(key: string): BlobStat | null;
+  /** Store a local file under a key (the file is moved; replaces an object with the same key) */
+  put(key: string, file: string): void;
 }
 
 /** A project key and the rest of it, or null for keys that are not project files */
@@ -71,6 +73,18 @@ export class LocalBlobStore implements BlobStore {
       return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null;
     } catch {
       return null;
+    }
+  }
+
+  put(key: string, file: string): void {
+    const dest = this.localPath(key);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    try {
+      fs.renameSync(file, dest);
+    } catch {
+      // Another file system (tmp elsewhere): copy, then drop the source
+      fs.copyFileSync(file, dest);
+      fs.rmSync(file, { force: true });
     }
   }
 }

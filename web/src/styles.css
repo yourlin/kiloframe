@@ -2710,6 +2710,7 @@ textarea.manuscript-text.mono {
 }
 .kf-desk-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-left: auto;
 }
