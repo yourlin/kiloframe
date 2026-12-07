@@ -24,7 +24,7 @@ scripts/quickstart.sh --dev      # 开发模式：Vite http://localhost:5173（�
 scripts/quickstart.sh --check    # 只检查环境
 ```
 
-需要 Node.js 24+（推荐 26）、pnpm 10（`corepack enable`）、Python 3.10+（部署脚本使用；第一次部署时会创建一个装好 boto3 的私有虚拟环境）；
+需要 Node.js 24+（推荐 26）、pnpm 10（`npm install -g pnpm@10.30.3`；Node.js 25 起不再自带 corepack）、Python 3.10+（部署脚本使用；第一次部署时会创建一个装好 boto3 的私有虚拟环境）；
 ffmpeg 可选（演示模式的占位视频、裁剪、合成）。用 `KILOFRAME_PORT` 可以换端口；开发模式下同样有效，Vite 开发服务器会把 `/api` 代理到这个端口。
 
 没有 AWS 凭证时以演示模式启动。有凭证后（`aws configure`、AWS IAM Identity Center 或环境变量），在「设置 → AWS 与基础资源」准备基础资源，

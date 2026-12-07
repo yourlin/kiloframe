@@ -118,7 +118,7 @@ Endpoint 由 Studio 帮你部署，空闲时**自动缩到 0**，只在生成时
 
 详见 [docs/run-modes.zh-CN.md](docs/run-modes.zh-CN.md)。Node.js 依赖始终按提交的 `pnpm-lock.yaml` 安装（`pnpm install --frozen-lockfile`），各 `package.json` 里的版本范围只在重新生成锁文件时才起作用。
 
-本地运行需要 Node.js 24+（推荐 26）、pnpm 10（`corepack enable`）、Python 3.10+，部署模型需要 AWS 凭证；ffmpeg 可选。
+本地运行需要 Node.js 24+（推荐 26）、pnpm 10（`npm install -g pnpm@10.30.3`；Node.js 25 起不再自带 corepack）、Python 3.10+，部署模型需要 AWS 凭证；ffmpeg 可选。
 首次登录 `admin` / `password`：系统会要求你修改密码，然后选择界面语言（中文或英文），界面、示例项目和模板都会使用这个语言。
 
 没有 AWS 凭证时以**演示模式**运行（生成占位作品），可以先体验完整流程。有凭证后，在「设置 → AWS 与基础资源」一键配置 S3 桶、

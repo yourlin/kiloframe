@@ -36,7 +36,7 @@ fi
 if ! command -v pnpm >/dev/null 2>&1 && command -v corepack >/dev/null 2>&1; then
   corepack enable >/dev/null 2>&1 || true
 fi
-if command -v pnpm >/dev/null 2>&1; then ok "pnpm $(pnpm -v)"; else fail "pnpm not found — run: corepack enable  (or npm i -g pnpm@10)"; fi
+if command -v pnpm >/dev/null 2>&1; then ok "pnpm $(pnpm -v)"; else fail "pnpm not found — run: npm install -g pnpm@10.30.3  (Node.js 25+ no longer ships corepack)"; fi
 # Python 3.10+ for the deployment scripts (a private venv with boto3 is created on first deploy)
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
   ok "Python $(python3 -c 'import platform; print(platform.python_version())')"
