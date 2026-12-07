@@ -120,6 +120,17 @@ Cognito 会把临时密码发到邮箱；打开 Studio 点「登录」，在 Hos
 
 删除 stack 时保留表、主桶、前端桶和用户池；表还开了删除保护。
 
+## 复用已有的 SageMaker Endpoint
+
+本机 studio 已经部署过的 Endpoint（设置 → 部署页）可以同时给云上 studio 用，模型权重和 GPU 实例不用付两份钱。云上 studio 的任务输入、输出和进度都走自己的主桶；Endpoint 照旧把异步响应写到它自己的 `S3OutputPath`，并通知它自己的 topic。用四个选填参数把两边接起来：
+
+- `sagemakerRoleArns`：Endpoint 模型的执行角色，逗号分隔。它们可以从 VPC 外读写主桶里 `sagemakerPrefixes` 下的对象，主桶其他内容都碰不到。
+- `sagemakerPrefixes`：这些任务的顶层前缀，默认 `image,video,music`（studio 设置里各模块的前缀）；不能是 `media`、`render`、`exports`、`spill`。
+- `sagemakerOutputBuckets`：Endpoint 的 `S3OutputPath` / `S3FailurePath` 所在桶，逗号分隔；step、media step、API 和定时 Lambda 获得这些桶的 `s3:GetObject`。
+- `inferenceTopicArns`：Endpoint 异步通知的 SNS topic，逗号分隔；stack 的通知队列会订阅它们。不是云上 studio 提交的任务找不到 task token，通知直接丢弃。
+
+执行角色在别的账号时，它自己的 IAM 策略也要允许主桶这些前缀的 `s3:GetObject` / `s3:PutObject`；同账号时桶策略就够了。部署完后，在云上 studio 的设置页像本机一样填 Endpoint 名字。定时缩容看的是 Endpoint 的 CloudWatch 积压量，所有调用方的任务都算在内，所以不会把本机正在用的 Endpoint 缩到 0。
+
 ## NAT 出站域名白名单
 
 默认不开。`egressAllowedDomains` 为空时 stack 里没有任何 Network Firewall 资源，VPC 和加这个选项之前完全一样（`test/network-off.snapshot.json` 锁定）。设了之后 stack 增加：

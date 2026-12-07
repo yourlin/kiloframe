@@ -74,6 +74,17 @@ export interface KiloframeConfig {
   cognitoLogoutUrls?: string[];
   /** Role still allowed to reach the table and the main bucket from outside the VPC (operations). */
   opsRoleArn?: string;
+  /**
+   * Reusing SageMaker async Endpoints made outside this stack (README "Reusing existing SageMaker Endpoints").
+   * sagemakerRoleArns: their execution roles; they may read and write sagemakerPrefixes of the main bucket (job
+   * inputs, outputs, progress) from outside the VPC. sagemakerOutputBuckets: buckets of their S3OutputPath /
+   * S3FailurePath, which the task Lambdas read. inferenceTopicArns: their async success / error topics, subscribed to
+   * the stack's notification queue next to its own topic.
+   */
+  sagemakerRoleArns: string[];
+  sagemakerPrefixes: string[];
+  sagemakerOutputBuckets: string[];
+  inferenceTopicArns: string[];
   interfaceEndpoints: InterfaceEndpointName[];
   natGateways: number;
   /** Explicit Availability Zones; when unset CDK looks them up (read-only) with the deploying credentials. */
@@ -177,6 +188,21 @@ export function loadConfig(get: Lookup): KiloframeConfig {
   if (egressAllowedDomains.length > MAX_EGRESS_DOMAINS)
     errors.push(`egressAllowedDomains has ${egressAllowedDomains.length} entries, at most ${MAX_EGRESS_DOMAINS}`);
 
+  const sagemakerRoleArns = list(get('sagemakerRoleArns'));
+  for (const a of sagemakerRoleArns)
+    if (!/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]+$/.test(a)) errors.push(`sagemakerRoleArns: "${a}" is not an IAM role ARN`);
+  // Top-level key prefixes the Endpoints use (settings.ts module prefixes); never the studio's own areas
+  const sagemakerPrefixes = get('sagemakerPrefixes') ? list(get('sagemakerPrefixes')) : ['image', 'video', 'music'];
+  for (const p of sagemakerPrefixes)
+    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(p) || ['media', 'render', 'exports', 'spill'].includes(p))
+      errors.push(`sagemakerPrefixes: "${p}" must be one top-level name and not media, render, exports or spill`);
+  const sagemakerOutputBuckets = list(get('sagemakerOutputBuckets'));
+  for (const b of sagemakerOutputBuckets)
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(b)) errors.push(`sagemakerOutputBuckets: "${b}" is not a bucket name`);
+  const inferenceTopicArns = list(get('inferenceTopicArns'));
+  for (const t of inferenceTopicArns)
+    if (!/^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[\w-]+$/.test(t)) errors.push(`inferenceTopicArns: "${t}" is not an SNS topic ARN`);
+
   const cfg: KiloframeConfig = {
     account: account ?? '',
     region: region ?? '',
@@ -198,6 +224,10 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     cognitoCallbackUrls: get('cognitoCallbackUrls') ? list(get('cognitoCallbackUrls')) : undefined,
     cognitoLogoutUrls: get('cognitoLogoutUrls') ? list(get('cognitoLogoutUrls')) : undefined,
     opsRoleArn: get('opsRoleArn'),
+    sagemakerRoleArns,
+    sagemakerPrefixes,
+    sagemakerOutputBuckets,
+    inferenceTopicArns,
     interfaceEndpoints,
     natGateways: int(get, 'natGateways', 1, 1, 3, errors),
     availabilityZones: get('availabilityZones') ? list(get('availabilityZones')) : undefined,

@@ -127,6 +127,31 @@ export class Data extends Construct {
       StringNotEqualsIfExists: { 'aws:SourceArn': distributionArn },
     };
     if (this.cfg.opsRoleArn) conditions.ArnNotEquals = { 'aws:PrincipalArn': this.cfg.opsRoleArn };
+    const sm = this.cfg.sagemakerRoleArns;
+    if (sm.length) {
+      // External SageMaker Endpoints (not in this VPC) read job inputs and write outputs / progress under their prefixes:
+      // the deny below does not cover those prefixes for those roles, and they get nothing else of the bucket
+      const smObjects = this.cfg.sagemakerPrefixes.map((p) => this.mainBucket.arnForObjects(`${p}/*`));
+      this.mainBucket.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: 'SageMakerEndpointsObjects',
+          principals: sm.map((a) => new iam.ArnPrincipal(a)),
+          actions: ['s3:GetObject', 's3:PutObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts'],
+          resources: smObjects,
+        }),
+      );
+      this.mainBucket.addToResourcePolicy(
+        new iam.PolicyStatement({
+          sid: 'DenySageMakerRolesOutsidePrefixes',
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: BUCKET_DATA_ACTIONS,
+          notResources: smObjects,
+          conditions: { ArnEquals: { 'aws:PrincipalArn': sm } },
+        }),
+      );
+      conditions.ArnNotEquals = { 'aws:PrincipalArn': [...(this.cfg.opsRoleArn ? [this.cfg.opsRoleArn] : []), ...sm] };
+    }
     this.mainBucket.addToResourcePolicy(
       new iam.PolicyStatement({
         sid: 'DenyOutsideVpcEndpointAndCloudFront',
