@@ -238,3 +238,14 @@ export interface AgentControlRow {
   body_json: string;
   created_at: number;
 }
+
+/** A Step Functions task token waiting on a SageMaker async inference (cloud task steps; see server/src/sfn) */
+export interface TaskCallbackRow {
+  inference_id: string;
+  task_id: string;
+  node_id: string;
+  token: string;
+  created_at: number;
+  /** After this the row is dropped (DynamoDB TTL; SQLite ignores and prunes it) */
+  expires_at: number;
+}

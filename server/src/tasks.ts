@@ -34,6 +34,7 @@ import {
 } from '@kiloframe/shared';
 import { repo, now, uid, json, inProject } from './repo/index.ts';
 import { emit } from './events.ts';
+import { optionalCloudSetting } from './mode.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { ASSETS_DIR } from './config.ts';
 import { thumbOnSave } from './media.ts';
@@ -54,6 +55,7 @@ import {
 } from './videotools.ts';
 import {
   CancelledError,
+  DetachedError,
   RerouteError,
   ResubmitError,
   type LocalCondition,
@@ -148,7 +150,8 @@ const projectOfTask = async (taskId: string) => {
   return pid;
 };
 
-async function emitTask(id: string) {
+/** Push the task's current row to its project's viewers */
+export async function emitTask(id: string) {
   const t = await repo.tasks.get(id);
   if (t) emit({ type: 'task', projectId: t.project_id, userId: await ownerOf(t.project_id), data: taskView(t) });
 }
@@ -231,13 +234,58 @@ export async function createTask(opts: {
     batch_id: opts.batchId ?? null,
   });
   await emitTask(id);
-  schedule();
+  await (await taskRunner()).start(id);
   return id;
 }
 
-// ---------------- Scheduling ----------------
+// ---------------- Task runner ----------------
+/**
+ * Runs the tasks createTask queued. On this machine (the default) the in-process scheduler below: up to
+ * maxConcurrentTasks run at once, each node an executor call in this process. In the cloud (KILOFRAME_MODE=cloud with
+ * KILOFRAME_STATE_MACHINE) one Step Functions execution per run, each node a step Lambda (./sfn/runner.ts). Both run
+ * a node through the same executeNode.
+ */
+export interface TaskRunner {
+  /** A queued task was written: run it */
+  start(taskId: string): Promise<void>;
+  /** Stop a queued or running task; false when there is no such task */
+  cancel(taskId: string): Promise<boolean>;
+  /** Run a finished task again, keeping the nodes that succeeded; false when it is active (or gone) */
+  retry(taskId: string): Promise<boolean>;
+  /** Startup: pick up the tasks a previous process left running */
+  recover(): Promise<void>;
+}
+
+/** Step Functions state machine of the cloud task runner (cloud mode only) */
+export const stateMachineArn = (env: NodeJS.ProcessEnv = process.env) => optionalCloudSetting('STATE_MACHINE', env);
+
+let runner: Promise<TaskRunner> | null = null;
+export function taskRunner(): Promise<TaskRunner> {
+  runner ??= (async () => {
+    const arn = stateMachineArn();
+    if (!arn) return localTaskRunner;
+    // Loaded only in the cloud: the local studio never pulls in the Step Functions client
+    const { createSfnTaskRunner } = await import('./sfn/runner.ts');
+    return createSfnTaskRunner({ stateMachineArn: arn });
+  })();
+  return runner;
+}
+/** For tests: run tasks with this runner (undefined: pick by mode again) */
+export function setTaskRunner(r: TaskRunner | undefined) {
+  runner = r ? Promise.resolve(r) : null;
+}
+
+export const cancelTask = async (id: string) => (await taskRunner()).cancel(id);
+export const retryTask = async (id: string) => (await taskRunner()).retry(id);
+/** On startup: re-queue running tasks; cloud nodes re-attach via their saved InferenceId and are not resubmitted. */
+export const recoverTasks = async () => (await taskRunner()).recover();
+
+// ---------------- Scheduling (this machine) ----------------
 const controllers = new Map<string, AbortController>();
-setOnWaitingChange(() => schedule());
+// Only the local runner schedules: with the cloud runner the API process must not claim and run tasks itself
+setOnWaitingChange(() => {
+  if (!stateMachineArn()) schedule();
+});
 
 // One scheduling pass at a time: a pass reads the free slots and claims queued tasks, and claiming is a storage round
 // trip now. A call during a pass makes the pass go round once more instead of starting a second one that would see
@@ -283,7 +331,7 @@ export function schedule(): void {
   })();
 }
 
-export async function cancelTask(id: string) {
+async function localCancel(id: string) {
   const t = await repo.tasks.get(id);
   if (!t) return false;
   // Only from queued: when the scheduler claimed it meanwhile, it is cancelled as a running task below
@@ -297,7 +345,11 @@ export async function cancelTask(id: string) {
   return true;
 }
 
-export async function retryTask(id: string) {
+/**
+ * Back to queued for a retry: the nodes that succeeded keep their results, the others run again. False when the task
+ * is active (or gone). The runner then starts it as a new task.
+ */
+export async function requeueForRetry(id: string) {
   const t = await repo.tasks.get(id);
   if (!t || t.status === 'running' || t.status === 'queued') return false;
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
@@ -325,12 +377,10 @@ export async function retryTask(id: string) {
   });
   if (!ok) return false;
   await emitTask(id);
-  schedule();
   return true;
 }
 
-/** On startup: re-queue running tasks; cloud nodes re-attach via their saved InferenceId and are not resubmitted. */
-export async function recoverTasks() {
+async function localRecover() {
   for (const t of await repo.tasks.listByStatus('running')) {
     await loadTaskLang(t.id);
     const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
@@ -343,6 +393,18 @@ export async function recoverTasks() {
   }
   schedule();
 }
+
+/** This machine: the in-process scheduler, behaviour unchanged */
+export const localTaskRunner: TaskRunner = {
+  start: async () => schedule(),
+  cancel: localCancel,
+  retry: async (id) => {
+    if (!(await requeueForRetry(id))) return false;
+    schedule();
+    return true;
+  },
+  recover: localRecover,
+};
 
 // ---------------- Execution ----------------
 const NODE_WEIGHT: Record<string, number> = {
@@ -367,8 +429,96 @@ interface ExecCtx {
   inputs: Record<string, unknown>;
   state: NodeRunState;
   signal: AbortSignal;
+  /** Cloud task steps: SageMaker async jobs return once submitted (DetachedError); a later step completes them */
+  detach?: boolean;
   update(patch: Partial<NodeRunState>): void;
   log(m: string, level?: 'info' | 'warn' | 'error'): void;
+}
+
+/** Share of the task done: node weights by category, finished and skipped nodes count in full */
+export function taskProgress(graph: WorkflowGraph, states: Record<string, NodeRunState>) {
+  const weight = (type: string) => NODE_WEIGHT[NODE_TYPE_MAP[type]?.category ?? 'input'] ?? 1;
+  const totalW = graph.nodes.reduce((a, n) => a + weight(n.type), 0) || 1;
+  const done = graph.nodes.reduce(
+    (a, n) => a + weight(n.type) * (['succeeded', 'skipped'].includes(states[n.id]?.status) ? 1 : (states[n.id]?.progress ?? 0)),
+    0,
+  );
+  return Math.min(1, done / totalW);
+}
+
+/** What one node needs from the run around it: the local scheduler's in-memory run, or the task row a cloud step read */
+export interface NodeRun {
+  taskId: string;
+  projectId: string;
+  title: string;
+  providers: Record<string, string>;
+  graph: WorkflowGraph;
+  /** Every node's state; upstream outputs are read from here, this node's state is updated in place */
+  states: Record<string, NodeRunState>;
+  signal: AbortSignal;
+  /** The node is about to run */
+  started(nodeId: string): void;
+  /** The node's state changed; `force` at its start and end, otherwise the run may throttle the write */
+  changed(nodeId: string, force: boolean): void;
+  /** Cloud task steps: stop after submitting a SageMaker async job (the node stays running, DetachedError is thrown) */
+  detach?: boolean;
+  /** Quality check asked for a re-roll; true when the run reset the nodes to run again (the node then just returns) */
+  retryUpstream?(nodeId: string, e: RetryUpstreamError): boolean;
+}
+
+/**
+ * Run one node of a task: gather its inputs from the upstream outputs in `run.states`, call its executor, and record
+ * the result in its state (succeeded + outputs, failed + error, cancelled). Throws when the node did not succeed.
+ * The local scheduler and the cloud step Lambda both run nodes through here.
+ */
+export async function executeNode(run: NodeRun, nodeId: string): Promise<void> {
+  const { graph, states, taskId } = run;
+  const node = graph.nodes.find((n) => n.id === nodeId)!;
+  const st = (states[nodeId] ??= { status: 'pending' });
+  const inputs: Record<string, unknown> = {};
+  for (const e of graph.edges.filter((e) => e.target === nodeId)) inputs[e.targetHandle] = states[e.source]?.outputs?.[e.sourceHandle];
+  const { params: resolvedParams, mediaRefs } = resolveRefs(node.data.params ?? {}, states);
+  if (mediaRefs.length) inputs.__refs = mediaRefs;
+  // A cloud step completing a detached job keeps the node's original start
+  const startedAt = run.detach && st.status === 'running' && st.startedAt ? st.startedAt : now();
+  Object.assign(st, { status: 'running', startedAt, progress: 0, error: undefined });
+  run.started(nodeId);
+  run.changed(nodeId, true);
+  const exec = Object.hasOwn(EXECUTORS, node.type) ? EXECUTORS[node.type] : undefined;
+  try {
+    if (!exec) throw new Error(tl(taskId, `没有 ${node.type} 的执行器`, `No executor for ${node.type}`));
+    const outputs = await exec({
+      taskId,
+      projectId: run.projectId,
+      nodeId,
+      title: run.title,
+      providers: run.providers,
+      params: resolvedParams,
+      inputs,
+      state: st,
+      signal: run.signal,
+      detach: run.detach,
+      update: (patch) => {
+        Object.assign(st, patch);
+        run.changed(nodeId, false);
+      },
+      log: (m, level) => void log(taskId, m, level, nodeId),
+    });
+    Object.assign(st, { status: 'succeeded', progress: 1, outputs, finishedAt: now() });
+    run.changed(nodeId, true);
+  } catch (e) {
+    if (e instanceof DetachedError) {
+      run.changed(nodeId, true);
+      throw e;
+    }
+    if (e instanceof CancelledError || run.signal.aborted) {
+      Object.assign(st, { status: 'cancelled', finishedAt: now() });
+      throw new CancelledError();
+    }
+    if (e instanceof RetryUpstreamError && run.retryUpstream?.(nodeId, e)) return;
+    Object.assign(st, { status: 'failed', error: (e as Error).message, finishedAt: now() });
+    throw e;
+  }
 }
 
 /**
@@ -421,8 +571,6 @@ async function executeTask(taskId: string, signal: AbortSignal) {
   const states = json<Record<string, NodeRunState>>(t.node_states_json, {});
   const providers = json<Record<string, string>>(t.provider, {});
   const order = topoSort(graph) ?? [];
-  const weight = (id: string) => NODE_WEIGHT[NODE_TYPE_MAP[graph.nodes.find((n) => n.id === id)!.type]?.category ?? 'input'] ?? 1;
-  const totalW = order.reduce((a, id) => a + weight(id), 0) || 1;
   let lastPersist = 0,
     lastEmit = 0;
   // Throttle DB writes / pushes, but with a trailing flush: otherwise the last of a burst of updates (e.g. "queued in the cloud")
@@ -433,13 +581,7 @@ async function executeTask(taskId: string, signal: AbortSignal) {
       clearTimeout(trailing);
       trailing = null;
     }
-    const progress = Math.min(
-      1,
-      order.reduce(
-        (a, id) => a + weight(id) * (['succeeded', 'skipped'].includes(states[id]?.status) ? 1 : (states[id]?.progress ?? 0)),
-        0,
-      ) / totalW,
-    );
+    const progress = taskProgress(graph, states);
     const ts = now();
     let skipped = false;
     if (force || ts - lastPersist > 1000) {
@@ -471,47 +613,19 @@ async function executeTask(taskId: string, signal: AbortSignal) {
     signal.addEventListener('abort', onAbort, { once: true });
     const deps = dependencyEdges(graph);
     const depsOf = (id: string) => deps.filter((e) => e.target === id).map((e) => e.source);
-    const runNode = async (nodeId: string) => {
-      const node = graph.nodes.find((n) => n.id === nodeId)!;
-      const st = (states[nodeId] ??= { status: 'pending' });
-      const inputs: Record<string, unknown> = {};
-      for (const e of graph.edges.filter((e) => e.target === nodeId)) inputs[e.targetHandle] = states[e.source]?.outputs?.[e.sourceHandle];
-      const { params: resolvedParams, mediaRefs } = resolveRefs(node.data.params ?? {}, states);
-      if (mediaRefs.length) inputs.__refs = mediaRefs;
-      Object.assign(st, { status: 'running', startedAt: now(), progress: 0, error: undefined });
-      void write(() => repo.tasks.update(taskId, { current_node: nodeId }));
-      persist(true);
-      const exec = Object.hasOwn(EXECUTORS, node.type) ? EXECUTORS[node.type] : undefined;
-      try {
-        if (!exec) throw new Error(tl(taskId, `没有 ${node.type} 的执行器`, `No executor for ${node.type}`));
-        const outputs = await exec({
-          taskId,
-          projectId: t.project_id,
-          nodeId,
-          title: t.title,
-          providers,
-          params: resolvedParams,
-          inputs,
-          state: st,
-          signal: runAc.signal,
-          update: (patch) => {
-            Object.assign(st, patch);
-            persist();
-          },
-          log: (m, level) => void log(taskId, m, level, nodeId),
-        });
-        Object.assign(st, { status: 'succeeded', progress: 1, outputs, finishedAt: now() });
-        persist(true);
-      } catch (e) {
-        if (e instanceof CancelledError || runAc.signal.aborted) {
-          Object.assign(st, { status: 'cancelled', finishedAt: now() });
-          throw new CancelledError();
-        }
-        if (e instanceof RetryUpstreamError && redrawUpstream(nodeId, e)) return;
-        Object.assign(st, { status: 'failed', error: (e as Error).message, finishedAt: now() });
-        throw e;
-      }
+    const run: NodeRun = {
+      taskId,
+      projectId: t.project_id,
+      title: t.title,
+      providers,
+      graph,
+      states,
+      signal: runAc.signal,
+      started: (nodeId) => void write(() => repo.tasks.update(taskId, { current_node: nodeId })),
+      changed: (_nodeId, force) => persist(force),
+      retryUpstream: (nodeId, e) => redrawUpstream(nodeId, e),
     };
+    const runNode = (nodeId: string) => executeNode(run, nodeId);
     /**
      * QC failed -> auto re-roll: reset the upstream generation nodes (image / video / music), their seed sources, and the nodes
      * between them and the QC node to pending with new seeds; the scheduling loop re-runs them. Returns false if there is no
@@ -618,6 +732,12 @@ async function executeTask(taskId: string, signal: AbortSignal) {
   }
   await writes;
   await emitTask(taskId);
+  await notifyOutcome(t, outcome, errMsg);
+}
+
+/** Tell the task's creator how it ended (bell + browser notification); nothing for a cancelled task */
+export async function notifyOutcome(t: TaskRow, outcome: 'succeeded' | 'failed' | 'cancelled', errMsg: string | null) {
+  const taskId = t.id;
   if (outcome !== 'cancelled' && t.created_by) {
     const assets = await repo.assets.countByTask(taskId);
     await notify(
@@ -779,6 +899,9 @@ const loadSaas = (): Promise<SaasModule> =>
     throw e;
   }));
 
+/** Job id of a node's cloud job (the SageMaker InferenceId is cut from it) */
+export const nodeJobId = (taskId: string, nodeId: string) => `${taskId}.${nodeId}`;
+
 async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Promise<ProviderResult> {
   // The node is set to another source (an external service): no endpoint, no routing
   const source = str(ctx.params.source);
@@ -811,7 +934,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
         tl: (zh, en) => tl(ctx.taskId, zh, en),
       },
       source,
-      { ...job, jobId: `${ctx.taskId}.${ctx.nodeId}`, outDir: '' } as ProviderJob,
+      { ...job, jobId: nodeJobId(ctx.taskId, ctx.nodeId), outDir: '' } as ProviderJob,
     );
   }
   // Multi-endpoint: a node may have several candidate modules (e.g. video upscale prefers "Video · generate + upscale" and
@@ -837,6 +960,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
   const scaledDownLog = (m: string) => log(ctx.taskId, m, /失败|fail/i.test(m) ? 'warn' : 'info');
   let releaseEndpoint: (() => void) | null = null;
   let costFrom: { at: number; endpointName: string } | null = null;
+  let detached = false;
   try {
     // One directory per run: auto re-roll / retry runs the same node several times and must not overwrite files.
     // Re-attaching after a server restart reuses the previous directory.
@@ -869,12 +993,13 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
         );
       }
     }
-    // Cost accounting starts once the endpoint is acquired (time spent queueing for resources is not counted)
-    if (endpointName) costFrom = { at: Date.now(), endpointName };
+    // Cost accounting starts once the endpoint is acquired (time spent queueing for resources is not counted); a cloud
+    // step completing a detached job charges from when the step that submitted it acquired the endpoint
+    if (endpointName) costFrom = { at: ctx.state.billedFrom ?? Date.now(), endpointName };
     for (let attempt = 0; ; attempt++) {
       try {
         return await provider.run(
-          { ...job, jobId: `${ctx.taskId}.${ctx.nodeId}`, outDir, resume: ctx.state.resume, endpointName } as ProviderJob,
+          { ...job, jobId: nodeJobId(ctx.taskId, ctx.nodeId), outDir, resume: ctx.state.resume, endpointName } as ProviderJob,
           {
             onProgress: (g) =>
               ctx.update({ detail: g, stage: g.stage, message: g.message ?? g.stage_label, progress: Math.min(0.99, g.progress ?? 0) }),
@@ -883,10 +1008,15 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
               ctx.update({});
             },
             log: (m, level) => ctx.log(m, level),
+            detachAfterSubmit: ctx.detach,
           },
           ctx.signal,
         );
       } catch (e) {
+        if (e instanceof DetachedError) {
+          detached = true;
+          throw e;
+        }
         // Insufficient capacity -> retry on another endpoint with the same capabilities but a different instance type (at most 2 times)
         if (e instanceof ResubmitError && attempt < 2) {
           ctx.log(e.message, 'warn');
@@ -921,7 +1051,12 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
       }
     }
   } finally {
-    if (costFrom) await chargeCost(ctx, module, costFrom);
+    // Detached: the instance keeps working for this node; the step that completes it charges the whole span
+    if (costFrom && detached) ctx.state.billedFrom = costFrom.at;
+    else if (costFrom) {
+      await chargeCost(ctx, module, costFrom);
+      delete ctx.state.billedFrom;
+    }
     releaseEndpoint?.();
     release();
   }

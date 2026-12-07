@@ -3,7 +3,19 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { all, get, migrate, run, tx } from '../db.ts';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
-import type { AgentControlRow, AssetRow, ChatRow, FeedbackRow, MessageRow, ProjectRow, TaskRow, UserRow, WorkflowRow } from './types.ts';
+import type {
+  AgentControlRow,
+  AssetRow,
+  ChatRow,
+  FeedbackRow,
+  MessageRow,
+  ProjectRow,
+  TaskCallbackRow,
+  TaskRow,
+  UserRow,
+  WorkflowRow,
+} from './types.ts';
+import type { NodeRunState } from '@kiloframe/shared';
 
 const COLUMNS: Record<string, readonly string[]> = {
   users: ['display_name', 'password_hash', 'must_change_password', 'updated_at', 'prefs_json', 'created_at'],
@@ -198,6 +210,14 @@ export class SqliteRepo implements Repo {
         ).changes > 0
       );
     },
+    setNodeState: async (id, nodeId, state, opts) =>
+      tx(() => {
+        const row = get<{ node_states_json: string; status: string }>('SELECT node_states_json, status FROM tasks WHERE id = ?', id);
+        if (!row || (opts?.whileRunning && row.status !== 'running')) return undefined;
+        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        run('UPDATE tasks SET node_states_json = ? WHERE id = ?', JSON.stringify(states), id);
+        return states;
+      }),
     claimNextQueued: async (t) =>
       get<TaskRow>(
         `UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?)
@@ -240,6 +260,24 @@ export class SqliteRepo implements Repo {
     listByStatus: async (status) => all<TaskRow>('SELECT * FROM tasks WHERE status = ?', status),
     countActiveByModule: async (m) =>
       get<{ c: number }>("SELECT COUNT(*) AS c FROM tasks WHERE module = ? AND status IN ('queued','running')", m)!.c,
+  };
+
+  taskCallbacks: Repo['taskCallbacks'] = {
+    put: async (c) =>
+      tx(() => {
+        run('DELETE FROM task_callbacks WHERE expires_at < ?', c.created_at);
+        run(
+          'INSERT OR REPLACE INTO task_callbacks (inference_id, task_id, node_id, token, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+          c.inference_id,
+          c.task_id,
+          c.node_id,
+          c.token,
+          c.created_at,
+          c.expires_at,
+        );
+      }),
+    take: async (inferenceId, at) =>
+      get<TaskCallbackRow>('DELETE FROM task_callbacks WHERE inference_id = ? AND expires_at >= ? RETURNING *', inferenceId, at),
   };
 
   taskLogs: Repo['taskLogs'] = {

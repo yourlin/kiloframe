@@ -135,6 +135,11 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE agent_control (
      session_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, body_json TEXT NOT NULL, created_at INTEGER NOT NULL,
      PRIMARY KEY (session_id, id));`,
+  // Step Functions task tokens waiting on a SageMaker async inference. Only the cloud task runner writes them; the table
+  // is here so both repositories have the same contract
+  `CREATE TABLE task_callbacks (
+     inference_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, node_id TEXT NOT NULL, token TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */

@@ -19,6 +19,7 @@ import type {
   RatingTarget,
   SessionRow,
   SettingRow,
+  TaskCallbackRow,
   TaskLogRow,
   TaskRow,
   TemplateCoverRow,
@@ -27,7 +28,7 @@ import type {
   WorkflowRow,
   WorkflowVersionRow,
 } from './types.ts';
-import type { TaskStatus } from '@kiloframe/shared';
+import type { NodeRunState, TaskStatus } from '@kiloframe/shared';
 
 /** Fields a caller may set on an existing row (never its id or its parent) */
 export type Patch<T, K extends keyof T = never> = Partial<Omit<T, 'id' | K>>;
@@ -187,6 +188,17 @@ export interface Repo {
       patch: Patch<TaskRow, 'project_id' | 'cost_usd' | 'chat_id' | 'created_at' | 'created_by'> & { status: TaskStatus },
       opts?: { startedAtIfUnset?: number },
     ): Promise<boolean>;
+    /**
+     * Replace one node's entry in node_states_json, keeping what concurrent writers changed in the other entries (cloud
+     * task steps run the nodes of a layer in parallel, each in its own Lambda). The merged states; undefined when the
+     * task is gone, or `whileRunning` and the task is not running (a step finishing after its task was cancelled).
+     */
+    setNodeState(
+      id: string,
+      nodeId: string,
+      state: NodeRunState,
+      opts?: { whileRunning?: boolean },
+    ): Promise<Record<string, NodeRunState> | undefined>;
     /** Atomically take the oldest queued task: it comes back already 'running' (started_at kept when set) */
     claimNextQueued(now: number): Promise<TaskRow | undefined>;
     /** Add to cost_usd; the task's project id, or undefined when the task is gone */
@@ -203,6 +215,14 @@ export interface Repo {
     listWithoutWorkflow(projectId: string): Promise<TaskRow[]>;
     listByStatus(status: TaskStatus): Promise<TaskRow[]>;
     countActiveByModule(module: string): Promise<number>;
+  };
+
+  /** Step Functions task tokens by SageMaker InferenceId (cloud task steps) */
+  taskCallbacks: {
+    /** Store or replace the token waiting on an inference */
+    put(row: TaskCallbackRow): Promise<void>;
+    /** Read and delete in one step, so one caller answers the token; undefined when none (or expired) */
+    take(inferenceId: string, now: number): Promise<TaskCallbackRow | undefined>;
   };
 
   taskLogs: {
