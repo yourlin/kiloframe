@@ -22,6 +22,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm format:check",
     "reset-password": "pnpm --filter server exec tsx src/cli/reset-password.ts",
     "test:server": "pnpm --filter server test",
+    "test:e2e": "pnpm build && pnpm --filter @kiloframe/e2e test",
     "test:cdk": "pnpm --filter @kiloframe/cdk test && pnpm --filter @kiloframe/cdk synth:ci",
     "test": "pnpm test:server && pnpm test:sagemaker && pnpm test:extensions"
   },

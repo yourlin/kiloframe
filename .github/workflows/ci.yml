@@ -35,6 +35,41 @@ jobs:
       - run: pnpm test:server
       - run: pnpm build
 
+  e2e:
+    name: Browser e2e (local mode, mock providers, SSE and polling)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm
+        run: npm install -g pnpm@10.30.3
+      - name: Install ffmpeg (thumbnails, posters, mock outputs, test media)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the Playwright browser
+        run: pnpm --filter @kiloframe/e2e exec playwright install --with-deps chromium
+      # The studio fetches its code-animation fonts at startup; keep them between runs
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/kiloframe-e2e
+          key: kiloframe-e2e-${{ hashFiles('server/motion-fonts/catalog.json') }}
+      - run: pnpm build
+      # No AWS credentials and no agent: mock providers, a scripted ACP agent; KILOFRAME_E2E_REAL_AGENT stays unset
+      - run: pnpm --filter @kiloframe/e2e test
+      - name: Upload traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+          retention-days: 7
+
   cdk:
     name: CDK (synth with placeholder parameters, assertion tests)
     runs-on: ubuntu-latest

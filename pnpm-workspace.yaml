@@ -4,6 +4,7 @@ packages:
   - shared
   - agentcore
   - deploy/cdk
+  - e2e
 
 # Security patches for transitive dependencies (pnpm audit)
 overrides:
