@@ -9,7 +9,7 @@
 - **网络**：VPC，三层子网：公有（只放 NAT）、私有（API、Agent、任务 Lambda、内部 ALB）、隔离（渲染 Lambda，没有 NAT 路由）。S3、DynamoDB 走网关端点；`sagemaker.api`、`sagemaker.runtime`、`bedrock-runtime`、`bedrock-agentcore`、`secretsmanager`、`sqs`、`sts`、`logs`、`monitoring`、`states` 开接口端点（可配置）。
 - **数据**：DynamoDB 单表（`PK`/`SK`，索引 `GSI1`–`GSI3`（`GSI<n>PK`/`GSI<n>SK`），TTL 属性 `expiresAt`，按需计费，PITR），资源策略拒绝不经本 VPC DynamoDB 网关端点的数据访问。主桶（项目媒体）、前端桶、SaaS 参考图外发桶。
 - **入口**：CloudFront：`/*` 前端桶（OAC）；`/api/*` 经 VPC Origin 到内部 ALB（不缓存，转发全部请求头，含 Cookie 和 Authorization）；`/media/*` 主桶（OAC，要求签名 Cookie，响应头加 `nosniff` 和 `CSP: sandbox`）。WAF WebACL（AWS 托管规则 + 按 IP 限速）。Cognito 用户池和 App Client。
-- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda（隔离子网，只能出站到 S3 前缀列表），Step Functions 骨架。
+- **计算**：API Lambda（容器镜像，arm64，Lambda Web Adapter），上传入库 Lambda（S3 → EventBridge），通知 Lambda（SNS → SQS，接 SageMaker 异步结果），定时 Lambda（EventBridge Scheduler），渲染 Lambda（隔离子网，只能出站到 S3 前缀列表），任务状态机（Step Functions）和它的步骤 Lambda。
 - **Agent**：设置了 `agentImageUri` 时声明 AgentCore Runtime（aws-cdk-lib 里的 L1 `CfnRuntime`），VPC 网络模式。
 
 Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront 作用域的 WebACL 只能建在 AWS 为 CloudFront 全局资源指定的区域（见 AWS WAF 开发者指南），CDK 会检查。`region` 和 `wafRegion` 相同时 WebACL 放进 `Kiloframe`，不生成 `KiloframeWaf`；给了 `webAclArn` 就不建 WAF。跨区域的值用 `Fn::GetStackOutput` 传，不用自定义资源。
@@ -18,7 +18,7 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 用 CDK context（`-c key=value`）或环境变量 `KILOFRAME_CDK_<大写下划线形式>`（如 `mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`）传入。缺少或格式不对时 synth 失败，并一次列出所有问题。完整说明见 [README.md](README.md#parameters)。
 
-必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
+必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
 选填：`webAclArn`、`agentImageUri`、`mediaPrivateKeySecretName`（签名私钥的 Secrets Manager 名字，默认 `kiloframe/media/cloudfront-private-key`，由 stack 创建）、`mediaCookieHours`（签名 Cookie 有效小时数，1–24，默认 4）、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
 
 ## 部署步骤（由你执行）
@@ -34,7 +34,12 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
    docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile -t kiloframe-api:<tag> --load .
    ```
 
-   `--provenance=false` 让推上去的是单个镜像清单，Lambda 能直接用。
+   `--provenance=false` 让推上去的是单个镜像清单，Lambda 能直接用。任务 Lambda（状态机的步骤、SageMaker 通知）用同一个
+   Dockerfile 的 `tasks` 目标：代码相同，不带 Web Adapter。推到单独的仓库（`kiloframe-tasks`），作为 `tasksImageUri` 传入：
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile --target tasks -t kiloframe-tasks:<tag> --load .
+   ```
 
 3. **推送**：
 
@@ -118,10 +123,11 @@ pnpm --filter @kiloframe/cdk synth:ci   # 用假参数 synth，不需要凭证
 
 ## 还没做的
 
-- **API Lambda 的过渡状态**：DynamoDB 仓储接入之前，每个 Lambda 实例在 `/tmp/kiloframe` 用自己的 SQLite（实例之间不共享，回收即丢失），工作流任务仍在发起它的实例里执行（阶段 4 交给 Step Functions）。冷启动时 `registerMotionRoutes` 还会把动画字体和 muser 引擎下载到 `/tmp`（约 135 MB，经 NAT）。任务在实例里写出的文件（生成结果）还没有上传到 S3，等 Step Functions 任务执行器接入时一起做。
+- **API Lambda**：数据在 DynamoDB 里，所有实例共享。API 镜像里没有 ffmpeg：上传入库、缩略图、媒体信息、封面、截帧都在媒体 Lambda 里做；云上也不再预取动画字体和 muser。
 
 - **NAT 出站域名白名单**：目前经 NAT 的出站不受限。计划在私有子网和 NAT 之间加 AWS Network Firewall，用 `egressAllowedDomains`（Hugging Face、SaaS 厂商、网页抓取）生成有状态域名列表规则组；需要防火墙子网和按可用区改路由，等能实测时再加。
-- **处理函数**：通知、定时、渲染 Lambda 目前是占位代码（`index.notify`、`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。状态机目前是 `Pass → Succeed`。
+- **处理函数**：定时、渲染 Lambda 目前是占位代码（`index.tick`、`index.render`）；渲染 Lambda 之后换成带 chrome-headless-shell 和 ffmpeg 的容器镜像。
+- **任务**：状态机（`server/src/sfn/definition.ts`）按拓扑层运行任务的节点，每个节点在步骤 Lambda 里执行（最长 15 分钟）。SageMaker 异步节点提交后就返回，收到 SNS 通知后再取结果，所以 Endpoint 的异步通知要配到输出 `InferenceResultsTopicArn`。需要 ffmpeg、人工审核、长时间渲染或外部服务自己轮询的节点暂时放不进一个步骤（见 `server/src/sfn/step.ts`）。
 - **ALB 监听**是 80 端口 HTTP，只允许 VPC 网段访问（CloudFront VPC Origin 的网卡在 VPC 里）。有私有证书后再加 HTTPS 监听。
 - **媒体 key 布局**：CloudFront 把 `/media/<key>` 原样转给 S3，对应的对象 key 是 `media/<key>`，所以云上 BlobStore 要把 key 存在 `media/` 下。`exports/` 下的对象 1 天后删除；按项目的导出 `media/p/<projectId>/exports/` 要在写入时打标签 `kiloframe:expire=1d` 才会 1 天删除（S3 生命周期前缀匹配不了 key 中间的部分）。
 - **WAF**：通用规则集里的 `SizeRestrictions_BODY` 只计数不拦截，否则大文件经 `/media/*` 上传会被挡。

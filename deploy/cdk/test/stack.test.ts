@@ -25,6 +25,7 @@ const params = (extra: Record<string, string> = {}): Lookup => {
     wafRegion: 'xx-test-2',
     availabilityZones: `${REGION}a,${REGION}b`,
     apiImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-api:test`,
+    tasksImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-tasks:test`,
     mediaImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-media:test`,
     agentImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-agent:test`,
     mediaPublicKeyPem: PEM,
@@ -306,6 +307,100 @@ test('API Lambda: cloud mode settings, adapter port and readiness path, allowed 
   assert.equal(hosts[0], 'studio.example.test,');
 });
 
+const fnOf = (prefix: string) => resources('AWS::Lambda::Function')[refOf(prefix, 'AWS::Lambda::Function')] as any;
+/** Statements of the policies attached to the role of a function */
+const roleStatements = (fn: any) => {
+  const role = fn.Properties.Role['Fn::GetAtt'][0];
+  return Object.values(resources('AWS::IAM::Policy'))
+    .filter((p: any) => p.Properties.Roles.some((r: any) => r.Ref === role))
+    .flatMap((p: any) => statements(p.Properties.PolicyDocument));
+};
+const actionsOf = (st: any) => [st.Action].flat();
+const allows = (fn: any, action: string) => roleStatements(fn).filter((st) => st.Effect === 'Allow' && actionsOf(st).includes(action));
+
+test('task state machine: the server definition (layers, parallel nodes, token callbacks) calling the step Lambda', () => {
+  const [id, sm] = Object.entries(resources('AWS::StepFunctions::StateMachine'))[0] as [string, any];
+  assert.equal(Object.keys(resources('AWS::StepFunctions::StateMachine')).length, 1);
+  assert.equal(sm.Properties.StateMachineName, 'Kiloframe-workflow');
+  // The definition is a string with the step function's ARN joined in
+  const parts: any[] = sm.Properties.DefinitionString['Fn::Join'][1];
+  const step = refOf('ComputeStep', 'AWS::Lambda::Function');
+  assert.ok(parts.some((x) => x?.['Fn::GetAtt']?.[0] === step && x['Fn::GetAtt'][1] === 'Arn'));
+  const def = JSON.parse(
+    parts
+      .map((x) => (typeof x === 'string' ? x : '"STEP"'))
+      .join('')
+      .replace(/""STEP""/g, '"STEP"'),
+  );
+  assert.equal(def.StartAt, 'Layers');
+  assert.equal(def.States.Layers.Type, 'Map');
+  assert.equal(def.States.Layers.MaxConcurrency, 1);
+  const inner = def.States.Layers.ItemProcessor.States.Nodes;
+  assert.equal(inner.Type, 'Map');
+  const stepState = inner.ItemProcessor.States.Step;
+  assert.equal(stepState.Resource, 'arn:aws:states:::lambda:invoke.waitForTaskToken');
+  assert.equal(stepState.Parameters.Payload['token.$'], '$$.Task.Token');
+  assert.equal(def.States.Layers.Catch[0].Next, 'TaskFailed');
+  for (const s of ['Pass', 'Start', 'Done']) assert.equal(def.States[s], undefined, `skeleton state ${s} is gone`);
+  assert.equal(stepState.Parameters.FunctionName, 'STEP');
+  assert.equal(def.States.TaskFailed.Parameters.FunctionName, 'STEP');
+  assert.equal(JSON.stringify(def).includes('Skeleton'), false);
+
+  // The machine may invoke the step Lambda, and nothing in its definition but that
+  const smRole = sm.Properties.RoleArn['Fn::GetAtt'][0];
+  const smStatements = Object.values(resources('AWS::IAM::Policy'))
+    .filter((p: any) => p.Properties.Roles.some((r: any) => r.Ref === smRole))
+    .flatMap((p: any) => statements(p.Properties.PolicyDocument));
+  const invoke = smStatements.filter((st) => actionsOf(st).includes('lambda:InvokeFunction'));
+  assert.ok(
+    invoke.some((st) => JSON.stringify(st.Resource).includes(step)),
+    `the machine invokes the step Lambda (${id})`,
+  );
+});
+
+test('task Lambdas: step and notify run the tasks image with their handler; least-privilege grants', () => {
+  const step = fnOf('ComputeStep');
+  const notify = fnOf('ComputeNotify');
+  for (const [fn, handler] of [
+    [step, 'step'],
+    [notify, 'notify'],
+  ] as const) {
+    assert.equal(fn.Properties.PackageType, 'Image');
+    assert.match(JSON.stringify(fn.Properties.Code.ImageUri), /kiloframe-tasks/);
+    const v = fn.Properties.Environment.Variables;
+    assert.equal(v.KILOFRAME_HANDLER, handler);
+    assert.equal(v.KILOFRAME_MODE, 'cloud');
+    assert.equal(v.AWS_LWA_PORT, undefined, 'no web adapter settings');
+  }
+  assert.equal(step.Properties.Timeout, 900);
+
+  // Step: answers task tokens of this one machine (by its fixed name: no Ref back to it)
+  const answer = allows(step, 'states:SendTaskSuccess');
+  assert.equal(answer.length, 1);
+  assert.ok(actionsOf(answer[0]).includes('states:SendTaskFailure'));
+  assert.match(JSON.stringify(answer[0].Resource), /stateMachine:Kiloframe-workflow/);
+  assert.equal(allows(step, 'states:StartExecution').length, 0);
+  const sm = allows(step, 'sagemaker:InvokeEndpointAsync');
+  assert.equal(sm.length, 1);
+  assert.match(JSON.stringify(sm[0].Resource), /endpoint\/\*/);
+  assert.ok(!roleStatements(step).some((st) => actionsOf(st).some((a: string) => a === '*' || a === 'sagemaker:*')));
+
+  // Notify: answers tokens of the state machine, nothing else of Step Functions
+  const notifyAnswer = allows(notify, 'states:SendTaskSuccess');
+  assert.equal(notifyAnswer.length, 1);
+  assert.deepEqual(notifyAnswer[0].Resource, { Ref: refOf('ComputeWorkflow', 'AWS::StepFunctions::StateMachine') });
+  assert.equal(allows(notify, 'sagemaker:InvokeEndpointAsync').length, 0);
+  assert.equal(allows(notify, 's3:PutObject').length + allows(notify, 's3:PutObject*').length, 0);
+
+  // API: starts and stops executions (cancel) of this machine
+  const api = apiFunction(t);
+  assert.ok(allows(api, 'states:StartExecution').length > 0);
+  const stop = allows(api, 'states:StopExecution');
+  assert.equal(stop.length, 1);
+  assert.match(JSON.stringify(stop[0].Resource), /:execution:/);
+  assert.equal(allows(api, 'states:SendTaskSuccess').length, 0);
+});
+
 test('internal ALB: idle timeout of at least 120 s; the API target group health-checks /api/health', () => {
   const [alb] = Object.values(resources('AWS::ElasticLoadBalancingV2::LoadBalancer')) as any[];
   const idle = alb.Properties.LoadBalancerAttributes.find((a: any) => a.Key === 'idle_timeout.timeout_seconds');
@@ -386,7 +481,8 @@ test('Lambdas: arm64, in private or isolated subnets, never public; no Function 
   const ok = new Set([...subnetIds('private'), ...subnetIds('render')]);
   const fns = Object.entries(resources('AWS::Lambda::Function')) as [string, any][];
   const app = fns.filter(([id]) => id.startsWith('Compute'));
-  assert.equal(app.length, 6);
+  // API, media ingest, media ops, notify, scheduled, render, task step
+  assert.equal(app.length, 7);
   for (const [id, fn] of app) {
     assert.deepEqual(fn.Properties.Architectures, ['arm64'], id);
     const ids = fn.Properties.VpcConfig.SubnetIds.map((s: any) => s.Ref);
@@ -458,6 +554,62 @@ test('AgentCore Runtime (L1 CfnRuntime) in VPC mode; omitted without an image', 
   synth({ agentImageUri: '' }).t.resourceCountIs('AWS::BedrockAgentCore::Runtime', 0);
 });
 
+test('AgentCore wiring: runtime environment, execution role scoped to models, workspaces and the relay; API may invoke only it', () => {
+  const runtimeId = refOf('AgentRuntime', 'AWS::BedrockAgentCore::Runtime');
+  const runtimeArn = { 'Fn::GetAtt': [runtimeId, 'AgentRuntimeArn'] };
+  const bucket = refOf('DataMainBucket', 'AWS::S3::Bucket');
+  const alb = refOf('ComputeAlb', 'AWS::ElasticLoadBalancingV2::LoadBalancer');
+  const apiUrl = { 'Fn::Join': ['', ['http://', { 'Fn::GetAtt': [alb, 'DNSName'] }]] };
+  const [runtime] = Object.values(resources('AWS::BedrockAgentCore::Runtime')) as any[];
+  const env = runtime.Properties.EnvironmentVariables;
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, '1');
+  assert.equal(env.KILOFRAME_MODE, 'cloud');
+  assert.deepEqual(env.KILOFRAME_AGENT_API_URL, apiUrl);
+  assert.deepEqual(env.KILOFRAME_WORKSPACE_BUCKET, { Ref: bucket });
+  assert.equal(env.KILOFRAME_WORKSPACE_PREFIX, 'media');
+  assert.ok(env.KILOFRAME_TABLE, 'relay channel table');
+
+  // Execution role: every statement of its policies
+  const roleId = runtime.Properties.RoleArn['Fn::GetAtt'][0];
+  const rolePolicies = Object.values(resources('AWS::IAM::Policy')) as any[];
+  const of = (role: string) =>
+    rolePolicies.filter((p) => p.Properties.Roles.some((r: any) => r.Ref === role)).flatMap((p) => statements(p.Properties.PolicyDocument));
+  const exec = of(roleId);
+  const find = (sts: any[], action: string) => sts.filter((s) => [s.Action].flat().includes(action));
+  const models = find(exec, 'bedrock:InvokeModel');
+  assert.equal(models.length, 1);
+  assert.ok(models[0].Resource.some((r: any) => JSON.stringify(r).includes('foundation-model/*')));
+  const s3Objects = find(exec, 's3:GetObject');
+  assert.equal(s3Objects.length, 1);
+  assert.deepEqual([s3Objects[0].Action].flat().sort(), ['s3:GetObject', 's3:PutObject']);
+  assert.deepEqual(s3Objects[0].Resource, { 'Fn::Join': ['', [{ 'Fn::GetAtt': [bucket, 'Arn'] }, '/media/p/*/workspace/*']] });
+  const list = find(exec, 's3:ListBucket');
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0].Condition, { StringLike: { 's3:prefix': ['media/p/*/workspace/*'] } });
+  assert.equal(find(exec, 's3:DeleteObject*').length + find(exec, 's3:*').length, 0, 'no other bucket access');
+  const ddb = exec.filter((s) => JSON.stringify(s.Action).includes('dynamodb:'));
+  assert.equal(ddb.length, 1);
+  assert.deepEqual([ddb[0].Action].flat().sort(), ['dynamodb:DeleteItem', 'dynamodb:Query']);
+  assert.deepEqual(ddb[0].Condition, { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['AGENTCTL#*'] } });
+
+  // API Lambda: the runtime ARN, the bridge URL, and InvokeAgentRuntime on this runtime only
+  const [apiId] = Object.keys(resources('AWS::Lambda::Function')).filter((k) => k.startsWith('ComputeApi'));
+  const api = resources('AWS::Lambda::Function')[apiId] as any;
+  assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, runtimeArn);
+  assert.deepEqual(api.Properties.Environment.Variables.KILOFRAME_AGENT_API_URL, apiUrl);
+  const invoke = find(of(api.Properties.Role['Fn::GetAtt'][0]), 'bedrock-agentcore:InvokeAgentRuntime');
+  assert.equal(invoke.length, 1);
+  assert.deepEqual(invoke[0].Resource, [runtimeArn, { 'Fn::Join': ['', [runtimeArn, '/runtime-endpoint/*']] }]);
+
+  // Without an agent image: no runtime and nothing to invoke
+  const { t: bare } = synth({ agentImageUri: '' });
+  const bareApi = Object.values(bare.findResources('AWS::Lambda::Function')).find(
+    (f: any) => f.Properties.Environment?.Variables?.KILOFRAME_STATE_MACHINE,
+  ) as any;
+  assert.equal(bareApi.Properties.Environment.Variables.KILOFRAME_AGENTCORE_RUNTIME_ARN, undefined);
+  assert.ok(!JSON.stringify(bare.findResources('AWS::IAM::Policy')).includes('bedrock-agentcore:InvokeAgentRuntime'));
+});
+
 test('Cognito user pool, client and the outputs', () => {
   t.resourceCountIs('AWS::Cognito::UserPool', 1);
   t.hasResourceProperties('AWS::Cognito::UserPoolClient', { AllowedOAuthFlows: ['code'], GenerateSecret: true });
@@ -488,6 +640,7 @@ test('missing or malformed parameters fail with one message naming each', () => 
         'region',
         'wafRegion',
         'apiImageUri',
+        'tasksImageUri',
         'mediaImageUri',
         'mediaPublicKeyPem',
         's3PrefixListId',
@@ -523,7 +676,8 @@ test('Cognito sign-in: code grant client, Hosted UI domain, admin group, secret 
   const secret = resources('AWS::SecretsManager::Secret')[secretId] as any;
   assert.ok(secret.Properties.SecretString['Fn::GetAtt'], 'secret value comes from the client');
 
-  const api = Object.values(resources('AWS::Lambda::Function')).find((f: any) => f.Properties.PackageType === 'Image') as any;
+  // The task Lambdas run images too: pick the API by its ID
+  const api = apiFunction(t);
   const env = api.Properties.Environment.Variables;
   assert.deepEqual(env.KILOFRAME_COGNITO_USER_POOL_ID, pool);
   assert.deepEqual(env.KILOFRAME_COGNITO_CLIENT_ID, { Ref: clientId });

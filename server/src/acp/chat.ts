@@ -108,7 +108,7 @@ async function ensureLive(chat: ChatRow): Promise<Live> {
         });
       });
     };
-    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id });
+    const proc = createAgentRunner({ agent, cwd: workspaceDir(chat.project_id), decide, chatId: chat.id, projectId: chat.project_id });
     await proc.start();
     const { session, token } = await proc.newSession({
       userId: chat.user_id,
@@ -221,6 +221,7 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     draft.content = '';
     await finalize();
     emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'idle' });
+    void sendQueuedRevisions(chat.id);
     return;
   }
   if (l.busy) {
@@ -296,8 +297,31 @@ export async function sendMessage(chat: ChatRow, text: string, lang: string) {
     await finalize().catch((e) => console.error(`[chat] reply of ${chat.id} not saved: ${(e as Error).message}`));
     emitChat(chat, 'chat.status', { chatId: chat.id, phase: 'idle' });
     scheduleIdle(chat.id);
+    void sendQueuedRevisions(chat.id);
   }
   if (chat.title === 'New chat' || chat.title === '新对话') await repo.chats.update(chat.id, { title: text.slice(0, 40) });
+}
+
+/**
+ * Film changes the user sent while the agent was busy (POST /api/tasks/:id/revise queues them in the repository):
+ * sent together as one message once the turn is over. Called where the turn ends (not from an event subscription,
+ * which only sees this process's events) and by the route right after it queues one, in case the turn ended
+ * meanwhile; repo.revisions.take hands each change to one caller only.
+ */
+export async function sendQueuedRevisions(chatId: string) {
+  if (live.get(chatId)?.busy) return;
+  const q = await repo.revisions.take(chatId).catch(() => []);
+  if (!q.length) return;
+  const chat = await repo.chats.get(chatId).catch(() => undefined);
+  if (!chat) return;
+  const zh = q[0].lang === 'zh';
+  const head =
+    q.length > 1
+      ? zh
+        ? `（你上一轮修改期间，用户又提了 ${q.length} 条修改：一起处理，有冲突时以后面的为准）\n\n`
+        : `(While you were on the last change the user sent ${q.length} more: handle them together; later ones win on conflicts)\n\n`
+      : '';
+  setTimeout(() => void sendMessage(chat, head + q.map((x) => x.msg).join('\n\n---\n\n'), q[0].lang).catch(() => {}), 300);
 }
 
 // ---------------- Collaboration mode / cost estimate / director persona ----------------

@@ -22,7 +22,7 @@ import { DeleteOutlined, EditOutlined, PlusOutlined, CheckOutlined, UploadOutlin
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { api, fileUrl, type Asset, type Project } from '../lib/api';
+import { api, apiPages, fileUrl, type Asset, type Project } from '../lib/api';
 import { useProject } from '../lib/project';
 import { uploadAsset } from '../lib/upload';
 import { PageHead } from '../components/PageHead';
@@ -51,7 +51,7 @@ export default function Projects() {
   const { data: images = [], refetch: refetchImages } = useQuery({
     queryKey: ['projectImages', editId],
     enabled: !!editId,
-    queryFn: () => api<{ assets: Asset[] }>(`/api/projects/${editId}/assets?kind=image`).then((r) => r.assets),
+    queryFn: () => apiPages<Asset>(`/api/projects/${editId}/assets?kind=image`, 'assets').then((r) => r.assets),
   });
   const watchColor = Form.useWatch('coverColor', form);
   const watchName = Form.useWatch('name', form);

@@ -27,7 +27,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type Chat, type ChatMessage } from '../../lib/api';
+import { api, apiPages, type Chat, type ChatMessage } from '../../lib/api';
 import { useSystem } from '../../lib/hooks';
 import { useProject } from '../../lib/project';
 import { useStudioEvent } from '../../lib/events';
@@ -163,8 +163,9 @@ export function ChatPanel({
   useEffect(() => {
     if (!activeId) return;
     let alive = true;
-    api<{ messages: ChatMessage[]; status: { busy: boolean; agent?: string; pending?: PermissionReq[] } }>(
+    apiPages<ChatMessage, { status: { busy: boolean; agent?: string; pending?: PermissionReq[] } }>(
       `/api/chats/${activeId}/messages`,
+      'messages',
     )
       .then((r) => {
         if (!alive) return;

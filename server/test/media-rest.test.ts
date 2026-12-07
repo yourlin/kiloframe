@@ -39,6 +39,9 @@ const { registerRoutes } = await import('../src/routes.ts');
 const { registerExtraRoutes } = await import('../src/routes-extra.ts');
 const { registerWorkflowCoverRoutes } = await import('../src/workflow-covers.ts');
 const { stylePreviewUrl } = await import('../src/motion/routes.ts');
+const { stillMediaUrl } = await import('../src/motion/agent.ts');
+const { assetText, TEXT_SUMMARY_CHARS } = await import('../src/asset-text.ts');
+const { repo } = await import('../src/repo/index.ts');
 
 const user = (id: string, role = 'user') =>
   run(
@@ -300,6 +303,52 @@ test('style previews: linked from the shared render cache into the user space, n
   assert.equal(await stylePreviewUrl('other', path.join(cache, `${hash}.mp4`)), `/media/u/other/style-previews/${hash}.mp4`);
   // Nothing maps onto the shared cache
   assert.equal(blobs.keyOf(path.join(cache, `${hash}.mp4`)), null);
+});
+
+test('motion preview stills: linked into the project media, only its owner and admins read them', async () => {
+  const dir = path.join(DATA_DIR, 'tmp', 'motion-stills', 'b'.repeat(16));
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'still-0.png');
+  fs.writeFileSync(file, 'png');
+  const url = (await stillMediaUrl('p1', file))!;
+  assert.equal(url, `/media/p/p1/motion-stills/${'b'.repeat(16)}/still-0.png`);
+  assert.equal((await getAs(url, 'owner')).body, 'png');
+  await onlyOwnerAndAdmin(url);
+  assert.equal(await stillMediaUrl('p1', path.join(dir, 'notes.txt')), null, 'only still-N.png');
+  assert.equal(await stillMediaUrl('p1', path.join(dir, 'still-9.png')), null, 'only existing files');
+});
+
+test('long text assets: the list has a 200-character summary and the media URL of the whole text; short and older ones stay inline', async () => {
+  const long = '字'.repeat(3000) + 'END'; // over 4 KB in UTF-8
+  const id = await createAsset({ projectId: 'p1', kind: 'text', name: 'Script', text: long, meta: { source: 'test' } });
+  const short = await createAsset({ projectId: 'p1', kind: 'text', name: 'Short', text: 'a short one' });
+  const row = (await repo.assets.get(id))!;
+  assert.equal([...row.text_content!].length, TEXT_SUMMARY_CHARS);
+  assert.equal(await assetText(row), long, 'server code reads the whole text');
+  assert.equal(JSON.parse(row.meta_json).source, 'test', 'the caller meta is kept');
+  const list = (await getAs('/api/projects/p1/assets?kind=text', 'owner')).json().assets as {
+    id: string;
+    text: string;
+    textUrl: string | null;
+  }[];
+  const a = list.find((x) => x.id === id)!;
+  assert.equal(a.text, row.text_content);
+  assert.equal(a.textUrl, `/media/p/p1/texts/${id}/text.txt`);
+  assert.equal((await getAs(a.textUrl!, 'owner')).body, long);
+  await onlyOwnerAndAdmin(a.textUrl!);
+  const s = list.find((x) => x.id === short)!;
+  assert.deepEqual([s.text, s.textUrl], ['a short one', null]);
+  // A row from before: its text inline, whatever the size
+  run(
+    "INSERT INTO assets (id, project_id, kind, name, size, text_content, meta_json, favorite, created_at) VALUES ('old-text', 'p1', 'text', 'Old', 1, ?, '{}', 0, ?)",
+    long,
+    now(),
+  );
+  const old = (await getAs('/api/projects/p1/assets?kind=text', 'owner')).json().assets.find((x: { id: string }) => x.id === 'old-text');
+  assert.deepEqual([old.text, old.textUrl], [long, null]);
+  // Deleting the asset removes its text blob
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/assets/${id}`, headers: await as('owner') })).statusCode, 200);
+  assert.equal(await blobs.exists(`p/p1/texts/${id}/text.txt`), false);
 });
 
 test('deploy logs: admin-only blobs; a failed job carries logUrl; logs from before were moved', async () => {

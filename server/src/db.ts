@@ -131,6 +131,21 @@ const MIGRATIONS: string[] = [
   // Uploaded workflow covers are blobs (u/<userId>/covers/...): new rows keep only the object key and an empty data
   // (the column is NOT NULL); rows from before keep their image in data and are served by /api/workflow-cover-images/:id
   `ALTER TABLE workflow_cover_uploads ADD COLUMN blob_key TEXT;`,
+  // Relay channel to the AgentCore agent container (cloud only; kept here so both repositories have it)
+  `CREATE TABLE agent_control (
+     session_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, body_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+     PRIMARY KEY (session_id, id));`,
+  // Step Functions task tokens waiting on a SageMaker async inference. Only the cloud task runner writes them; the table
+  // is here so both repositories have the same contract
+  `CREATE TABLE task_callbacks (
+     inference_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, node_id TEXT NOT NULL, token TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`,
+  // Film changes sent while the agent was busy: kept in the database (not in memory) so whichever instance ends the
+  // agent's turn sends them
+  `CREATE TABLE chat_revisions (
+     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+     msg TEXT NOT NULL, text TEXT NOT NULL, lang TEXT NOT NULL, created_at INTEGER NOT NULL);
+   CREATE INDEX chat_revisions_chat ON chat_revisions (chat_id, created_at);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */

@@ -12,6 +12,8 @@ export interface Semaphore {
    * no-op). Rejects with CancelledError when `signal` aborts while waiting.
    */
   acquire(key: string, limit: number, signal: AbortSignal): Promise<() => void>;
+  /** Take a place only if one is free now (no waiting): the function that gives it back, or null */
+  tryAcquire(key: string, limit: number): Promise<(() => void) | null>;
 }
 
 /** Local: in-memory counts; waiters are served first come, first served */
@@ -43,6 +45,13 @@ export class MemorySemaphore implements Semaphore {
       signal.addEventListener('abort', ab, { once: true });
       this.pump(key); // a raised limit may have room for this waiter
     });
+    return this.releaser(key);
+  }
+
+  async tryAcquire(key: string, limit: number): Promise<(() => void) | null> {
+    this.limits.set(key, Math.max(1, limit));
+    if ((this.queues.get(key)?.length ?? 0) || (this.active.get(key) ?? 0) >= this.limits.get(key)!) return null;
+    this.active.set(key, (this.active.get(key) ?? 0) + 1);
     return this.releaser(key);
   }
 
@@ -112,31 +121,38 @@ export class DynamoSemaphore implements Semaphore {
   private expiry = () => String(Math.ceil((this.now() + this.leaseMs) / 1000));
 
   async acquire(key: string, limit: number, signal: AbortSignal): Promise<() => void> {
-    const n = Math.max(1, limit);
-    const holder = randomUUID();
-    const pk = { S: `SEM#${key}` };
     for (let round = 0; ; round++) {
       if (signal.aborted) throw new CancelledError();
-      const first = randomInt(n); // spread instances over the places instead of all racing for SLOT#0
-      for (let i = 0; i < n; i++) {
-        const sk = { S: `SLOT#${(first + i) % n}` };
-        try {
-          await this.client.send(
-            new PutItemCommand({
-              TableName: this.table,
-              Item: { PK: pk, SK: sk, holder: { S: holder }, expiresAt: { N: this.expiry() } },
-              ConditionExpression: 'attribute_not_exists(PK) OR expiresAt < :now',
-              ExpressionAttributeValues: { ':now': { N: String(Math.floor(this.now() / 1000)) } },
-            }),
-          );
-          return this.held(pk, sk, holder);
-        } catch (e) {
-          if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
-        }
-      }
+      const got = await this.tryAcquire(key, limit);
+      if (got) return got;
       const backoff = Math.min(this.maxBackoffMs, this.minBackoffMs * 2 ** round);
       await this.sleep(backoff / 2 + Math.random() * (backoff / 2), signal);
     }
+  }
+
+  /** One pass over the places: the first free (or expired) one is taken */
+  async tryAcquire(key: string, limit: number): Promise<(() => void) | null> {
+    const n = Math.max(1, limit);
+    const holder = randomUUID();
+    const pk = { S: `SEM#${key}` };
+    const first = randomInt(n); // spread instances over the places instead of all racing for SLOT#0
+    for (let i = 0; i < n; i++) {
+      const sk = { S: `SLOT#${(first + i) % n}` };
+      try {
+        await this.client.send(
+          new PutItemCommand({
+            TableName: this.table,
+            Item: { PK: pk, SK: sk, holder: { S: holder }, expiresAt: { N: this.expiry() } },
+            ConditionExpression: 'attribute_not_exists(PK) OR expiresAt < :now',
+            ExpressionAttributeValues: { ':now': { N: String(Math.floor(this.now() / 1000)) } },
+          }),
+        );
+        return this.held(pk, sk, holder);
+      } catch (e) {
+        if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+      }
+    }
+    return null;
   }
 
   private held(pk: { S: string }, sk: { S: string }, holder: string) {

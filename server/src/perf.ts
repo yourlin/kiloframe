@@ -5,6 +5,8 @@
 import { NODE_TYPE_MAP, type NodeRunState, type WorkflowGraph } from '@kiloframe/shared';
 import { repo, json } from './repo/index.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
+import { MODE } from './mode.ts';
+import { effectiveAgent } from './acp/agents.ts';
 
 /** Stages a run's time is split into (fixed order: the chart colours follow it) */
 export const PERF_STAGES = ['plan', 'wait', 'generate', 'render', 'voice', 'music', 'compose', 'other'] as const;
@@ -135,6 +137,8 @@ const agentName = async (chatId: string | null) => {
   if (!chatId) return '';
   const c = await repo.chats.get(chatId);
   const s = getSettings();
+  // In the cloud every chat runs on the AgentCore agent, whatever it picked
+  if (MODE === 'cloud') return effectiveAgent(c?.agent_id)?.name ?? 'Agent';
   return (s.agents.find((a) => a.id === (c?.agent_id || s.defaultAgentId)) ?? s.agents[0])?.name ?? 'Agent';
 };
 

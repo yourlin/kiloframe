@@ -3,6 +3,7 @@ import { Button, Image, Typography } from 'antd';
 import { PauseCircleFilled, PlayCircleFilled, FileTextOutlined } from '@ant-design/icons';
 import WaveSurfer from 'wavesurfer.js';
 import { fileUrl, thumbUrl, type Asset } from '../lib/api';
+import { useAssetText } from '../lib/hooks';
 import { PALETTE, paletteFor } from '../theme';
 import { useAppearance } from '../lib/AppearanceProvider';
 
@@ -98,8 +99,13 @@ export function MediaPreview({ asset, compact = false }: { asset: Asset; compact
         <FileTextOutlined /> {asset.kind}
       </Typography.Text>
       <pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: '8px 0 0' }}>
-        {asset.text}
+        <AssetText asset={asset} />
       </pre>
     </div>
   );
+}
+
+/** A text asset's whole text (long ones load from their media URL) */
+export function AssetText({ asset }: { asset: Pick<Asset, 'text' | 'textUrl'> }) {
+  return <>{useAssetText(asset)}</>;
 }

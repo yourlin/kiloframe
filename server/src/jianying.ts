@@ -15,6 +15,7 @@ import { envVar, ROOT_DIR, TMP_DIR } from './config.ts';
 import { MODE } from './mode.ts';
 import { blobs, localBlobs } from './blob.ts';
 import { parseCues, type Cue } from './videotools.ts';
+import { assetText } from './asset-text.ts';
 import type { TaskRow } from './tasks.ts';
 import type { WorkflowGraph } from '@kiloframe/shared';
 
@@ -51,6 +52,7 @@ export function jianyingDraftsDir(): string | null {
 
 interface AssetRow {
   id: string;
+  project_id: string;
   node_id: string | null;
   kind: string;
   name: string;
@@ -148,7 +150,8 @@ export async function draftSpec(
       spec.bgmOffset = Math.max(0, num(p.bgm_offset, 0));
       spec.fadeOut = num(p.fade_out, 1);
       const srt = assets.find((a) => a.kind === 'text' && /\.srt$/i.test(a.name));
-      if (srt?.text_content) spec.subtitles = parseCues(srt.text_content, num(m.seconds, 0));
+      const srtText = srt ? await assetText(srt) : null;
+      if (srtText) spec.subtitles = parseCues(srtText, num(m.seconds, 0));
     }
     // A clip that is gone (cleaned up): fall back to the finished film as one clip
     if (opts.narration && spec.clips.length > 1 && node) {

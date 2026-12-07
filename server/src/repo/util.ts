@@ -16,19 +16,12 @@ export const json = <T>(s: string | null | undefined, fallback: T): T => {
 export const inProject = <T extends { project_id: string }>(row: T | undefined, projectId: string): T | undefined =>
   row && row.project_id === projectId ? row : undefined;
 
-const chains = new Map<string, Promise<unknown>>();
-/**
- * Run `fn` after every earlier call with the same key has finished (one process). For read-then-write steps that were
- * atomic while the database was synchronous and are not worth a storage-level atomic method (a version's number, a
- * template's unique name); across cloud instances such a step is only as safe as it was never meant to be contended.
- */
-export function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = chains.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  const tail = next.catch(() => {});
-  chains.set(key, tail);
-  void tail.then(() => {
-    if (chains.get(key) === tail) chains.delete(key);
-  });
-  return next;
+/** `name`, or when another of `taken` has it the first free `name（2）`, `name（3）`... cut to `max` characters */
+export function uniqueName(taken: ReadonlySet<string>, name: string, max: number) {
+  if (!taken.has(name)) return name;
+  for (let i = 2; i < 1000; i++) {
+    const n = `${name.slice(0, max - 6)}（${i}）`;
+    if (!taken.has(n)) return n;
+  }
+  return `${name.slice(0, max - 10)}（${Date.now() % 100000}）`;
 }

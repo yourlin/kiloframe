@@ -29,18 +29,7 @@ import {
   PROMPT_PRESETS,
   defaultParams,
 } from '@kiloframe/shared';
-import {
-  repo,
-  now,
-  uid,
-  json,
-  inProject,
-  serialized,
-  ACTIVE_STATUSES,
-  type ProjectRow,
-  type WorkflowRow,
-  type AssetRow,
-} from './repo/index.ts';
+import { repo, now, uid, json, inProject, ACTIVE_STATUSES, type ProjectRow, type WorkflowRow, type AssetRow } from './repo/index.ts';
 import {
   requireUser,
   requireAdmin,
@@ -65,7 +54,7 @@ import {
 } from './auth.ts';
 import { CognitoError, OAUTH_COOKIE, cognitoFromEnv, oauthCookieOptions, type CognitoAuth } from './auth-cognito.ts';
 import { ul, userLang, userIdLang, ll } from './lang.ts';
-import { sseHandler, pollHandler, emit, subscribe } from './events.ts';
+import { sseHandler, pollHandler, emit } from './events.ts';
 import { longLivedKeysIn, publicSettings, updateSettings, getSettings, moduleEndpoints } from './settings.ts';
 import { createAsset, createTask, cancelTask, retryTask, taskView, mimeOf } from './tasks.ts';
 import type { FrameAt } from './videotools.ts';
@@ -131,11 +120,14 @@ import {
   requireCostApproval,
   requestBudget,
   approvedLyrics,
+  sendQueuedRevisions,
   COSTLY_TOOLS,
   type CostlyTool,
   type ChatRow,
 } from './acp/chat.ts';
-import { scopeFromToolToken, AgentProcess, workspaceDir, pickOption, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
+import { scopeFromToolToken, BRIDGE as BRIDGE_PATH } from './acp/manager.ts';
+import { availableAgents, defaultAgentId, effectiveAgent } from './acp/agents.ts';
+import { testAgent } from './acp/oneshot.ts';
 import { studioGuide, nodeCatalog } from './acp/prompts.ts';
 import { IMAGE_CRAFT, PLANNING_CRAFT, VIDEO_CRAFT } from './acp/craft.ts';
 import { ASSETS_DIR, PORT } from './config.ts';
@@ -145,6 +137,9 @@ import { finishedUpload } from './uploads.ts';
 import { MediaSigner, mediaSigner, publicOrigin } from './media-cookies.ts';
 import { blobs, parseKey, sendLocalFile } from './blob.ts';
 import { submitReview } from './human.ts';
+import { assetTextView } from './asset-text.ts';
+import { pageOf } from './paging.ts';
+import { semaphore } from './semaphore.ts';
 import {
   draftSpec,
   exportDraft,
@@ -160,6 +155,10 @@ import { fetchPageText } from './webpage.ts';
 import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg } from './media.ts';
 
 const httpError = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
+
+/** Settings as shown on Settings → Agents: in the cloud only the agent the AgentCore container runs */
+const withAvailableAgents = <T extends object>(s: T): T =>
+  MODE === 'cloud' ? { ...s, agents: availableAgents(), defaultAgentId: defaultAgentId() } : s;
 
 const projectView = async (p: ProjectRow) => {
   // Cover image: only returned if it still exists and is an image asset of this project
@@ -185,30 +184,8 @@ async function stopRevision(chatId: string, workflowId: string | null) {
   for (const r of await repo.tasks.listByWorkflow(workflowId))
     if (r.chat_id === chatId && ACTIVE_STATUSES.includes(r.status)) await cancelTask(r.id);
 }
-const reviseQueue = new Map<string, { msg: string; text: string; at: number; lang: string }[]>();
-let reviseFlush = false;
-function startReviseFlush() {
-  if (reviseFlush) return;
-  reviseFlush = true;
-  subscribe(async (e) => {
-    if (e.type !== 'chat.status') return;
-    const d = e.data as { chatId?: string; phase?: string };
-    if (d.phase !== 'idle' || !d.chatId) return;
-    const q = reviseQueue.get(d.chatId);
-    if (!q?.length) return;
-    reviseQueue.delete(d.chatId);
-    const chat = await repo.chats.get(d.chatId).catch(() => undefined);
-    if (!chat) return;
-    const zh = q[0].lang === 'zh';
-    const head =
-      q.length > 1
-        ? zh
-          ? `（你上一轮修改期间，用户又提了 ${q.length} 条修改：一起处理，有冲突时以后面的为准）\n\n`
-          : `(While you were on the last change the user sent ${q.length} more: handle them together; later ones win on conflicts)\n\n`
-        : '';
-    setTimeout(() => void sendMessage(chat, head + q.map((x) => x.msg).join('\n\n---\n\n'), q[0].lang).catch(() => {}), 300);
-  });
-}
+/** At most this many film changes wait for a busy agent per chat (the newest) */
+const REVISE_KEEP = 5;
 
 async function project(user: User, id: string): Promise<ProjectRow> {
   const p = await repo.projects.get(id);
@@ -231,6 +208,15 @@ const workflowView = (w: WorkflowRow) => ({
   updatedAt: w.updated_at,
 });
 
+/** Messages in a list: content past this many characters is cut (meta.contentTruncated) */
+const MESSAGE_VIEW_CHARS = 100_000;
+const messageListView = (m: Parameters<typeof messageView>[0]) => {
+  const v = messageView(m);
+  return v.content.length > MESSAGE_VIEW_CHARS
+    ? { ...v, content: v.content.slice(0, MESSAGE_VIEW_CHARS), meta: { ...(v.meta as object), contentTruncated: true } }
+    : v;
+};
+
 const assetView = (a: AssetRow) => ({
   id: a.id,
   projectId: a.project_id,
@@ -240,7 +226,8 @@ const assetView = (a: AssetRow) => ({
   name: a.name,
   mime: a.mime,
   size: a.size,
-  text: a.text_content,
+  // Long texts: a summary here, the whole text at textUrl (/media)
+  ...assetTextView(a),
   meta: json(a.meta_json, {}),
   favorite: !!a.favorite,
   createdAt: a.created_at,
@@ -636,8 +623,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       ),
       notifications: notificationStatus(),
       browserNotifications: s.notifications.browser,
-      agents: s.agents.filter((a) => a.enabled).map((a) => ({ id: a.id, name: a.name })),
-      defaultAgentId: s.defaultAgentId,
+      agents: availableAgents(s).map((a) => ({ id: a.id, name: a.name })),
+      defaultAgentId: defaultAgentId(s),
       eventTransport: EVENT_TRANSPORT,
       // How the web app uploads: multipart to the API (this machine) or registered PUTs to S3 (cloud, uploads.ts)
       uploadMode: MODE === 'cloud' ? 'direct' : 'multipart',
@@ -647,7 +634,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   app.get('/api/events/poll', { preHandler: requireUser }, pollHandler);
 
   // ---------------- settings (admin) ----------------
-  app.get('/api/settings', { preHandler: requireAdmin }, async () => ({ settings: publicSettings() }));
+  app.get('/api/settings', { preHandler: requireAdmin }, async () => ({ settings: withAvailableAgents(publicSettings()) }));
   app.put('/api/settings', { preHandler: requireAdmin }, async (req, reply) => {
     // Manually entered AWS keys must be temporary credentials (with a session token); long-lived keys are refused.
     if (longLivedKeysIn((req.body ?? {}) as any))
@@ -660,7 +647,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       });
     await updateSettings((req.body ?? {}) as any);
     emit({ type: 'settings', data: {} });
-    return { settings: publicSettings() };
+    return { settings: withAvailableAgents(publicSettings()) };
   });
   app.post('/api/settings/test-endpoint', { preHandler: requireAdmin }, async () => {
     const s = getSettings();
@@ -709,23 +696,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.post('/api/settings/test-agent', { preHandler: requireAdmin }, async (req) => {
     const { agentId } = (req.body ?? {}) as { agentId?: string };
-    const agent = getSettings().agents.find((a) => a.id === agentId);
+    // The configured agent as it is (also a disabled one); in the cloud only the agent of the AgentCore container
+    const agent = (MODE === 'cloud' ? availableAgents() : getSettings().agents).find((a) => a.id === agentId);
     if (!agent) return { ok: false, error: 'agent not found' };
-    const p = new AgentProcess(agent, workspaceDir('_agent-test'), async (r) => pickOption(r, ['reject_once']));
-    try {
-      await p.start();
-      return {
-        ok: true,
-        agentInfo: p.init.agentInfo ?? null,
-        protocolVersion: p.init.protocolVersion,
-        authMethods: p.init.authMethods ?? [],
-        capabilities: p.init.agentCapabilities ?? {},
-      };
-    } catch (e) {
-      return { ok: false, error: (e as Error).message };
-    } finally {
-      p.kill();
-    }
+    return testAgent(agent);
   });
 
   // ---------------- projects ----------------
@@ -793,7 +767,11 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     // chatAt: the latest message in a chat on it (a work started with the agent that has no run yet still shows in the gallery)
     // chat_ran: a chat on it already made runs (they may sit on another workflow): not a work waiting to start
     const rows = await repo.workflows.listWithChatActivity(p.id);
-    return { workflows: rows.map((w) => ({ ...workflowView(w), chatAt: w.chat_ran ? null : (w.chat_at ?? null) })) };
+    const page = pageOf(
+      rows.map((w) => ({ ...workflowView(w), chatAt: w.chat_ran ? null : (w.chat_at ?? null) })),
+      (req.query as { offset?: unknown }).offset,
+    );
+    return { workflows: page.items, next: page.next };
   });
   app.post('/api/projects/:pid/workflows', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -825,25 +803,16 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const w = (await repo.workflows.get(id))!;
     const film = b.filmAssetId ? String(b.filmAssetId) : null;
     if (film && !inProject(await repo.assets.get(film), p.id)) return reply.code(400).send({ error: 'film asset not found' });
-    // The default name counts the versions so far: one save per workflow at a time, or two get the same number
-    const { vid, name } = await serialized(`versions:${id}`, async () => {
-      const n = (await repo.workflowVersions.count(id)) + 1;
-      const vid = uid();
-      const name =
-        String(b.name ?? '')
-          .trim()
-          .slice(0, 80) || ul(req.user, `版本 ${n}`, `Version ${n}`);
-      await repo.workflowVersions.create({
-        id: vid,
-        workflow_id: id,
-        name,
-        graph_json: w.graph_json,
-        film_asset_id: film,
-        created_by: req.user!.id,
-        created_at: now(),
-      });
-      return { vid, name };
-    });
+    // The default name counts the versions so far; the repository counts and writes in one step, so two saves at once
+    // (on any instance) get two numbers
+    const vid = uid();
+    const given = String(b.name ?? '')
+      .trim()
+      .slice(0, 80);
+    const name = await repo.workflowVersions.createNumbered(
+      { id: vid, workflow_id: id, graph_json: w.graph_json, film_asset_id: film, created_by: req.user!.id, created_at: now() },
+      (n) => given || ul(req.user, `版本 ${n}`, `Version ${n}`),
+    );
     if (film) await repo.assets.update(film, { favorite: 1 }); // a saved version keeps its film in Works
     return { id: vid, name };
   });
@@ -922,7 +891,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/projects/:pid/tasks', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
-    const { status, limit, workflowId, module, withChats } = req.query as Record<string, string>;
+    const { status, limit, workflowId, module, withChats, offset } = req.query as Record<string, string>;
     // withChats, the guided view: runs of this workflow plus what its chats generated directly (songs, images, films the agent built)
     const rows = await repo.tasks.listForProject(p.id, {
       statuses: status ? [status] : undefined,
@@ -931,7 +900,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       withChats: !!withChats,
       limit: Math.min(500, Number(limit) || 200),
     });
-    return { tasks: rows.map(taskView) };
+    const page = pageOf(rows.map(taskView), offset);
+    return { tasks: page.items, next: page.next };
   });
   app.post('/api/projects/:pid/generate', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
@@ -959,13 +929,14 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/tasks/:id/logs', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
-    return {
-      logs: await repo.taskLogs.list((req.params as any).id, 2000),
-    };
+    // Up to 2000 lines of up to 8000 characters each: paged
+    const page = pageOf(await repo.taskLogs.list((req.params as any).id, 2000), (req.query as { offset?: unknown }).offset);
+    return { logs: page.items, next: page.next };
   });
   app.get('/api/tasks/:id/assets', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
-    return { assets: (await repo.assets.listByTask((req.params as any).id)).map(assetView) };
+    const page = pageOf((await repo.assets.listByTask((req.params as any).id)).map(assetView), (req.query as { offset?: unknown }).offset);
+    return { assets: page.items, next: page.next };
   });
   app.post('/api/tasks/:id/cancel', { preHandler: requireUser }, async (req) => {
     await projectOf(req.user!, 'tasks', (req.params as any).id);
@@ -1065,7 +1036,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       chatId: c?.id ?? null,
       ...(c ? { busy: chatStatus(c.id).busy } : { busy: false }),
       history: history.reverse(),
-      queued: c ? (reviseQueue.get(c.id) ?? []).map((x) => ({ text: x.text, at: x.at })) : [],
+      queued: c ? (await repo.revisions.list(c.id)).map((x) => ({ text: x.text, at: x.created_at })) : [],
     };
   });
   app.post('/api/tasks/:id/revise', { preHandler: requireUser }, async (req, reply) => {
@@ -1101,7 +1072,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         user_id: req.user!.id,
         workflow_id: t.workflow_id,
         title: ul(req.user, `修改：${t.title}`, `Changes: ${t.title}`).slice(0, 80),
-        agent_id: getSettings().defaultAgentId,
+        agent_id: defaultAgentId(),
         created_at: now(),
         updated_at: now(),
       });
@@ -1143,12 +1114,22 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const full = materials ? `${msg}\n\n${materials}` : msg;
     // The agent is still on the previous change: queue this one (sent when it is free), or stop it and go with this one
     if (busy) {
-      startReviseFlush();
-      const q = reviseQueue.get(chat.id) ?? [];
-      q.push({ msg: full, text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''), at: now(), lang: userLang(req.user) });
-      reviseQueue.set(chat.id, q.slice(-5));
+      await repo.revisions.push(
+        {
+          id: uid(),
+          chat_id: chat.id,
+          msg: full,
+          text: text || (b.polish ? (zh ? '再优化' : 'Polish') : ''),
+          lang: userLang(req.user),
+          created_at: now(),
+        },
+        REVISE_KEEP,
+      );
+      const queued = (await repo.revisions.list(chat.id)).length;
       if ((req.body as { interrupt?: boolean })?.interrupt) await stopRevision(chat.id, t.workflow_id);
-      return { ok: true, queued: q.length, chatId: chat.id, workflowId: t.workflow_id };
+      // The turn may have ended while this was being written: then nothing else would send it
+      else void sendQueuedRevisions(chat.id);
+      return { ok: true, queued, chatId: chat.id, workflowId: t.workflow_id };
     }
     sendMessage(chat, full, userLang(req.user)).catch((e) => req.log.error(e));
     return { ok: true, chatId: chat.id, workflowId: t.workflow_id };
@@ -1160,7 +1141,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const t = (await repo.tasks.get(id))!;
     const c = (await workChats(t, req.user!.id))[0];
     if (!c) return { ok: false };
-    reviseQueue.delete(c.id);
+    await repo.revisions.clear(c.id);
     await stopRevision(c.id, t.workflow_id);
     return { ok: true };
   });
@@ -1169,7 +1150,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     await projectOf(req.user!, 'tasks', id);
     const t = (await repo.tasks.get(id))!;
     const c = (await workChats(t, req.user!.id))[0];
-    if (c) reviseQueue.delete(c.id);
+    if (c) await repo.revisions.clear(c.id);
     return { ok: true };
   });
   // A version's name (each run of a workflow is a version of the work)
@@ -1287,7 +1268,6 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     const offset = Math.max(0, Number(q.offset) || 0);
     return { total: list.length, cats, items: list.slice(offset, offset + 48) };
   });
-  const exporting = new Set<string>();
   app.post('/api/tasks/:id/jianying', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     await projectOf(req.user!, 'tasks', id);
@@ -1303,8 +1283,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
     );
     const spec = await draftSpec(t, { look, narration: !!b.narration, muteVoice: !!b.muteVoice });
     if (!spec) return reply.code(400).send({ error: 'no_video' });
-    if (exporting.has(id)) return reply.code(409).send({ error: 'busy' });
-    exporting.add(id);
+    // One export per task at a time, across instances (two writes of one draft package would clash)
+    const release = await semaphore.tryAcquire(`jianying-export:${id}`, 1);
+    if (!release) return reply.code(409).send({ error: 'busy' });
     try {
       const made = pack
         ? { mode: 'package' as const, ...(await packageDraft(spec, { projectId: t.project_id, taskId: t.id }, jy.writeDraft)) }
@@ -1321,7 +1302,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       req.log.warn({ err: e }, 'jianying export failed');
       return reply.code(500).send({ error: (e as Error).message });
     } finally {
-      exporting.delete(id);
+      release();
     }
   });
   app.post('/api/tasks/:id/retry', { preHandler: requireUser }, async (req) => {
@@ -1354,12 +1335,15 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   // ---------------- assets ----------------
   app.get('/api/projects/:pid/assets', { preHandler: requireUser }, async (req) => {
     const p = await project(req.user!, (req.params as any).pid);
-    const { kind, favorite, q } = req.query as Record<string, string>;
-    return {
-      assets: (
-        await repo.assets.listForProject(p.id, { kind: kind || undefined, favorite: favorite === '1', q: q || undefined, limit: 500 })
-      ).map(assetView),
-    };
+    const { kind, favorite, q, offset } = req.query as Record<string, string>;
+    const rows = await repo.assets.listForProject(p.id, {
+      kind: kind || undefined,
+      favorite: favorite === '1',
+      q: q || undefined,
+      limit: 500,
+    });
+    const page = pageOf(rows.map(assetView), offset);
+    return { assets: page.items, next: page.next };
   });
   app.patch('/api/assets/:id', { preHandler: requireUser }, async (req) => {
     const id = (req.params as any).id;
@@ -1547,7 +1531,8 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
         id: c.id,
         title: c.title,
         workflowId: c.workflow_id,
-        agentId: c.agent_id,
+        // In the cloud a chat that picked another agent runs on Claude: show that
+        agentId: MODE === 'cloud' ? (effectiveAgent(c.agent_id)?.id ?? c.agent_id) : c.agent_id,
         mode: c.collab_mode ?? 'auto',
         director: c.director ?? null,
         updatedAt: c.updated_at,
@@ -1566,7 +1551,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
       user_id: req.user!.id,
       workflow_id: workflowId ?? null,
       title: chatTitle,
-      agent_id: agentId || getSettings().defaultAgentId,
+      agent_id: agentId || defaultAgentId(),
       created_at: now(),
       updated_at: now(),
     });
@@ -1597,10 +1582,9 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
   });
   app.get('/api/chats/:id/messages', { preHandler: requireUser }, async (req) => {
     const c = await chatOf(req);
-    return {
-      messages: (await repo.messages.list(c.id)).map(messageView),
-      status: chatStatus(c.id),
-    };
+    // Oldest first, paged; one message is cut at MESSAGE_VIEW_CHARS (a brief may hold 400k characters, 1.2 MB in UTF-8)
+    const page = pageOf((await repo.messages.list(c.id)).map(messageListView), (req.query as { offset?: unknown }).offset);
+    return { messages: page.items, next: page.next, status: chatStatus(c.id) };
   });
   app.post('/api/chats/:id/messages', { preHandler: requireUser }, async (req, reply) => {
     const c = await chatOf(req);
@@ -2117,6 +2101,7 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
               emit({ type: 'asset', projectId: p.id, userId: p.owner_id, data: { id: aid } });
             },
             scopeKey: scope.chatId ?? `project:${p.id}`,
+            stillUrl: (file: string) => m.stillMediaUrl(p.id, file),
           });
         } catch (e) {
           const code = (e as { statusCode?: number }).statusCode;

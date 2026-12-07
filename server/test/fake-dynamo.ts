@@ -281,7 +281,7 @@ export class FakeDynamo {
       if (!check(i.ConditionExpression, cur, i.ExpressionAttributeNames, i.ExpressionAttributeValues))
         throw fail('ConditionalCheckFailedException');
       this.items.delete(itemKey(i.Key.PK.S, i.Key.SK.S));
-      return {};
+      return i.ReturnValues === 'ALL_OLD' && cur.PK ? { Attributes: clone(cur) } : {};
     }
     if (cmd instanceof UpdateItemCommand) {
       const cur = this.load(i.Key) ?? {};

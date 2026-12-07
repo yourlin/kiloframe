@@ -6,7 +6,8 @@ import { awsClientConfig } from './aws.ts';
 /**
  * SageMaker Async completion notifications: Endpoint -> SNS(success/error) -> SQS <- local long polling.
  * Outbound requests only; Studio exposes no ports. Messages are dispatched by inferenceId (= task jobId).
- * In the cloud the queue triggers a Lambda instead, which hands each batch to handleNotificationBatch.
+ * In the cloud the queue triggers the notify Lambda instead, which answers the waiting Step Functions task
+ * (../sfn/notify.ts).
  */
 export interface AsyncNotification {
   inferenceId: string;
@@ -53,7 +54,8 @@ export function waitForNotification(inferenceId: string, signal: AbortSignal): P
   });
 }
 
-function parse(body: string): AsyncNotification | null {
+/** One SNS message body (raw delivery or the SNS envelope); null when it is not a SageMaker async notification */
+export function parseNotification(body: string): AsyncNotification | null {
   try {
     let msg = JSON.parse(body);
     if (msg.Type === 'Notification' && typeof msg.Message === 'string') msg = JSON.parse(msg.Message); // non-raw delivery
@@ -78,7 +80,7 @@ function parse(body: string): AsyncNotification | null {
 export function handleNotificationBatch(messages: { body?: string }[]): number {
   let n = 0;
   for (const m of messages) {
-    const note = parse(m.body ?? '');
+    const note = parseNotification(m.body ?? '');
     if (!note) continue;
     n++;
     received++;
@@ -89,7 +91,7 @@ export function handleNotificationBatch(messages: { body?: string }[]): number {
   return n;
 }
 
-/** Local mode only: long-poll the queue. In the cloud SQS invokes a Lambda that calls handleNotificationBatch */
+/** Local mode only: long-poll the queue. In the cloud SQS invokes the notify Lambda (../sfn/notify.ts) */
 export function startNotificationLoop() {
   if (running || MODE === 'cloud') return;
   running = true;

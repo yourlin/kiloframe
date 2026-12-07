@@ -8,13 +8,13 @@ directory names an account, Region, domain or certificate: every value is a para
 
 ## What it creates
 
-| Part    | Resources                                                                                                                                                                                                                                                                                                                                                     |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambdas, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`                 |
-| Data    | DynamoDB single table (`PK`/`SK`, indexes `GSI1`–`GSI3` on `GSI<n>PK`/`GSI<n>SK`, TTL `expiresAt`, on demand, PITR); its resource policy denies data access that does not come through the VPC's DynamoDB gateway endpoint. Main bucket (project media), frontend bucket, outbound bucket for SaaS reference images                                           |
-| Entry   | CloudFront: `/*` frontend bucket (OAC), `/api/*` VPC origin to the internal ALB (no caching, every viewer header incl. Cookie and Authorization), `/media/*` main bucket (OAC, signed cookies, `nosniff` + `CSP: sandbox`). WAF WebACL (AWS managed rules + per-IP rate limit). Cognito user pool and app client                                              |
-| Compute | API Lambda (container image, arm64, Lambda Web Adapter), media Lambdas from one image with ffmpeg (upload ingest on S3 → EventBridge, media ops the API calls), notify Lambda (SNS → SQS, for SageMaker async results), scheduled Lambda (EventBridge Scheduler), render Lambda (isolated subnet, egress to the S3 prefix list only), Step Functions skeleton |
-| Agent   | AgentCore Runtime (`AWS::BedrockAgentCore::Runtime`, the L1 `CfnRuntime` in aws-cdk-lib) in VPC network mode, when `agentImageUri` is set                                                                                                                                                                                                                     |
+| Part    | Resources                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network | VPC with public (NAT only), private (API, agent, task Lambdas, internal ALB) and isolated (render Lambdas, no NAT route) subnets. Gateway endpoints for S3 and DynamoDB; interface endpoints for `sagemaker.api`, `sagemaker.runtime`, `bedrock-runtime`, `bedrock-agentcore`, `secretsmanager`, `sqs`, `sts`, `logs`, `monitoring`, `states`                                                  |
+| Data    | DynamoDB single table (`PK`/`SK`, indexes `GSI1`–`GSI3` on `GSI<n>PK`/`GSI<n>SK`, TTL `expiresAt`, on demand, PITR); its resource policy denies data access that does not come through the VPC's DynamoDB gateway endpoint. Main bucket (project media), frontend bucket, outbound bucket for SaaS reference images                                                                            |
+| Entry   | CloudFront: `/*` frontend bucket (OAC), `/api/*` VPC origin to the internal ALB (no caching, every viewer header incl. Cookie and Authorization), `/media/*` main bucket (OAC, signed cookies, `nosniff` + `CSP: sandbox`). WAF WebACL (AWS managed rules + per-IP rate limit). Cognito user pool and app client                                                                               |
+| Compute | API Lambda (container image, arm64, Lambda Web Adapter), media Lambdas from one image with ffmpeg (upload ingest on S3 → EventBridge, media ops the API calls), notify Lambda (SNS → SQS, for SageMaker async results), scheduled Lambda (EventBridge Scheduler), render Lambda (isolated subnet, egress to the S3 prefix list only), task state machine (Step Functions) with its step Lambda |
+| Agent   | AgentCore Runtime (`AWS::BedrockAgentCore::Runtime`, the L1 `CfnRuntime` in aws-cdk-lib) in VPC network mode, when `agentImageUri` is set                                                                                                                                                                                                                                                      |
 
 Stacks: `Kiloframe` (everything) and `KiloframeWaf` (the WebACL). A CloudFront-scope WebACL can only be created in the
 Region AWS designates for CloudFront global resources (see the AWS WAF developer guide); CDK checks this. When `region`
@@ -34,6 +34,7 @@ that lists them all.
 | `wafRegion`                                | unless `webAclArn` | Region of the CloudFront-scope WebACL (see above)                                                                                 |
 | `webAclArn`                                | no                 | Existing CloudFront-scope WebACL to attach instead of creating one                                                                |
 | `apiImageUri`                              | yes                | ECR image of the API, `<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>` or `@sha256:...`, arm64                             |
+| `tasksImageUri`                            | yes                | ECR image of the task Lambdas (step, notify): `server/lambda/Dockerfile` target `tasks`, arm64, same URI forms                    |
 | `mediaImageUri`                            | yes                | ECR image of the media Lambdas ([`media/Dockerfile`](../../media/Dockerfile): server code + ffmpeg), same format, arm64           |
 | `mediaPrivateKeySecretName`                | no                 | Secrets Manager name of the signing private key, default `kiloframe/media/cloudfront-private-key` (the stack creates it)          |
 | `mediaCookieHours`                         | no                 | Hours a `/media/*` signed cookie is valid, 1–24, default 4 (the web app renews it before then)                                    |
@@ -66,7 +67,13 @@ here assumes one.
    docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile -t kiloframe-api:<tag> --load .
    ```
 
-   `--provenance=false` keeps the push a single image manifest, which Lambda accepts.
+   `--provenance=false` keeps the push a single image manifest, which Lambda accepts. The task Lambdas (state machine
+   step, SageMaker notifications) use the same Dockerfile's `tasks` target, the same code without the Web Adapter; push
+   it to its own repository (`kiloframe-tasks`) and pass it as `tasksImageUri`:
+
+   ```
+   docker buildx build --platform linux/arm64 --provenance=false -f server/lambda/Dockerfile --target tasks -t kiloframe-tasks:<tag> --load .
+   ```
 
 3. **Push** it:
 
@@ -201,18 +208,18 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
 
 ## Not done yet
 
-- **API Lambda, interim state.** Until the DynamoDB repository lands, every Lambda instance keeps its own SQLite database
-  in `/tmp/kiloframe` (not shared, lost on recycle), and workflow tasks still run inside the instance that started them
-  (Step Functions takes over in stage 4). A cold start also downloads the motion fonts and the muser engine into `/tmp`
-  (about 135 MB, through NAT), started by `registerMotionRoutes`. Files that tasks write in the instance (generation
-  outputs) are not uploaded to S3 yet; that comes with the Step Functions task runner.
+- **API Lambda.** Its data is in DynamoDB (shared by every instance). The API image has no ffmpeg: media work (upload ingest, thumbnails, media
+  info, posters, frame grabs) runs in the media Lambdas, and the API skips the motion font / muser prefetch.
 
 - **NAT egress allowlist.** Egress through NAT is open. The plan is an AWS Network Firewall between the private subnets
   and NAT with a stateful domain-list rule group built from `egressAllowedDomains` (Hugging Face, SaaS vendors, web
   fetch); it needs firewall subnets and per-AZ route changes, so it is left out until it can be tested.
-- **Handlers.** Notify, scheduled and render Lambdas run placeholder code (`index.notify`, `index.tick`,
-  `index.render`); the render Lambda becomes a container image with chrome-headless-shell and ffmpeg.
-  The state machine is `Pass → Succeed`.
+- **Handlers.** Scheduled and render Lambdas run placeholder code (`index.tick`, `index.render`); the render Lambda
+  becomes a container image with chrome-headless-shell and ffmpeg.
+- **Tasks.** The state machine (`server/src/sfn/definition.ts`) runs a task's nodes layer by layer, each node in the step
+  Lambda (15 minutes at most). SageMaker async nodes return once submitted and are collected after the SNS notification,
+  so the Endpoints' async notification config must point at the `InferenceResultsTopicArn` output. Nodes that need
+  ffmpeg, a human, a long render or an external service's own polling do not fit one step yet (see `server/src/sfn/step.ts`).
 - **ALB listener** is HTTP on port 80, reachable only from the VPC CIDR (CloudFront VPC origin ENIs). Add an HTTPS
   listener when a private certificate is available.
 - **Media key layout.** CloudFront forwards `/media/<key>` to S3 as `media/<key>`, so the cloud BlobStore stores each

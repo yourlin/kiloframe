@@ -3,7 +3,22 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { all, get, migrate, run, tx } from '../db.ts';
 import { ACTIVE_STATUSES, MEDIA_KINDS, type Repo } from './repo.ts';
-import type { AssetRow, ChatRow, FeedbackRow, MessageRow, ProjectRow, TaskRow, UserRow, WorkflowRow } from './types.ts';
+import { uniqueName } from './util.ts';
+import type {
+  AgentControlRow,
+  AssetRow,
+  ChatRow,
+  FeedbackRow,
+  MessageRow,
+  ProjectRow,
+  RevisionRow,
+  TaskCallbackRow,
+  TaskRow,
+  UserRow,
+  UserTemplateRow,
+  WorkflowRow,
+} from './types.ts';
+import type { NodeRunState } from '@kiloframe/shared';
 
 const COLUMNS: Record<string, readonly string[]> = {
   users: ['display_name', 'password_hash', 'must_change_password', 'updated_at', 'prefs_json', 'created_at'],
@@ -122,6 +137,10 @@ export class SqliteRepo implements Repo {
         value,
         at,
       ),
+    putIf: async (key, value, at, expected) =>
+      expected === undefined
+        ? run('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING', key, value, at).changes > 0
+        : run('UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ?', value, at, key, expected).changes > 0,
   };
 
   projects: Repo['projects'] = {
@@ -178,6 +197,14 @@ export class SqliteRepo implements Repo {
     list: async (wid, limit) => all('SELECT * FROM workflow_versions WHERE workflow_id = ? ORDER BY created_at DESC LIMIT ?', wid, limit),
     count: async (wid) => get<{ n: number }>('SELECT COUNT(*) AS n FROM workflow_versions WHERE workflow_id = ?', wid)!.n,
     create: async (v) => insert('workflow_versions', v),
+    // One synchronous transaction: nothing else runs between the count and the insert
+    createNumbered: async (v, name) =>
+      tx(() => {
+        const n = get<{ n: number }>('SELECT COUNT(*) AS n FROM workflow_versions WHERE workflow_id = ?', v.workflow_id)!.n + 1;
+        const row = { ...v, name: name(n) };
+        insert('workflow_versions', row);
+        return row.name;
+      }),
     delete: async (id, wid) => void run('DELETE FROM workflow_versions WHERE id = ? AND workflow_id = ?', id, wid),
   };
 
@@ -198,6 +225,14 @@ export class SqliteRepo implements Repo {
         ).changes > 0
       );
     },
+    setNodeState: async (id, nodeId, state, opts) =>
+      tx(() => {
+        const row = get<{ node_states_json: string; status: string }>('SELECT node_states_json, status FROM tasks WHERE id = ?', id);
+        if (!row || (opts?.whileRunning && row.status !== 'running')) return undefined;
+        const states = { ...(JSON.parse(row.node_states_json || '{}') as Record<string, NodeRunState>), [nodeId]: state };
+        run('UPDATE tasks SET node_states_json = ? WHERE id = ?', JSON.stringify(states), id);
+        return states;
+      }),
     claimNextQueued: async (t) =>
       get<TaskRow>(
         `UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?)
@@ -240,6 +275,24 @@ export class SqliteRepo implements Repo {
     listByStatus: async (status) => all<TaskRow>('SELECT * FROM tasks WHERE status = ?', status),
     countActiveByModule: async (m) =>
       get<{ c: number }>("SELECT COUNT(*) AS c FROM tasks WHERE module = ? AND status IN ('queued','running')", m)!.c,
+  };
+
+  taskCallbacks: Repo['taskCallbacks'] = {
+    put: async (c) =>
+      tx(() => {
+        run('DELETE FROM task_callbacks WHERE expires_at < ?', c.created_at);
+        run(
+          'INSERT OR REPLACE INTO task_callbacks (inference_id, task_id, node_id, token, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+          c.inference_id,
+          c.task_id,
+          c.node_id,
+          c.token,
+          c.created_at,
+          c.expires_at,
+        );
+      }),
+    take: async (inferenceId, at) =>
+      get<TaskCallbackRow>('DELETE FROM task_callbacks WHERE inference_id = ? AND expires_at >= ? RETURNING *', inferenceId, at),
   };
 
   taskLogs: Repo['taskLogs'] = {
@@ -481,7 +534,31 @@ export class SqliteRepo implements Repo {
     get: async (id) => get('SELECT * FROM user_templates WHERE id = ?', id),
     listByUser: async (userId) => all('SELECT * FROM user_templates WHERE user_id = ? ORDER BY updated_at DESC', userId),
     create: async (t) => insert('user_templates', t),
+    createUnique: async (t, o) =>
+      tx(() => {
+        const mine = all<UserTemplateRow>('SELECT id, name, source_workflow_id FROM user_templates WHERE user_id = ?', t.user_id);
+        const same = t.source_workflow_id ? mine.find((r) => r.source_workflow_id === t.source_workflow_id) : undefined;
+        if (same) return { existing: same.id };
+        const name = uniqueName(new Set(mine.map((r) => r.name)), t.name, o.nameMax);
+        if (mine.length >= o.max) return 'limit' as const;
+        insert('user_templates', { ...t, name });
+        return { id: t.id, name };
+      }),
     update: async (id, patch) => update('user_templates', id, patch),
+    updateUnique: async (id, patch, o) =>
+      tx(() => {
+        const cur = get<UserTemplateRow>('SELECT id, user_id, name FROM user_templates WHERE id = ?', id);
+        if (!cur) return undefined;
+        let name = patch.name;
+        if (name !== undefined) {
+          const taken = new Set(
+            all<{ name: string }>('SELECT name FROM user_templates WHERE user_id = ? AND id <> ?', cur.user_id, id).map((r) => r.name),
+          );
+          name = taken.has(name) && o.keepNameOnClash ? cur.name : uniqueName(taken, name, o.nameMax);
+        }
+        update('user_templates', id, { ...patch, ...(name !== undefined ? { name } : {}) });
+        return name ?? cur.name;
+      }),
     delete: async (id, userId) => run('DELETE FROM user_templates WHERE id = ? AND user_id = ?', id, userId).changes > 0,
   };
 
@@ -507,7 +584,30 @@ export class SqliteRepo implements Repo {
     listAll: async () => all('SELECT * FROM characters'),
     create: async (c) => insert('characters', c),
     update: async (id, patch) => update('characters', id, patch),
+    setImages: async (id, expected, images, at) =>
+      run('UPDATE characters SET images_json = ?, updated_at = ? WHERE id = ? AND images_json = ?', images, at, id, expected).changes > 0,
     delete: async (id) => void run('DELETE FROM characters WHERE id = ?', id),
+  };
+
+  revisions: Repo['revisions'] = {
+    push: async (r, keep) =>
+      tx(() => {
+        insert('chat_revisions', r);
+        run(
+          'DELETE FROM chat_revisions WHERE chat_id = ? AND rowid NOT IN (SELECT rowid FROM chat_revisions WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)',
+          r.chat_id,
+          r.chat_id,
+          keep,
+        );
+      }),
+    list: async (chatId) => all<RevisionRow>('SELECT * FROM chat_revisions WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
+    take: async (chatId) =>
+      tx(() => {
+        const rows = all<RevisionRow>('SELECT * FROM chat_revisions WHERE chat_id = ? ORDER BY created_at, rowid', chatId);
+        run('DELETE FROM chat_revisions WHERE chat_id = ?', chatId);
+        return rows;
+      }),
+    clear: async (chatId) => void run('DELETE FROM chat_revisions WHERE chat_id = ?', chatId),
   };
 
   agentTokens: Repo['agentTokens'] = {
@@ -516,5 +616,23 @@ export class SqliteRepo implements Repo {
     byHash: async (h) => get('SELECT * FROM agent_tokens WHERE token_hash = ?', h),
     markUsed: async (h, at) => void run('UPDATE agent_tokens SET last_used_at = ? WHERE token_hash = ?', at, h),
     revoke: async (id, userId) => run('DELETE FROM agent_tokens WHERE id = ? AND user_id = ?', id, userId).changes > 0,
+  };
+
+  agentControl: Repo['agentControl'] = {
+    put: async (c) =>
+      void run(
+        'INSERT OR REPLACE INTO agent_control (session_id, id, kind, body_json, created_at) VALUES (?, ?, ?, ?, ?)',
+        c.session_id,
+        c.id,
+        c.kind,
+        c.body_json,
+        c.created_at,
+      ),
+    take: async (sessionId) =>
+      tx(() => {
+        const rows = all<AgentControlRow>('SELECT * FROM agent_control WHERE session_id = ? ORDER BY created_at, id', sessionId);
+        run('DELETE FROM agent_control WHERE session_id = ?', sessionId);
+        return rows.map((x) => ({ ...x }));
+      }),
   };
 }
