@@ -35,6 +35,23 @@ jobs:
       - run: pnpm test:server
       - run: pnpm build
 
+  cdk:
+    name: CDK (synth with placeholder parameters, assertion tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # No AWS credentials: made-up account / Region / images, nothing is looked up or deployed
+      - run: pnpm --filter @kiloframe/cdk test
+      - run: pnpm --filter @kiloframe/cdk synth:ci
+
   python:
     name: SageMaker scripts (ruff, offline tests)
     runs-on: ubuntu-latest
