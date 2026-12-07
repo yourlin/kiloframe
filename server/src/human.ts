@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import type { MediaRef, ReviewState } from '@kiloframe/shared';
 import { repo } from './repo/index.ts';
 import { CancelledError } from './providers/types.ts';
-import { agentComplete } from './acp/manager.ts';
+import { agentComplete } from './acp/oneshot.ts';
 import { stripFences } from './acp/prompts.ts';
 
 /** Nodes waiting for a human decision: key = taskId:nodeId */

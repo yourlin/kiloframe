@@ -225,3 +225,16 @@ export interface AgentTokenRow {
   last_used_at: number | null;
   allow_costly: number;
 }
+
+/**
+ * A message for the agent container serving one AgentCore runtime session (the relay channel of acp/agentcore.ts): a
+ * permission answer or a cancel, read and removed by the container while a turn is open.
+ */
+export interface AgentControlRow {
+  /** The runtime session (runtimeSessionIdOf(chatId)) */
+  session_id: string;
+  id: string;
+  kind: 'permission' | 'cancel';
+  body_json: string;
+  created_at: number;
+}

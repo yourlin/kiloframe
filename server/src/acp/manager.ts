@@ -6,8 +6,9 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import type { ActiveSession, ClientConnection } from '@agentclientprotocol/sdk';
-import { getSettings, type AgentConfig } from '../settings.ts';
+import type { AgentConfig } from '../settings.ts';
 import { WORKSPACES_DIR, agentApiUrl } from '../config.ts';
+import { effectiveAgent } from './agents.ts';
 import { issueToolToken, type ToolScope } from './tokens.ts';
 import type { AgentRunner, TurnSession } from './runner.ts';
 
@@ -46,9 +47,7 @@ export function workspaceDir(projectId: string) {
 }
 
 export function resolveAgent(agentId?: string): AgentConfig {
-  const s = getSettings();
-  const agents = s.agents.filter((a) => a.enabled);
-  const a = agents.find((x) => x.id === (agentId || s.defaultAgentId)) ?? agents[0];
+  const a = effectiveAgent(agentId);
   if (!a) throw new Error('No ACP agent configured. Add one in Settings → Agents.');
   return a;
 }
@@ -260,42 +259,5 @@ export async function runTurn(session: TurnSession, prompt: string, sink: TurnSi
       default:
         break;
     }
-  }
-}
-
-/**
- * One-shot text generation used by workflow agent nodes: a fresh agent process and
- * session, no studio tools, and every tool permission is rejected — pure text in/out.
- */
-export async function agentComplete(
-  prompt: string,
-  opts: { projectId: string; agentId?: string; signal?: AbortSignal; onText?: (t: string) => void },
-) {
-  const agent = resolveAgent(opts.agentId);
-  const cwd = path.join(workspaceDir(opts.projectId), '.agent-nodes');
-  fs.mkdirSync(cwd, { recursive: true });
-  const p = new AgentProcess(agent, cwd, async (req) => pickOption(req, ['reject_once', 'reject_always']));
-  const onAbort = () => p.kill();
-  opts.signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    await p.start();
-    const { session } = await p.newSession();
-    let text = '';
-    await runTurn(
-      session,
-      prompt,
-      {
-        text: (c) => {
-          text += c;
-          opts.onText?.(text);
-        },
-      },
-      getSettings().agentTimeoutSeconds * 1000,
-      opts.signal,
-    );
-    return text.trim();
-  } finally {
-    opts.signal?.removeEventListener('abort', onAbort);
-    p.kill();
   }
 }
