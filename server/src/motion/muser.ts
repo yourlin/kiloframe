@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR, ROOT_DIR, envVar } from '../config.ts';
+import { MODE } from '../mode.ts';
 import { all, now, run } from '../db.ts';
 import { sha256 } from './runtime.ts';
 
@@ -161,6 +162,8 @@ export interface PluginSettings {
 }
 const SETTINGS_KEY = 'motionAudioPlugins';
 export function pluginSettings(): PluginSettings {
+  // Cloud: no third-party plugins at all, whatever is stored (an uploaded project must use built-in sounds)
+  if (MODE === 'cloud') return { enabled: false, dirs: [], acknowledgedAt: null };
   const row = all<{ value: string }>('SELECT value FROM settings WHERE key = ?', SETTINGS_KEY)[0];
   try {
     const v = row ? JSON.parse(row.value) : {};
@@ -175,6 +178,7 @@ export function pluginSettings(): PluginSettings {
 }
 /** Validate and store: absolute, existing directories only; enabling requires the security notice to be confirmed */
 export function savePluginSettings(next: { enabled?: boolean; dirs?: string[]; acknowledge?: boolean }): PluginSettings {
+  if (MODE === 'cloud' && next.enabled) throw new Error('Third-party plugins are not available in the cloud');
   const cur = pluginSettings();
   const dirs = (next.dirs ?? cur.dirs).map((d) => d.trim()).filter(Boolean);
   const bad = dirs.filter((d) => !path.isAbsolute(d) || !fs.existsSync(d) || !fs.statSync(d).isDirectory());

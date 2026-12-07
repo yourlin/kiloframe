@@ -129,7 +129,17 @@ import { ASSETS_DIR, PORT } from './config.ts';
 import { EVENT_TRANSPORT } from './mode.ts';
 import { blobs, parseKey, sendLocalFile } from './blob.ts';
 import { submitReview } from './human.ts';
-import { draftSpec, exportDraft, jianyingAvailable, jyAssets, JY_KINDS, type JyKind } from './jianying.ts';
+import {
+  draftSpec,
+  exportDraft,
+  jianyingAvailable,
+  jianyingDraftsDir,
+  jyAssets,
+  JY_KINDS,
+  packageDraft,
+  type DraftWriter,
+  type JyKind,
+} from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
 import { assetMediaUrls, thumbUrlOf, ensureThumb, setVideoPoster, purgeAsset, curate, ffmpeg, type AssetFileRow } from './media.ts';
 
@@ -446,7 +456,12 @@ function workChats(t: { workflow_id: string | null; chat_id: string | null }, us
   );
 }
 
-export async function registerRoutes(app: FastifyInstance) {
+export interface RouteDeps {
+  /** JianYing draft export (tests stub these: jianying-pro is not installed there) */
+  jianying?: { available?: () => boolean; draftsDir?: () => string | null; writeDraft?: DraftWriter };
+}
+
+export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {}) {
   // ---------------- auth ----------------
   app.post('/api/auth/login', async (req, reply) => {
     const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
@@ -1284,8 +1299,17 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: (e as Error).name === 'AbortError' ? 'the page took too long' : (e as Error).message });
     }
   });
-  // Export a finished work as a JianYing (剪映) draft (when jianying-pro is installed on this machine)
-  app.get('/api/jianying', { preHandler: requireUser }, async () => ({ available: jianyingAvailable() }));
+  // Export a finished work as a JianYing (剪映) draft (when jianying-pro is installed on this machine): straight into
+  // JianYing's drafts folder when this machine has one (`local`), or as a zip package to download (always offered)
+  const jy = {
+    available: deps.jianying?.available ?? jianyingAvailable,
+    draftsDir: deps.jianying?.draftsDir ?? jianyingDraftsDir,
+    writeDraft: deps.jianying?.writeDraft ?? exportDraft,
+  };
+  app.get('/api/jianying', { preHandler: requireUser }, async () => {
+    const available = jy.available();
+    return { available, local: available && !!jy.draftsDir(), package: available };
+  });
   // JianYing library items for the export dialog (search, free only, paged)
   app.get('/api/jianying/assets', { preHandler: requireUser }, async (req, reply) => {
     const q = req.query as { kind?: string; q?: string; offset?: string; free?: string; cat?: string };
@@ -1303,10 +1327,12 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post('/api/tasks/:id/jianying', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as any).id;
     projectOf(req.user!, 'tasks', id);
-    if (!jianyingAvailable()) return reply.code(400).send({ error: 'jianying_unavailable' });
+    if (!jy.available()) return reply.code(400).send({ error: 'jianying_unavailable' });
     const t = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id)!;
     if (t.status !== 'succeeded') return reply.code(400).send({ error: 'task_not_finished' });
-    const b = (req.body ?? {}) as { look?: Record<string, unknown>; narration?: boolean; muteVoice?: boolean };
+    const b = (req.body ?? {}) as { look?: Record<string, unknown>; narration?: boolean; muteVoice?: boolean; package?: boolean };
+    // A package when asked, or when there is no JianYing drafts folder here (a server, the cloud)
+    const pack = b.package === true || !jy.draftsDir();
     // Only resource ids from the dialog (digits); anything else is ignored
     const look = Object.fromEntries(
       Object.entries(b.look ?? {}).filter(([k, v]) => k in JY_KINDS && typeof v === 'string' && /^\d{6,24}$/.test(v)),
@@ -1316,9 +1342,12 @@ export async function registerRoutes(app: FastifyInstance) {
     if (exporting.has(id)) return reply.code(409).send({ error: 'busy' });
     exporting.add(id);
     try {
+      const made = pack
+        ? { mode: 'package' as const, ...(await packageDraft(spec, { projectId: t.project_id, taskId: t.id }, jy.writeDraft)) }
+        : { mode: 'local' as const, ...(await jy.writeDraft(spec)) };
       return {
         ok: true,
-        ...(await exportDraft(spec)),
+        ...made,
         clips: spec.clips.length,
         subtitles: spec.subtitles.length,
         music: !!spec.bgm,
