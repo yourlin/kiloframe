@@ -76,7 +76,7 @@ import {
   type Item,
   type SpillStore,
 } from './dynamo-base.ts';
-import { uniqueName } from './util.ts';
+import { claimSpan, COST_SPAN_KEEP_MS, json, uniqueName } from './util.ts';
 
 export { MemorySpillStore, type DynamoClient, type SpillStore } from './dynamo-base.ts';
 
@@ -1331,7 +1331,12 @@ export class DynamoRepo implements Repo {
   taskCallbacks: Repo['taskCallbacks'] = {
     put: async (c) =>
       this.t.put({
-        ...toItem(c, { PK: `TASKCB#${c.inference_id}`, SK: 'TASKCB' }),
+        ...toItem(c, {
+          PK: `TASKCB#${c.inference_id}`,
+          SK: 'TASKCB',
+          GSI1PK: 'TASKCB',
+          GSI1SK: `${pad(c.created_at)}#${c.inference_id}`,
+        }),
         expiresAt: { N: String(Math.ceil(c.expires_at / 1000)) },
       }),
     take: async (inferenceId, at) => {
@@ -1341,6 +1346,44 @@ export class DynamoRepo implements Repo {
       const row = r.Attributes ? rowOf<TaskCallbackRow>(r.Attributes) : undefined;
       // TTL deletion lags: an expired row is gone now, but it does not count
       return row && row.expires_at >= at ? row : undefined;
+    },
+    // shortcut: one GSI1 partition for every waiting token (a few hundred at most); shard it if that ever grows
+    listCreatedBefore: async (before, at, limit) =>
+      (
+        await this.t.query({
+          index: 'GSI1',
+          pk: 'TASKCB',
+          sk: { lte: pad(before) },
+          filter: (it) => (N(it, 'expires_at') ?? 0) >= at,
+        })
+      )
+        .slice(0, limit)
+        .map((it) => rowOf<TaskCallbackRow>(it)),
+  };
+
+  // One item per endpoint, written only when it still has the version read (concurrent steps retry)
+  costSpans: Repo['costSpans'] = {
+    claim: async (endpoint, from, to, at) => {
+      for (let i = 0; ; i++) {
+        const it = await this.t.get(`COSTSPANS#${endpoint}`, 'COSTSPANS');
+        const ver = N(it, 'ver') ?? 0;
+        const r = claimSpan(json<[number, number][]>(S(it, 'spans'), []), from, to, at);
+        try {
+          await this.t.put(
+            {
+              ...key(`COSTSPANS#${endpoint}`, 'COSTSPANS'),
+              spans: { S: JSON.stringify(r.spans) },
+              ver: { N: String(ver + 1) },
+              expiresAt: { N: String(Math.ceil((at + COST_SPAN_KEEP_MS) / 1000)) },
+            },
+            it ? `ver = :v` : 'attribute_not_exists(PK)',
+            it ? { ':v': { N: String(ver) } } : undefined,
+          );
+          return r.free;
+        } catch (e) {
+          if (!isConditionFailure(e) || i >= RETRIES) throw e;
+        }
+      }
     },
   };
 

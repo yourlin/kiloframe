@@ -118,15 +118,15 @@ test('instance time on one endpoint is charged once across steps waiting at the 
   const s = (x: number) => t + x * 1000;
   // Four AI shots queued together for 100 s, finishing one after another: one instance, 100 s in all
   const shots = [
-    unchargedSeconds('ep', s(0), s(40)),
-    unchargedSeconds('ep', s(0), s(70)),
-    unchargedSeconds('ep', s(0), s(90)),
-    unchargedSeconds('ep', s(0), s(100)),
+    await unchargedSeconds('ep', s(0), s(40)),
+    await unchargedSeconds('ep', s(0), s(70)),
+    await unchargedSeconds('ep', s(0), s(90)),
+    await unchargedSeconds('ep', s(0), s(100)),
   ];
   assert.deepEqual(shots, [40, 30, 20, 10]);
   // A step that finished earlier than a longer one started it: only its own time
-  assert.equal(unchargedSeconds('ep2', s(10), s(20)), 10);
-  assert.equal(unchargedSeconds('ep2', s(0), s(30)), 20, 'the 10 s already charged are not charged again');
+  assert.equal(await unchargedSeconds('ep2', s(10), s(20)), 10);
+  assert.equal(await unchargedSeconds('ep2', s(0), s(30)), 20, 'the 10 s already charged are not charged again');
   // Another endpoint is its own instance
-  assert.equal(unchargedSeconds('ep3', s(0), s(100)), 100);
+  assert.equal(await unchargedSeconds('ep3', s(0), s(100)), 100);
 });

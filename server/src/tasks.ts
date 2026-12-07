@@ -58,6 +58,7 @@ import {
 import {
   CancelledError,
   DetachedError,
+  ParkedError,
   RerouteError,
   ResubmitError,
   type LocalCondition,
@@ -65,6 +66,7 @@ import {
   type ProviderResult,
 } from './providers/types.ts';
 import { agentComplete } from './acp/oneshot.ts';
+import type { PreviousAnswer } from './sfn/definition.ts';
 import { ll, tl, userIdLang, taskLang, loadTaskLang } from './lang.ts';
 import { qualityNode, reviewNode, setOnWaitingChange, waitingTasks, RetryUpstreamError, type HumanCtx } from './human.ts';
 import {
@@ -433,6 +435,8 @@ interface ExecCtx {
   signal: AbortSignal;
   /** Cloud task steps: SageMaker async jobs return once submitted (DetachedError); a later step completes them */
   detach?: boolean;
+  /** Cloud task steps: the state machine's answer before this run of the node (review time-out, render results) */
+  previous?: PreviousAnswer;
   update(patch: Partial<NodeRunState>): void;
   log(m: string, level?: 'info' | 'warn' | 'error'): void;
 }
@@ -464,6 +468,8 @@ export interface NodeRun {
   changed(nodeId: string, force: boolean): void;
   /** Cloud task steps: stop after submitting a SageMaker async job (the node stays running, DetachedError is thrown) */
   detach?: boolean;
+  /** Cloud task steps: the state machine's answer before this run of the node */
+  previous?: PreviousAnswer;
   /** Quality check asked for a re-roll; true when the run reset the nodes to run again (the node then just returns) */
   retryUpstream?(nodeId: string, e: RetryUpstreamError): boolean;
 }
@@ -500,6 +506,7 @@ export async function executeNode(run: NodeRun, nodeId: string): Promise<void> {
       state: st,
       signal: run.signal,
       detach: run.detach,
+      previous: run.previous,
       update: (patch) => {
         Object.assign(st, patch);
         run.changed(nodeId, false);
@@ -557,6 +564,61 @@ export function resolveRefs(params: Record<string, unknown>, states: Record<stri
   }
   return { params: out, mediaRefs };
 }
+
+/**
+ * QC failed -> auto re-roll: the upstream generation nodes (image / video / music) of the check, their seed sources,
+ * and the nodes between them and the check run again, the generation nodes with new seeds (written into `graph`).
+ * The nodes to reset (the check among them), or null when there is no upstream generation node to re-roll. Both
+ * runners re-roll through here: the local scheduler re-runs the reset nodes, a cloud step hands them to the state
+ * machine's Reroll loop.
+ */
+export function planReroll(graph: WorkflowGraph, qcId: string): { gens: string[]; reset: Set<string> } | null {
+  const deps = dependencyEdges(graph);
+  const parents = (id: string) => deps.filter((e) => e.target === id).map((e) => e.source);
+  const anc = new Set<string>();
+  const stack = parents(qcId);
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (anc.has(id)) continue;
+    anc.add(id);
+    stack.push(...parents(id));
+  }
+  const catOf = (id: string) => NODE_TYPE_MAP[graph.nodes.find((n) => n.id === id)!.type]?.category;
+  const gens = [...anc].filter((id) => ['image', 'video', 'music'].includes(catOf(id) ?? ''));
+  if (!gens.length) return null;
+  // Downstream of the generation nodes (up to the QC node) must re-run too
+  const reset = new Set<string>([qcId, ...gens]);
+  const children = (id: string) => deps.filter((e) => e.source === id).map((e) => e.target);
+  const walk = [...gens];
+  while (walk.length) {
+    const id = walk.pop()!;
+    for (const c of children(id))
+      if (anc.has(c) && !reset.has(c)) {
+        reset.add(c);
+        walk.push(c);
+      }
+  }
+  // Seed source: if a generation node's seed comes from a "seed" node, renew it as well
+  for (const g of gens) for (const e of graph.edges.filter((x) => x.target === g && x.targetHandle === 'seed')) reset.add(e.source);
+  const reseeded = reseedGraph(graph, reset);
+  for (const n of graph.nodes) if (reset.has(n.id)) n.data.params = reseeded.nodes.find((x) => x.id === n.id)!.data.params;
+  return { gens, reset };
+}
+
+/** The reset nodes back to pending; the check keeps its re-roll count */
+export function resetForReroll(taskId: string, states: Record<string, NodeRunState>, qcId: string, reset: Set<string>, attempt: number) {
+  for (const id of reset)
+    states[id] =
+      id === qcId
+        ? { status: 'pending', attempts: attempt, message: tl(taskId, `第 ${attempt} 次重抽`, `Re-roll ${attempt}`) }
+        : { status: 'pending' };
+}
+export const rerollMessage = (taskId: string, attempt: number, gens: string[]) =>
+  tl(
+    taskId,
+    `质检未通过，自动重抽第 ${attempt} 次（重新生成：${gens.join('、')}）`,
+    `QC failed, auto re-roll ${attempt} (regenerating: ${gens.join(', ')})`,
+  );
 
 async function executeTask(taskId: string, signal: AbortSignal) {
   const t = (await repo.tasks.get(taskId))!;
@@ -634,51 +696,13 @@ async function executeTask(taskId: string, signal: AbortSignal) {
      * upstream generation node to re-roll.
      */
     const redrawUpstream = (qcId: string, err: RetryUpstreamError) => {
-      const parents = (id: string) => deps.filter((e) => e.target === id).map((e) => e.source);
-      const anc = new Set<string>();
-      const stack = parents(qcId);
-      while (stack.length) {
-        const id = stack.pop()!;
-        if (anc.has(id)) continue;
-        anc.add(id);
-        stack.push(...parents(id));
-      }
-      const catOf = (id: string) => NODE_TYPE_MAP[graph.nodes.find((n) => n.id === id)!.type]?.category;
-      const gens = [...anc].filter((id) => ['image', 'video', 'music'].includes(catOf(id) ?? ''));
-      if (!gens.length) return false;
-      // Downstream of the generation nodes (up to the QC node) must re-run too
-      const reset = new Set<string>([qcId, ...gens]);
-      const children = (id: string) => deps.filter((e) => e.source === id).map((e) => e.target);
-      const walk = [...gens];
-      while (walk.length) {
-        const id = walk.pop()!;
-        for (const c of children(id))
-          if (anc.has(c) && !reset.has(c)) {
-            reset.add(c);
-            walk.push(c);
-          }
-      }
-      // Seed source: if a generation node's seed comes from a "seed" node, renew it as well
-      for (const g of gens) for (const e of graph.edges.filter((x) => x.target === g && x.targetHandle === 'seed')) reset.add(e.source);
-      const reseeded = reseedGraph(graph, reset);
-      for (const n of graph.nodes) if (reset.has(n.id)) n.data.params = reseeded.nodes.find((x) => x.id === n.id)!.data.params;
+      const plan = planReroll(graph, qcId);
+      if (!plan) return false;
+      const { gens, reset } = plan;
       const graph_json = JSON.stringify(graph);
       void write(() => repo.tasks.update(taskId, { graph_json }));
-      for (const id of reset)
-        states[id] =
-          id === qcId
-            ? { status: 'pending', attempts: err.attempt, message: tl(taskId, `第 ${err.attempt} 次重抽`, `Re-roll ${err.attempt}`) }
-            : { status: 'pending' };
-      void log(
-        taskId,
-        tl(
-          taskId,
-          `质检未通过，自动重抽第 ${err.attempt} 次（重新生成：${gens.join('、')}）`,
-          `QC failed, auto re-roll ${err.attempt} (regenerating: ${gens.join(', ')})`,
-        ),
-        'warn',
-        qcId,
-      );
+      resetForReroll(taskId, states, qcId, reset, err.attempt);
+      void log(taskId, rerollMessage(taskId, err.attempt, gens), 'warn', qcId);
       persist(true);
       return true;
     };
@@ -827,13 +851,29 @@ const seedOf = (ctx: ExecCtx, d: number) => {
 
 type Executor = (ctx: ExecCtx) => Promise<Record<string, unknown>>;
 
+/**
+ * Longest agent turn inside one cloud task step (15-minute Lambda, two minutes kept for start-up and the result), in
+ * all: the agent's own time-out only counts silence between updates. One turn is one prompt; the agent nodes ask for
+ * a short text (lyrics, a prompt, a storyboard), which takes seconds to a few minutes.
+ */
+export const agentStepLimit = { ms: 13 * 60_000 };
+
+/** A signal that also aborts after the cloud step limit (none on this machine); `capped()`: that limit is what stopped it */
+export function stepCapped(signal: AbortSignal, detach: boolean | undefined) {
+  if (!detach) return { signal, capped: () => false };
+  const cap = AbortSignal.timeout(agentStepLimit.ms);
+  return { signal: AbortSignal.any([signal, cap]), capped: () => cap.aborted && !signal.aborted };
+}
+
 async function agentNode(ctx: ExecCtx, promptIn: string | Promise<string>) {
   const prompt = await promptIn;
   ctx.update({ stage: 'agent', message: tl(ctx.taskId, '等待本地 Agent…', 'Waiting for the local agent…'), progress: 0.05 });
   let chars = 0;
+  // A cloud task step ends at Lambda's 15 minutes: the turn must end before that, with time to store the result
+  const step = stepCapped(ctx.signal, ctx.detach);
   const text = await agentComplete(prompt, {
     projectId: ctx.projectId,
-    signal: ctx.signal,
+    signal: step.signal,
     onText: (t) => {
       if (t.length - chars > 40) {
         chars = t.length;
@@ -843,6 +883,13 @@ async function agentNode(ctx: ExecCtx, promptIn: string | Promise<string>) {
         });
       }
     },
+  }).catch((e) => {
+    if (!step.capped()) throw e;
+    const min = Math.round(agentStepLimit.ms / 60_000);
+    throw new Error(
+      tl(ctx.taskId, `Agent 没有在 ${min} 分钟内写完（云端单步上限）`, `The agent did not finish within ${min} min (the cloud step limit)`),
+      { cause: e },
+    );
   });
   if (!text) throw new Error(tl(ctx.taskId, 'Agent 返回为空', 'The agent returned nothing'));
   ctx.log(tl(ctx.taskId, `Agent 输出 ${text.length} 字`, `Agent output ${text.length} characters`));
@@ -871,6 +918,7 @@ interface SaasModule {
       outDir: string;
       state: NodeRunState;
       signal: AbortSignal;
+      detach?: boolean;
       update(p: Partial<NodeRunState>): void;
       saveResume(r: Record<string, unknown> | undefined): void;
       log(m: string, level?: 'info' | 'warn' | 'error'): void;
@@ -913,6 +961,7 @@ async function cloudNode(ctx: ExecCtx, moduleIn: ModuleKind, job: JobInput): Pro
         outDir: path.join(ASSETS_DIR, ctx.projectId, ctx.taskId, ctx.nodeId, String(ctx.state.runDir)),
         state: ctx.state,
         signal: ctx.signal,
+        detach: ctx.detach,
         update: (p) => ctx.update(p),
         saveResume: (r) => {
           ctx.state.resume = r;
@@ -1212,32 +1261,19 @@ async function lipsyncNode(ctx: ExecCtx) {
 }
 
 /**
- * Instance time already charged per endpoint ([from, to] spans). Steps waiting on the same endpoint at the same time
- * share its instance, so each one is charged only for the part of its wait no other step has paid for yet: four AI
- * shots queued on one endpoint for an hour cost one instance-hour, not four.
+ * Instance time already charged per endpoint, kept in the repository (cloud task steps run in separate Lambdas).
+ * Steps waiting on the same endpoint at the same time share its instance, so each one is charged only for the part of
+ * its wait no other step has paid for yet: four AI shots queued on one endpoint for an hour cost one instance-hour,
+ * not four.
  */
-const chargedSpans = new Map<string, [number, number][]>();
-export function unchargedSeconds(endpointName: string, from: number, to: number) {
-  const spans = (chargedSpans.get(endpointName) ?? []).filter(([, b]) => b > Date.now() - 24 * 3600_000);
-  let free = 0;
-  let at = from;
-  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
-    if (b <= at) continue;
-    if (a >= to) break;
-    if (a > at) free += a - at;
-    at = Math.max(at, b);
-    if (at >= to) break;
-  }
-  if (at < to) free += to - at;
-  spans.push([from, to]);
-  chargedSpans.set(endpointName, spans);
-  return free / 1000;
+export async function unchargedSeconds(endpointName: string, from: number, to: number) {
+  return (await repo.costSpans.claim(endpointName, from, to, Date.now())) / 1000;
 }
 
 async function chargeCost(ctx: ExecCtx, module: ModuleKind, from: { at: number; endpointName: string }) {
   const e = moduleEndpoints(module).find((x) => x.endpointName === from.endpointName);
   if (!e) return;
-  const seconds = unchargedSeconds(from.endpointName, from.at, Date.now());
+  const seconds = await unchargedSeconds(from.endpointName, from.at, Date.now());
   try {
     // Kept on the node too, so the performance view can say which step cost what
     const usd = await recordTaskCost(ctx.taskId, e.instanceType, seconds);
@@ -1348,7 +1384,21 @@ async function motionNode(ctx: ExecCtx, entry: 'motionSceneNode' | 'bgmNode' = '
     assetFile: (ref: unknown, kind: 'image' | 'video' | 'audio') => assetFile(ctx.projectId, ref, kind),
     createAsset: (a: { kind: string; name: string; filePath: string; mime: string; meta: unknown }) =>
       createAsset({ projectId: ctx.projectId, taskId: ctx.taskId, nodeId: ctx.nodeId, ...a }),
+    // Cloud task steps: through RenderRunner, a render that is not cached handed to the state machine's Render state
+    render: ctx.detach ? (job: unknown, opts: Record<string, unknown>) => parkedRender(ctx, job, opts) : undefined,
   });
+}
+
+const MOTION_RUNNER_MODULE = './motion/runner.ts';
+/** A scene render in a cloud task step: cached -> the file; otherwise parked (ParkedError render); after the Render state, its result */
+async function parkedRender(ctx: ExecCtx, job: unknown, opts: Record<string, unknown>) {
+  const { renderRunner } = await import(MOTION_RUNNER_MODULE);
+  const runner = await renderRunner();
+  const r = await runner.renderScene(job, { ...opts, park: { results: ctx.previous?.results } });
+  if (r.out.file) return { file: r.out.file as string, cached: r.cached as boolean, seconds: r.seconds as number };
+  const file = path.join(localOutDir(ctx), 'render.mp4');
+  await runner.download(r.out.key, file);
+  return { file, cached: r.cached as boolean, seconds: r.seconds as number };
 }
 
 const taskOwner = async (taskId: string) => (await repo.tasks.get(taskId))?.created_by ?? '';
@@ -2162,7 +2212,15 @@ async function extendNode(ctx: ExecCtx) {
   };
 }
 
-/** Wait (up to 90 min) for another task of this project to finish and return its first asset of this kind */
+/** How long an input node waits for the task it takes its media from */
+const FROM_TASK_WAIT_MS = 90 * 60_000;
+/** Cloud task steps: how often the state machine looks again whether that task finished */
+export const FROM_TASK_POLL_SECONDS = 30;
+
+/**
+ * Wait (up to 90 min) for another task of this project to finish and return its first asset of this kind. Cloud task
+ * steps (`park`) look once and park the node for a state machine Wait instead; the deadline is kept in its state.
+ */
 async function waitTaskAsset(
   projectId: string,
   fromTaskId: string,
@@ -2170,9 +2228,11 @@ async function waitTaskAsset(
   signal: AbortSignal,
   log: ExecCtx['log'],
   taskId: string,
+  park?: { state: NodeRunState; update(p: Partial<NodeRunState>): void },
 ): Promise<string> {
-  const until = Date.now() + 90 * 60_000;
-  let said = false;
+  const since = Number(park?.state.resume?.waitingSince) || 0;
+  const until = (since || Date.now()) + FROM_TASK_WAIT_MS;
+  let said = !!since;
   for (;;) {
     const t = inProject(await repo.tasks.get(fromTaskId), projectId);
     if (!t) throw new Error(tl(taskId, `找不到任务 ${fromTaskId}`, `Task ${fromTaskId} not found`));
@@ -2189,16 +2249,22 @@ async function waitTaskAsset(
     }
     if (Date.now() > until) throw new Error(tl(taskId, `等待「${t.title}」超时`, `Timed out waiting for "${t.title}"`));
     if (signal.aborted) throw new Error('cancelled');
+    if (park) {
+      if (!since) park.update({ resume: { waitingSince: Date.now() } });
+      throw new ParkedError({ kind: 'poll', seconds: FROM_TASK_POLL_SECONDS });
+    }
     await new Promise((r) => setTimeout(r, 5000));
   }
 }
 
 const inputMedia =
   (kind: 'image' | 'video' | 'audio'): Executor =>
-  async ({ params, projectId, signal, log, taskId }) => {
+  async ({ params, projectId, signal, log, taskId, detach, state, update }) => {
     // Media still being made by another task (e.g. the song for a film): wait for it and take its output
     if (!params.assetId && typeof params.fromTaskId === 'string' && params.fromTaskId) {
-      params = { ...params, assetId: await waitTaskAsset(projectId, params.fromTaskId, kind, signal, log, taskId) };
+      const park = detach ? { state, update } : undefined;
+      params = { ...params, assetId: await waitTaskAsset(projectId, params.fromTaskId, kind, signal, log, taskId, park) };
+      if (park) update({ resume: undefined });
     }
     const a = await assetFile(projectId, params.assetId, kind);
     if (!a)

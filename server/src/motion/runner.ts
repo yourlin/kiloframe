@@ -13,9 +13,23 @@ export interface SceneRender {
   seconds: number;
 }
 
+/**
+ * Cloud task steps: hand a render that is not cached to the state machine (ParkedError render) instead of running it
+ * here; `results` are the Render state's results when the node runs again after one
+ */
+export interface RenderPark {
+  results?: {
+    event?: { output?: unknown };
+    target?: string;
+    out?: { result?: unknown; fargate?: unknown; Error?: string; Cause?: string };
+  }[];
+}
+
 export interface RenderRunner {
   /** One scene as MP4 */
-  renderScene(job: SceneJob, opts?: RenderOpts): Promise<SceneRender>;
+  renderScene(job: SceneJob, opts?: RenderOpts & { park?: RenderPark }): Promise<SceneRender>;
+  /** A rendered object (RenderedFile.key) copied to a local file */
+  download?(key: string, file: string): Promise<void>;
   /** A few frames of a scene as PNG, in time order (`times` in seconds) */
   renderStills(job: SceneJob, times: number[], opts?: RenderOpts): Promise<RenderedFile[]>;
 }

@@ -279,3 +279,29 @@ test('tryAcquire takes a free place at once or answers null, both implementation
     again();
   }
 });
+
+test('named holders (a cloud task across its steps): idempotent per holder, the limit across holders, drop, expiry', async () => {
+  const { FakeDynamo } = await import('./fake-dynamo.ts');
+  let at = 1_000_000;
+  const table = new FakeDynamo();
+  for (const sem of [new MemorySemaphore(), new DynamoSemaphore({ table: 'kf', client: table as any, now: () => at })]) {
+    assert.equal(await sem.hold('tasks', 2, 'a', 60_000), true);
+    assert.equal(await sem.hold('tasks', 2, 'a', 60_000), true, 'held already: a renewal');
+    assert.equal(await sem.hold('tasks', 2, 'b', 60_000), true);
+    assert.equal(await sem.hold('tasks', 2, 'c', 60_000), false, 'two places, both held');
+    await sem.drop('tasks', 'a');
+    await sem.drop('tasks', 'nobody'); // not a holder: nothing happens
+    assert.equal(await sem.hold('tasks', 2, 'c', 60_000), true, "a's place");
+    assert.equal(await sem.hold('tasks', 2, 'a', 60_000), false);
+    await sem.drop('tasks', 'b');
+    await sem.drop('tasks', 'c');
+  }
+  // DynamoDB: a holder that never drops its place loses it after the lease (a crashed step); no table scan needed
+  const sem = new DynamoSemaphore({ table: 'kf', client: table as any, now: () => at });
+  assert.equal(await sem.hold('saas:x', 1, 'job-1', 60_000), true);
+  assert.equal(await sem.hold('saas:x', 1, 'job-2', 60_000), false);
+  at += 61_000;
+  assert.equal(await sem.hold('saas:x', 1, 'job-2', 60_000), true);
+  await sem.drop('saas:x', 'job-1'); // its place is job-2's now: left alone
+  assert.equal(await sem.hold('saas:x', 1, 'job-3', 60_000), false);
+});

@@ -214,12 +214,17 @@ pnpm --filter @kiloframe/cdk synth:ci   # synth with made-up parameters, no cred
 - **NAT egress allowlist.** Egress through NAT is open. The plan is an AWS Network Firewall between the private subnets
   and NAT with a stateful domain-list rule group built from `egressAllowedDomains` (Hugging Face, SaaS vendors, web
   fetch); it needs firewall subnets and per-AZ route changes, so it is left out until it can be tested.
-- **Handlers.** Scheduled and render Lambdas run placeholder code (`index.tick`, `index.render`); the render Lambda
-  becomes a container image with chrome-headless-shell and ffmpeg.
+- **Handlers.** The render Lambda runs placeholder code (`index.render`); it becomes a container image with
+  chrome-headless-shell and ffmpeg. Until then a scene that is not cached fails at its Render state. There is no Fargate
+  render task yet, so a scene over the Lambda limit fails with a message saying so.
 - **Tasks.** The state machine (`server/src/sfn/definition.ts`) runs a task's nodes layer by layer, each node in the step
   Lambda (15 minutes at most). SageMaker async nodes return once submitted and are collected after the SNS notification,
-  so the Endpoints' async notification config must point at the `InferenceResultsTopicArn` output. Nodes that need
-  ffmpeg, a human, a long render or an external service's own polling do not fit one step yet (see `server/src/sfn/step.ts`).
+  so the Endpoints' async notification config must point at the `InferenceResultsTopicArn` output; without it the
+  scheduled sweep answers a job once its S3 output is there (after 15 minutes, `KILOFRAME_INFERENCE_SWEEP_MINUTES`).
+  A human review parks the node for up to 7 days (the execution's limit is 8), an external service and an input waiting
+  for another task are polled through Wait states, a quality check re-rolls through a Reroll loop, renders run in a
+  Render Map, and the nodes that run ffmpeg go to the media step Lambda (`server/src/sfn/step.ts`).
+  `maxConcurrentTasks` holds across instances through a DynamoDB semaphore.
 - **ALB listener** is HTTP on port 80, reachable only from the VPC CIDR (CloudFront VPC origin ENIs). Add an HTTPS
   listener when a private certificate is available.
 - **Media key layout.** CloudFront forwards `/media/<key>` to S3 as `media/<key>`, so the cloud BlobStore stores each

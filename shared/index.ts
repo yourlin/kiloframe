@@ -1181,6 +1181,8 @@ export interface NodeRunState {
   detail?: GenerationProgress;
   /** Human-review node: waiting / approved / rejected */
   review?: ReviewState;
+  /** Cloud task steps: the decision submitted for a waiting review, until the node's next step applies it */
+  reviewDecision?: { decision: 'approve' | 'reject'; value?: unknown; comment?: string; reviewer?: string };
   /** Quality-check node: number of automatic redraws so far */
   attempts?: number;
   /** Output subdirectory of this run (different on every re-run so earlier files are not overwritten) */

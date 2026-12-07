@@ -96,7 +96,7 @@ test('QC fails -> auto re-roll N times (new seeds) -> escalated to human -> appr
   assert.equal(imgs, 3, '1 original + 2 re-rolls = 3 images');
   const seed = JSON.parse(task(id).graph_json).nodes.find((n: any) => n.id === 'gen').data.params.seed;
   assert.notEqual(seed, 1, 'seed changed after re-roll');
-  assert.ok(submitReview(id, 'qc', { decision: 'approve' }));
+  assert.ok(await submitReview(id, 'qc', { decision: 'approve' }));
   await until(() => task(id).status === 'succeeded');
 });
 
@@ -110,12 +110,12 @@ test('human review rejected -> task fails (English by default, Chinese for a zh 
   };
   const id = await createTask({ projectId, graph: graph as any, title: 't2', source: 'test', userId });
   await until(() => states(id).rv?.review?.status === 'waiting');
-  assert.ok(submitReview(id, 'rv', { decision: 'reject', comment: 'no good' }));
+  assert.ok(await submitReview(id, 'rv', { decision: 'reject', comment: 'no good' }));
   await until(() => task(id).status === 'failed');
   assert.match(task(id).error, /Rejected by reviewer: no good/);
   const zid = await createTask({ projectId: zhProjectId, graph: graph as any, title: 't2z', source: 'test', userId: zhUserId });
   await until(() => states(zid).rv?.review?.status === 'waiting');
-  assert.ok(submitReview(zid, 'rv', { decision: 'reject', comment: '不行' }));
+  assert.ok(await submitReview(zid, 'rv', { decision: 'reject', comment: '不行' }));
   await until(() => task(zid).status === 'failed');
   assert.match(task(zid).error, /人工驳回：不行/);
 });

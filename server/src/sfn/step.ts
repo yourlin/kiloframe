@@ -2,27 +2,78 @@
 // task (TaskSucceeded / TaskFailed). State and costs go through the repository, so every step reads what the steps
 // before it wrote: upstream outputs are the `outputs` of the upstream nodes' states in the task row.
 //
-// Every node type runs here. SageMaker async nodes (everything through cloudNode) detach after submitting, so they fit
-// any job length. Nodes that do not fit one step yet (Lambda's 15 minutes, or no ffmpeg in the image):
-//   human.review, quality.check  wait for a person / re-roll upstream nodes of earlier layers (no re-roll here: fails)
-//   input.image/video/audio with fromTaskId  wait up to 90 minutes for another task
-//   motion.scene, music.procedural  render through RenderRunner inside the step (a scene Map is the follow-up)
-//   nodes with an external service (params.source)  the service's submit / poll loop runs inside the step
-//   agent.*  one agent turn inside the step
-//   ffmpeg in the node itself: video.frame, video.trim, video.extend, edit.compose, image.grid_split, image.outpaint,
-//   audio.polly (probe)
+// A node that does not fit one step (Lambda's 15 minutes) stops and is continued by the state machine:
+//   SageMaker async nodes (cloudNode)   detach after submitting; the completion notification (or the sweep) runs them again
+//   external services (params.source)   submit, then one poll per step with a Wait in between (ParkedError poll)
+//   input.* with fromTaskId             one look per step with a Wait in between until the other task is done
+//   human.review, quality.check -> human  park until a decision (Review state, token in the repository: ./review.ts)
+//   quality.check re-roll               the reset nodes run again in the Reroll loop, then the check again
+//   motion.scene                        a render that is not cached runs in the Render state (render Lambda / Fargate)
+//   agent.*                             one agent turn, capped below the step's limit (tasks.ts AGENT_STEP_MAX_MS)
+// Nodes that need ffmpeg (MEDIA_NODES) are forwarded to the media step Lambda: the same handler in the media image.
 import { SendTaskFailureCommand, SendTaskSuccessCommand } from '@aws-sdk/client-sfn';
 import type { NodeRunState, WorkflowGraph } from '@kiloframe/shared';
 import { json, now, repo } from '../repo/index.ts';
+import { getSettings } from '../settings.ts';
 import { loadTaskLang, tl } from '../lang.ts';
-import { CancelledError, DetachedError } from '../providers/types.ts';
+import { InvokeCommand } from '@aws-sdk/client-lambda';
+import { CancelledError, DetachedError, ParkedError, type Park } from '../providers/types.ts';
 import { cancelCloudJob, inferenceIdOf } from '../providers/sagemaker.ts';
-import { emitTask, executeNode, log, nodeJobId, notifyOutcome, taskProgress, type NodeRun } from '../tasks.ts';
-import { NODE_CANCELLED, NODE_FAILED, type StepAnswer, type StepEvent } from './definition.ts';
+import { semaphore as defaultSemaphore, type Semaphore } from '../semaphore.ts';
+import {
+  emitTask,
+  executeNode,
+  log,
+  nodeJobId,
+  notifyOutcome,
+  planReroll,
+  rerollMessage,
+  resetForReroll,
+  taskProgress,
+  type NodeRun,
+} from '../tasks.ts';
+import { topoLayers } from './compile.ts';
+import { NODE_CANCELLED, NODE_FAILED, type PreviousAnswer, type StepAnswer, type StepEvent } from './definition.ts';
+import { parkReview } from './review.ts';
 
 /** The Step Functions calls the task runner makes: the SDK client, or a fake in tests */
 export interface SfnClientLike {
   send(cmd: object): Promise<unknown>;
+}
+/** The Lambda calls the step makes (forwarding to the media step): the SDK client, or a fake in tests */
+export interface LambdaClientLike {
+  send(cmd: InvokeCommand): Promise<unknown>;
+}
+
+/**
+ * Node types whose executor runs ffmpeg / ffprobe, which the tasks image does not have: their steps run in the media
+ * step Lambda (the media image: the same server code plus ffmpeg)
+ */
+export const MEDIA_NODES = new Set([
+  'video.frame',
+  'video.trim',
+  'video.extend',
+  'edit.compose',
+  'image.grid_split',
+  'image.outpaint',
+  'audio.polly',
+  'motion.scene',
+  'music.procedural',
+]);
+
+/** Semaphore key of the task slots (Settings → maxConcurrentTasks); a running task holds one by its id */
+export const TASK_SLOTS = 'tasks';
+export const taskSlots = () => Math.max(1, getSettings().maxConcurrentTasks);
+/** A slot's lease: renewed by every step of the task and by the scheduled tick (./runner.ts renewSlots) */
+export const TASK_SLOT_TTL_MS = 30 * 60_000;
+
+export interface StepDeps {
+  sfn: SfnClientLike;
+  semaphore?: Semaphore;
+  /** Start queued tasks while slots are free (./runner.ts pump); called when a task gives its slot back */
+  pump?: () => Promise<void>;
+  /** Forward MEDIA_NODES to this function (the media step Lambda); unset in the media step itself */
+  mediaStep?: { functionName: string; lambda: LambdaClientLike };
 }
 
 /** How long a task token waits in the repository for its notification (past the Step's own timeout) */
@@ -38,11 +89,16 @@ export class TaskGoneError extends Error {}
  * that submits a SageMaker async job returns 'waiting' right after; running it again later re-attaches through the
  * saved resume state and collects the result. Throws when the node did not succeed (its state says why).
  */
+export type NodeStepResult =
+  | { status: 'succeeded' | 'waiting'; state: NodeRunState }
+  | { status: 'parked'; state: NodeRunState; park: Park }
+  | { status: 'reroll'; state: NodeRunState; layers: string[][] };
+
 export async function runNodeStep(
   taskId: string,
   nodeId: string,
-  opts: { detach: boolean },
-): Promise<{ status: 'succeeded' | 'waiting'; state: NodeRunState }> {
+  opts: { detach: boolean; previous?: PreviousAnswer; nested?: boolean },
+): Promise<NodeStepResult> {
   const t = await repo.tasks.get(taskId);
   if (!t) throw new TaskGoneError(`task ${taskId} not found`);
   if (t.status !== 'running') throw new CancelledError();
@@ -93,12 +149,34 @@ export async function runNodeStep(
     detach: opts.detach,
     started: (id) => void repo.tasks.update(taskId, { current_node: id }).catch(() => {}),
     changed: (_id, force) => changed(force),
-    // shortcut: no quality-check re-roll in the cloud (it re-runs upstream nodes of earlier layers); the QC node fails
+    previous: opts.previous,
+    // A check inside a re-roll does not re-roll again (the state machine's Reroll loop does not nest): it fails
+    retryUpstream: opts.nested
+      ? undefined
+      : (qcId, err) => {
+          const plan = planReroll(graph, qcId);
+          if (!plan) return false;
+          resetForReroll(taskId, states, qcId, plan.reset, err.attempt);
+          const graph_json = JSON.stringify(graph);
+          const others = [...plan.reset].filter((id) => id !== qcId);
+          writes = writes
+            .then(async () => {
+              await repo.tasks.update(taskId, { graph_json });
+              for (const id of others) await repo.tasks.setNodeState(taskId, id, states[id], { whileRunning: true });
+            })
+            .catch((e) => console.error(`[sfn] ${taskId}/${qcId}: re-roll not written: ${(e as Error).message}`));
+          void log(taskId, rerollMessage(taskId, err.attempt, plan.gens), 'warn', qcId);
+          rerolled = topoLayers({ nodes: graph.nodes.filter((n) => others.includes(n.id)), edges: graph.edges }) ?? [others];
+          return true;
+        },
   };
+  let rerolled: string[][] | null = null;
   try {
     await executeNode(run, nodeId);
+    if (rerolled) return { status: 'reroll', state: states[nodeId], layers: rerolled };
     return { status: 'succeeded', state: states[nodeId] };
   } catch (e) {
+    if (e instanceof ParkedError) return { status: 'parked', state: states[nodeId], park: e.park };
     if (e instanceof DetachedError) return { status: 'waiting', state: states[nodeId] };
     throw e;
   } finally {
@@ -125,12 +203,28 @@ export async function answerToken(sfn: SfnClientLike, token: string, a: { output
 }
 
 /** The step Lambda's handler */
-export async function handleStep(event: StepEvent, deps: { sfn: SfnClientLike }): Promise<{ status: string }> {
+export async function handleStep(event: StepEvent, deps: StepDeps): Promise<{ status: string }> {
+  const sem = deps.semaphore ?? defaultSemaphore;
   if (event.action === 'finish') {
     await finishTask(event.taskId, event.outcome, event.error);
+    await giveBackSlot(event.taskId, sem, deps.pump);
     return { status: 'finished' };
   }
+  if (event.action === 'park') return parkReview(event, deps.sfn);
   const { taskId, nodeId, token } = event;
+  if (deps.mediaStep && MEDIA_NODES.has((await nodeType(taskId, nodeId)) ?? '')) {
+    // The media step Lambda answers the token; an asynchronous invoke, so this step ends now
+    await deps.mediaStep.lambda.send(
+      new InvokeCommand({
+        FunctionName: deps.mediaStep.functionName,
+        InvocationType: 'Event',
+        Payload: Buffer.from(JSON.stringify(event)),
+      }),
+    );
+    return { status: 'forwarded' };
+  }
+  // Every step of a running task renews its slot (taken again after a review, when one is free)
+  void sem.hold(TASK_SLOTS, taskSlots(), taskId, TASK_SLOT_TTL_MS).catch(() => {});
   const inferenceId = inferenceIdOf(nodeJobId(taskId, nodeId));
   // Stored before the node runs, so a completion notification can never arrive before its token is known
   const at = now();
@@ -144,10 +238,20 @@ export async function handleStep(event: StepEvent, deps: { sfn: SfnClientLike })
   });
   let answer: Parameters<typeof answerToken>[2];
   try {
-    const r = await runNodeStep(taskId, nodeId, { detach: true });
+    const r = await runNodeStep(taskId, nodeId, { detach: true, previous: event.previous, nested: event.nested });
     // Waiting: the notify Lambda answers the token when SageMaker reports the job done
     if (r.status === 'waiting') return { status: 'waiting' };
-    answer = { output: { status: 'succeeded' } };
+    if (r.status === 'parked') {
+      const p = r.park;
+      if (p.kind === 'review') await giveBackSlot(taskId, sem, deps.pump); // as locally: a review takes no slot
+      answer = {
+        output:
+          p.kind === 'render'
+            ? { status: 'render', renders: p.renders.map((x) => ({ ...x, eventJson: JSON.stringify(x.event) })) }
+            : { status: p.kind === 'review' ? 'review' : 'wait', seconds: Math.max(1, Math.ceil(p.seconds)) },
+      };
+    } else if (r.status === 'reroll') answer = { output: { status: 'reroll', layers: r.layers } };
+    else answer = { output: { status: 'succeeded' } };
   } catch (e) {
     answer = { error: e instanceof CancelledError ? NODE_CANCELLED : NODE_FAILED, cause: (e as Error).message || String(e) };
   }
@@ -155,6 +259,15 @@ export async function handleStep(event: StepEvent, deps: { sfn: SfnClientLike })
   await repo.taskCallbacks.take(inferenceId, now());
   await answerToken(deps.sfn, token, answer);
   return { status: 'answered' };
+}
+
+const nodeType = async (taskId: string, nodeId: string) =>
+  json<WorkflowGraph>((await repo.tasks.get(taskId))?.graph_json, { nodes: [], edges: [] }).nodes.find((n) => n.id === nodeId)?.type;
+
+/** The task's slot back (a finished task, a review), and queued tasks started into the free slots */
+async function giveBackSlot(taskId: string, sem: Semaphore, pump?: () => Promise<void>) {
+  await sem.drop(TASK_SLOTS, taskId).catch((e) => console.error(`[sfn] ${taskId}: slot not given back: ${(e as Error).message}`));
+  await pump?.().catch((e) => console.error(`[sfn] starting queued tasks failed: ${(e as Error).message}`));
 }
 
 /**

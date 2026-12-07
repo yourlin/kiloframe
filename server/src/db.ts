@@ -146,6 +146,9 @@ const MIGRATIONS: string[] = [
      id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
      msg TEXT NOT NULL, text TEXT NOT NULL, lang TEXT NOT NULL, created_at INTEGER NOT NULL);
    CREATE INDEX chat_revisions_chat ON chat_revisions (chat_id, created_at);`,
+  // Instance time charged per SageMaker endpoint ([from, to] spans as JSON), so steps sharing an instance pay once
+  `CREATE TABLE cost_spans (endpoint TEXT PRIMARY KEY, spans_json TEXT NOT NULL);
+   CREATE INDEX task_callbacks_created ON task_callbacks (created_at);`,
 ];
 
 /** Apply the migrations this file does not have yet (startup: SqliteRepo.init) */

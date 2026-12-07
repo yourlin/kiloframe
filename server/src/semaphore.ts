@@ -2,7 +2,7 @@
 // concurrency cap). Local mode keeps the counts in memory (one process); cloud mode keeps them in DynamoDB so several
 // instances share one limit.
 import { randomInt, randomUUID } from 'node:crypto';
-import { DeleteItemCommand, DynamoDBClient, PutItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { DeleteItemCommand, DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { CancelledError, sleep as abortableSleep } from './providers/types.ts';
 import { MODE, cloudSetting } from './mode.ts';
 
@@ -14,6 +14,14 @@ export interface Semaphore {
   acquire(key: string, limit: number, signal: AbortSignal): Promise<() => void>;
   /** Take a place only if one is free now (no waiting): the function that gives it back, or null */
   tryAcquire(key: string, limit: number): Promise<(() => void) | null>;
+  /**
+   * A place held by a name, not by this process: for work that outlives one process or invocation (a cloud task across
+   * its step Lambdas, an external job across its polls). True when `holder` has a place on `key` now (taken now, or
+   * held already); it is held until drop() or, for a holder that never drops it, until `ttlMs` after the last hold.
+   */
+  hold(key: string, limit: number, holder: string, ttlMs: number): Promise<boolean>;
+  /** Give back the place `holder` holds on `key` (none: nothing happens) */
+  drop(key: string, holder: string): Promise<void>;
 }
 
 /** Local: in-memory counts; waiters are served first come, first served */
@@ -55,6 +63,23 @@ export class MemorySemaphore implements Semaphore {
     return this.releaser(key);
   }
 
+  /** Named holders per key -> until when (epoch ms); hold() counts the places acquire() took as well (one key is used one way) */
+  private readonly holders = new Map<string, Map<string, number>>();
+
+  async hold(key: string, limit: number, holder: string, ttlMs: number) {
+    const held = this.holders.get(key) ?? new Map<string, number>();
+    this.holders.set(key, held);
+    const at = Date.now();
+    for (const [h, until] of held) if (until <= at) held.delete(h);
+    if (!held.has(holder) && held.size + (this.active.get(key) ?? 0) >= Math.max(1, limit)) return false;
+    held.set(holder, at + ttlMs);
+    return true;
+  }
+
+  async drop(key: string, holder: string) {
+    this.holders.get(key)?.delete(holder);
+  }
+
   /** Hand free places to waiters in order; the place is counted before the waiter wakes, so no one can jump in */
   private pump(key: string) {
     const q = this.queues.get(key) ?? [];
@@ -77,7 +102,7 @@ export class MemorySemaphore implements Semaphore {
 
 /** The part of the DynamoDB client this semaphore uses (a fake one in tests) */
 export interface DynamoClient {
-  send(cmd: PutItemCommand | UpdateItemCommand | DeleteItemCommand): Promise<unknown>;
+  send(cmd: PutItemCommand | UpdateItemCommand | DeleteItemCommand | GetItemCommand): Promise<unknown>;
 }
 
 export interface DynamoSemaphoreOptions {
@@ -153,6 +178,74 @@ export class DynamoSemaphore implements Semaphore {
       }
     }
     return null;
+  }
+
+  /**
+   * Named holders: the place's item records the holder and the slot is also found by it (HOLD#<holder>, pointing at the
+   * slot), so drop() needs no limit. A hold by the holder already in a slot renews its expiry.
+   */
+  async hold(key: string, limit: number, holder: string, ttlMs: number): Promise<boolean> {
+    const n = Math.max(1, limit);
+    const pk = { S: `SEM#${key}` };
+    const nowSec = String(Math.floor(this.now() / 1000));
+    const exp = String(Math.ceil((this.now() + ttlMs) / 1000));
+    const first = randomInt(n);
+    for (let i = 0; i < n; i++) {
+      const slot = `SLOT#${(first + i) % n}`;
+      try {
+        await this.client.send(
+          new PutItemCommand({
+            TableName: this.table,
+            Item: { PK: pk, SK: { S: slot }, holder: { S: holder }, expiresAt: { N: exp } },
+            ConditionExpression: 'attribute_not_exists(PK) OR expiresAt < :now OR holder = :me',
+            ExpressionAttributeValues: { ':now': { N: nowSec }, ':me': { S: holder } },
+          }),
+        );
+      } catch (e) {
+        if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+        continue;
+      }
+      // Another slot this holder took earlier (the limit went down, or a race with itself) is given back
+      const prev = await this.slotOf(pk, holder);
+      await this.client.send(
+        new PutItemCommand({
+          TableName: this.table,
+          Item: { PK: pk, SK: { S: `HOLD#${holder}` }, slot: { S: slot }, expiresAt: { N: exp } },
+        }),
+      );
+      if (prev && prev !== slot) await this.deleteIfMine(pk, prev, holder);
+      return true;
+    }
+    return false;
+  }
+
+  async drop(key: string, holder: string): Promise<void> {
+    const pk = { S: `SEM#${key}` };
+    const slot = await this.slotOf(pk, holder);
+    if (slot) await this.deleteIfMine(pk, slot, holder);
+    await this.client.send(new DeleteItemCommand({ TableName: this.table, Key: { PK: pk, SK: { S: `HOLD#${holder}` } } }));
+  }
+
+  private async slotOf(pk: { S: string }, holder: string): Promise<string | undefined> {
+    const r = (await this.client.send(
+      new GetItemCommand({ TableName: this.table, Key: { PK: pk, SK: { S: `HOLD#${holder}` } }, ConsistentRead: true }),
+    )) as { Item?: Record<string, { S?: string }> };
+    return r.Item?.slot?.S;
+  }
+
+  private async deleteIfMine(pk: { S: string }, slot: string, holder: string) {
+    await this.client
+      .send(
+        new DeleteItemCommand({
+          TableName: this.table,
+          Key: { PK: pk, SK: { S: slot } },
+          ConditionExpression: 'holder = :me',
+          ExpressionAttributeValues: { ':me': { S: holder } },
+        }),
+      )
+      .catch((e) => {
+        if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+      });
   }
 
   private held(pk: { S: string }, sk: { S: string }, holder: string) {

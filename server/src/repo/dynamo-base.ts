@@ -164,9 +164,14 @@ export class Table {
     return r.Item;
   }
 
-  async put(item: Item, condition?: string) {
+  async put(item: Item, condition?: string, values?: Item) {
     await this.client.send(
-      new PutItemCommand({ TableName: this.name, Item: item, ...(condition ? { ConditionExpression: condition } : {}) }),
+      new PutItemCommand({
+        TableName: this.name,
+        Item: item,
+        ...(condition ? { ConditionExpression: condition } : {}),
+        ...(values ? { ExpressionAttributeValues: values } : {}),
+      }),
     );
   }
 

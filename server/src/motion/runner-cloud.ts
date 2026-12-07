@@ -26,7 +26,8 @@ import {
 } from './render.ts';
 import { RUNTIME_SRC } from './runtime.ts';
 import { packProject, scanOptions, type RenderEvent, type RenderResult, type ScanFn } from './lambda.ts';
-import { routeRender, type RenderedFile, type RenderRunner, type SceneRender } from './runner.ts';
+import { routeRender, type RenderedFile, type RenderPark, type RenderRunner, type SceneRender } from './runner.ts';
+import { ParkedError } from '../providers/types.ts';
 
 type Sender = { send(command: any, options?: any): Promise<any> };
 export interface FargateConfig {
@@ -79,13 +80,36 @@ export class CloudRenderRunner implements RenderRunner {
     this.d = deps;
   }
 
-  async renderScene(job: SceneJob, opts: RenderOpts = {}): Promise<SceneRender> {
+  async renderScene(job: SceneJob, opts: RenderOpts & { park?: RenderPark } = {}): Promise<SceneRender> {
     checkDuration(job);
     const key = renderKey(job);
     const output = `render/cache/${key}.mp4`;
     if (await this.exists(output)) return { out: { key: output }, cached: true, seconds: 0 };
-    const r = await this.submit(job, opts, key, output);
+    const r = await this.submit(job, opts, key, output, undefined, opts.park);
     return { out: { key: output }, cached: false, seconds: r.seconds };
+  }
+
+  async download(key: string, file: string) {
+    const r = await this.d.s3.send(new GetObjectCommand({ Bucket: this.d.bucket, Key: key }));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.from(await r.Body.transformToByteArray()));
+  }
+
+  /**
+   * The state machine rendered this output and it is still missing: what the render said. A Fargate task wrote its
+   * result to S3; a render Lambda's result (or its error) is in the Render state's output.
+   */
+  private async parkedResult(done: NonNullable<RenderPark['results']>[number], key: string): Promise<RenderResult> {
+    const out = done.out ?? {};
+    if (out.Error) throw new Error(`Render failed: ${[out.Error, out.Cause].filter(Boolean).join(': ').slice(0, 3000)}`);
+    if (done.target === 'fargate') {
+      const body = await this.d.s3
+        .send(new GetObjectCommand({ Bucket: this.d.bucket, Key: `render/result/${key}.json` }))
+        .catch(() => null);
+      if (!body) throw new Error('Render task stopped without a result');
+      return JSON.parse(await body.Body.transformToString()) as RenderResult;
+    }
+    return out.result as RenderResult;
   }
 
   async renderStills(job: SceneJob, times: number[], opts: RenderOpts = {}): Promise<RenderedFile[]> {
@@ -114,7 +138,12 @@ export class CloudRenderRunner implements RenderRunner {
   }
 
   /** Prepare + scan + upload the project, then render it on Lambda or Fargate */
-  private async submit(job: SceneJob, opts: RenderOpts, key: string, output: string, stills?: StillsMode) {
+  private async submit(job: SceneJob, opts: RenderOpts, key: string, output: string, stills?: StillsMode, park?: RenderPark) {
+    const done = park?.results?.find((x) => x.event?.output === output);
+    if (done) {
+      check(await this.parkedResult(done, key));
+      throw new Error('The render finished but its video is missing');
+    }
     const root = this.d.workDir ?? path.join(TMP_DIR, 'motion-cloud');
     fs.mkdirSync(root, { recursive: true });
     const dir = fs.mkdtempSync(path.join(root, `${key.slice(0, 16)}-`));
@@ -136,6 +165,10 @@ export class CloudRenderRunner implements RenderRunner {
       );
       const event: RenderEvent = { kind: 'render', bucket: this.d.bucket, input, output, timeoutMs: prep.timeoutMs };
       opts.log?.(`Rendering in the cloud (${target})`);
+      if (park) {
+        const ev = target === 'fargate' ? { ...event, result: `render/result/${key}.json` } : event;
+        throw new ParkedError({ kind: 'render', renders: [{ target, event: ev as unknown as Record<string, unknown> }] });
+      }
       const r = target === 'lambda' ? await this.invoke(event, opts) : await this.fargate(event, key, prep.timeoutMs, opts);
       return check(r);
     } finally {

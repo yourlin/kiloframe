@@ -2,9 +2,11 @@
  * A fake AWS Step Functions for tests: the SFN client calls the task runner makes (StartExecution, StopExecution,
  * SendTaskSuccess, SendTaskFailure) and a small interpreter of the Amazon States Language the task state machine uses
  * (server/src/sfn/definition.ts): Map (ItemsPath, ItemSelector, MaxConcurrency, inline ItemProcessor), Task (Lambda
- * invoke, with or without .waitForTaskToken), Choice (StringEquals), Succeed, Fail (ErrorPath / CausePath), Catch,
- * ResultPath, JSONPath `$.a.b` and context paths `$$.Map.Item.Value` / `$$.Task.Token`. Retry and timeouts are not
- * simulated. Lambda invocations go to `invoke`.
+ * invoke, with or without .waitForTaskToken, and other resources such as ecs:runTask.sync through `resource`), Wait
+ * (Seconds / SecondsPath, each second `secondMs` real milliseconds), Choice (StringEquals), Succeed, Fail (ErrorPath /
+ * CausePath), Catch, ResultSelector, ResultPath, JSONPath `$.a.b` and context paths `$$.Map.Item.Value` /
+ * `$$.Task.Token`. A token wait with TimeoutSecondsPath times out (States.Timeout) after that many `secondMs`; a fixed
+ * TimeoutSeconds and Retry are not simulated. Lambda invocations go to `invoke`.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -70,12 +72,20 @@ export class FakeSfn {
   readonly calls: { name: string; input: Json }[] = [];
   readonly executions = new Map<string, Execution>();
   /** Every Step state's visit, in order: [node id, answer status or error] */
-  readonly steps: { nodeId: string; answer: string }[] = [];
+  readonly steps: { nodeId: string; answer: string; action?: string }[] = [];
+  /** Every Wait state's seconds, in order */
+  readonly waits: number[] = [];
   private readonly tokens = new Map<string, { exec: string; resolve(v: Json): void; reject(e: Error): void }>();
 
   constructor(
     private readonly definition: Json,
     private readonly invoke: (functionArn: string, payload: Json) => Promise<Json>,
+    private readonly opts: {
+      /** Real milliseconds of one state machine second (Wait, TimeoutSecondsPath); default 0 */
+      secondMs?: number;
+      /** Tasks of other resources (ecs:runTask.sync ...): their result */
+      resource?: (resource: string, params: Json) => Promise<Json>;
+    } = {},
   ) {}
 
   async send(cmd: { constructor: { name: string }; input: Json }): Promise<Json> {
@@ -135,6 +145,14 @@ export class FakeSfn {
         if (s.Type === 'Succeed') return data;
         if (s.Type === 'Fail')
           throw new StatesError(getPath(data, ctx, s.ErrorPath) ?? s.Error, getPath(data, ctx, s.CausePath) ?? s.Cause);
+        if (s.Type === 'Wait') {
+          const seconds = Number(s.SecondsPath ? getPath(data, ctx, s.SecondsPath) : s.Seconds);
+          if (!Number.isInteger(seconds) || seconds < 0) throw new StatesError('States.Runtime', `Wait seconds ${seconds}`);
+          this.waits.push(seconds);
+          await new Promise((r) => setTimeout(r, seconds * (this.opts.secondMs ?? 0)));
+          name = s.Next;
+          continue;
+        }
         if (s.Type === 'Choice') {
           const hit = s.Choices.find((c: Json) => getPath(data, ctx, c.Variable) === c.StringEquals);
           name = hit ? hit.Next : s.Default;
@@ -145,7 +163,8 @@ export class FakeSfn {
           const results = await mapLimit(items, s.MaxConcurrency ?? 0, (item, index) =>
             this.runStates(
               s.ItemProcessor,
-              select(s.ItemSelector, data, { ...ctx, Map: { Item: { Value: item, Index: index } } }),
+              // Without an ItemSelector each iteration gets its item
+              s.ItemSelector ? select(s.ItemSelector, data, { ...ctx, Map: { Item: { Value: item, Index: index } } }) : item,
               exec,
               ctx,
             ),
@@ -157,27 +176,49 @@ export class FakeSfn {
             const token = randomUUID();
             const answered = new Promise<Json>((resolve, reject) => this.tokens.set(token, { exec, resolve, reject }));
             const params = select(s.Parameters, data, { ...ctx, Task: { Token: token } });
+            let timer: NodeJS.Timeout | undefined;
+            if (s.TimeoutSecondsPath) {
+              const seconds = Number(getPath(data, ctx, s.TimeoutSecondsPath));
+              if (!Number.isInteger(seconds) || seconds < 1) throw new StatesError('States.Runtime', `TimeoutSecondsPath ${seconds}`);
+              timer = setTimeout(
+                () => {
+                  const w = this.tokens.get(token);
+                  this.tokens.delete(token);
+                  w?.reject(new StatesError('States.Timeout', 'timed out'));
+                },
+                seconds * (this.opts.secondMs ?? 0),
+              );
+            }
             await this.invoke(params.FunctionName, params.Payload).catch((e) => {
               const w = this.tokens.get(token);
               this.tokens.delete(token);
               w?.reject(new StatesError(e.name || 'Error', e.message));
             });
             const nodeId = params.Payload?.nodeId;
+            const action = params.Payload?.action;
             result = await answered.then(
-              (v) => (this.steps.push({ nodeId, answer: v?.status }), v),
+              (v) => (clearTimeout(timer), this.steps.push({ nodeId, answer: v?.status, action }), v),
               (e) => {
-                this.steps.push({ nodeId, answer: e instanceof StatesError ? e.error : e.name });
+                clearTimeout(timer);
+                this.steps.push({ nodeId, answer: e instanceof StatesError ? e.error : e.name, action });
                 throw e;
               },
             );
-          } else {
+          } else if (s.Resource === 'arn:aws:states:::lambda:invoke') {
             const params = select(s.Parameters, data, ctx);
             result = {
               Payload: await this.invoke(params.FunctionName, params.Payload).catch((e) => {
                 throw new StatesError(e.name || 'Error', e.message);
               }),
             };
+          } else {
+            if (!this.opts.resource) throw new Error(`fake SFN: resource ${s.Resource} not supported`);
+            const params = select(s.Parameters, data, ctx);
+            result = await this.opts.resource(s.Resource, params).catch((e) => {
+              throw new StatesError(e.name || 'Error', e.message);
+            });
           }
+          if (s.ResultSelector) result = select(s.ResultSelector, result, ctx);
           data = withResult(data, result, s.ResultPath);
         } else throw new Error(`fake SFN: state type ${s.Type} not supported`);
       } catch (e) {

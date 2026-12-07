@@ -327,6 +327,54 @@ function contract(name: string, make: () => Promise<Repo>) {
     assert.equal(await r.tasks.setNodeState(id('gone'), 'a', { status: 'pending' }), undefined);
   });
 
+  test(`${name}: task callbacks: the ones waiting since before a time, oldest first, expired ones left out`, async () => {
+    // Times well before the other cases' (T0), so their rows are not listed
+    const row = (inf: string, at: number, exp = 10_000) => ({
+      inference_id: inf,
+      task_id: 't',
+      node_id: 'n',
+      token: `tok-${inf}`,
+      created_at: at,
+      expires_at: exp,
+    });
+    const [a, b, c, d] = [id('cbA'), id('cbB'), id('cbC'), id('cbD')];
+    await r.taskCallbacks.put(row(b, 2000));
+    await r.taskCallbacks.put(row(a, 1000));
+    await r.taskCallbacks.put(row(c, 3000));
+    await r.taskCallbacks.put(row(d, 1500, 2500)); // expired at 3000
+    const listed = await r.taskCallbacks.listCreatedBefore(3000, 3000, 10);
+    assert.deepEqual(
+      listed.map((x) => x.inference_id),
+      [a, b],
+    );
+    assert.deepEqual({ ...listed[0] }, row(a, 1000));
+    assert.deepEqual(
+      (await r.taskCallbacks.listCreatedBefore(3000, 3000, 1)).map((x) => x.inference_id),
+      [a],
+    );
+    for (const x of [a, b, c, d]) await r.taskCallbacks.take(x, 0);
+    assert.deepEqual(await r.taskCallbacks.listCreatedBefore(3000, 3000, 10), []);
+  });
+
+  test(`${name}: cost spans: instance time on one endpoint charged once, concurrent claims included`, async () => {
+    const ep = id('ep');
+    const at = T0 + 3600_000;
+    const s = (x: number) => T0 + x * 1000;
+    assert.equal(await r.costSpans.claim(ep, s(0), s(40), at), 40_000);
+    assert.equal(await r.costSpans.claim(ep, s(0), s(70), at), 30_000);
+    assert.equal(await r.costSpans.claim(ep, s(10), s(20), at), 0);
+    assert.equal(await r.costSpans.claim(id('ep'), s(0), s(10), at), 10_000, 'another endpoint');
+    // Four steps of one shared wait claiming at the same time: 100 s in all, whoever comes first
+    const ep2 = id('ep');
+    const got = await Promise.all([40, 70, 90, 100].map((x) => r.costSpans.claim(ep2, s(0), s(x), at)));
+    assert.equal(
+      got.reduce((a, b) => a + b, 0),
+      100_000,
+    );
+    // Spans that ended more than a day before are forgotten
+    assert.equal(await r.costSpans.claim(ep, s(0), s(40), s(40) + 25 * 3600_000), 40_000);
+  });
+
   test(`${name}: task callbacks: one taker per token, replaced by a newer one, expired ones do not count`, async () => {
     const inf = id('inf');
     const row = { inference_id: inf, task_id: 't', node_id: 'n', token: 'tok-1', created_at: T0, expires_at: T0 + 1000 };

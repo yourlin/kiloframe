@@ -18,7 +18,7 @@ import { s3Client } from '../providers/aws.ts';
 import { probeImage, probeVideo } from '../videotools.ts';
 import { projectBudget, recordTaskUsd } from '../cost.ts';
 import type { OutputFile, ProviderJob, ProviderResult } from '../providers/types.ts';
-import { sleep } from '../providers/types.ts';
+import { ParkedError, sleep } from '../providers/types.ts';
 import { secrets } from '../secrets.ts';
 import { semaphore } from '../semaphore.ts';
 import {
@@ -191,6 +191,11 @@ export interface SaasCtx {
   outDir: string;
   state: { resume?: Record<string, unknown> };
   signal: AbortSignal;
+  /**
+   * Cloud task steps: submit or poll once, then park the node (ParkedError poll) for a state machine Wait instead of
+   * sleeping here; the request id and the failed-poll count are in the resume state, the vendor place is held by name
+   */
+  detach?: boolean;
   update(p: { stage?: string; message?: string; progress?: number }): void;
   saveResume(s: Record<string, unknown> | undefined): void;
   log(m: string, level?: 'info' | 'warn' | 'error'): void;
@@ -254,10 +259,32 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
   let rec = ctx.state.resume?.saas as (Submitted & { model: string }) | undefined;
   if (rec && rec.model !== model) rec = undefined;
 
-  const release = await semaphore.acquire(`saas:${info.provider}:${info.kind}`, CAPS[info.kind], ctx.signal);
+  const capKey = `saas:${info.provider}:${info.kind}`;
+  const t = TIMING[info.kind];
+  const every = (info.pollEvery ?? t.every) * 1000;
+  const timeoutMs = (info.timeout ?? t.timeout) * 1000;
+  // Cloud: the place at the vendor is held by the job's name across the steps that poll it (an hour past its time-out
+  // when a step never comes back to give it up)
+  const holder = `${ctx.taskId}.${ctx.nodeId}`;
+  let release: () => void;
+  if (ctx.detach) {
+    if (!(await semaphore.hold(capKey, CAPS[info.kind], holder, timeoutMs + 3600_000))) {
+      ctx.update({ stage: 'queued', message: ctx.tl(`等待 ${label} 的并发名额`, `Waiting for a free ${label} slot`), progress: 0 });
+      throw new ParkedError({ kind: 'poll', seconds: Math.max(5, Math.ceil(every / 1000)) });
+    }
+    release = () => void semaphore.drop(capKey, holder).catch(() => {});
+  } else release = await semaphore.acquire(capKey, CAPS[info.kind], ctx.signal);
   let cleanup = async () => {};
+  // Parked: the job runs on at the vendor; its place and the shared reference images stay (the outbound bucket
+  // removes those after a day)
+  let parked = false;
+  const park = () => {
+    parked = true;
+    return new ParkedError({ kind: 'poll', seconds: Math.max(1, Math.ceil(every / 1000)) });
+  };
   try {
     let result: unknown;
+    let submittedNow = false;
     if (!rec) {
       const b = await projectBudget(ctx.projectId);
       if (b.budgetUsd && b.spentUsd + est > b.budgetUsd)
@@ -282,6 +309,7 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
           } else {
             rec = { model, requestId: s.requestId, statusUrl: s.statusUrl, responseUrl: s.responseUrl };
             ctx.saveResume({ saas: { ...rec, submittedAt: Date.now() } });
+            submittedNow = true;
           }
           break;
         } catch (e) {
@@ -294,13 +322,15 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
     } else ctx.log(ctx.tl(`接着等 ${label} 的任务 ${rec.requestId}`, `Resuming ${label} job ${rec.requestId}`));
 
     if (result === undefined && rec) {
-      const t = TIMING[info.kind];
-      const every = (info.pollEvery ?? t.every) * 1000;
-      const started = Number((ctx.state.resume?.saas as { submittedAt?: number } | undefined)?.submittedAt) || Date.now();
-      let misses = 0;
+      const saved = ctx.state.resume?.saas as { submittedAt?: number; misses?: number } | undefined;
+      const started = Number(saved?.submittedAt) || Date.now();
+      // Cloud: the first poll is a step after the submit (the state machine waits `every` before it)
+      if (ctx.detach && submittedNow) throw park();
+      let misses = Number(saved?.misses) || 0;
+      const saveMisses = () => ctx.saveResume({ saas: { ...rec, submittedAt: started, misses } });
       for (;;) {
-        await sleep(every, ctx.signal);
-        if (Date.now() - started > (info.timeout ?? t.timeout) * 1000)
+        if (!ctx.detach) await sleep(every, ctx.signal);
+        if (Date.now() - started > timeoutMs)
           throw new Error(ctx.tl(`${label} 一直没有出结果，已放弃等待`, `${label} produced no result in time; gave up waiting`));
         let p;
         try {
@@ -309,6 +339,10 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
         } catch (e) {
           // The job keeps running at the vendor: don't give up (and pay twice) on a few failed status checks
           if (++misses >= 30 || (e instanceof VendorError && !e.transient)) throw e;
+          if (ctx.detach) {
+            saveMisses();
+            throw park();
+          }
           continue;
         }
         if (p.state === 'failed') throw new Error(`${label}: ${p.error}`);
@@ -325,6 +359,10 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
           ),
           progress: Math.min(0.9, 0.05 + el / (info.kind === 'video' ? 300 : info.kind === 'music' ? 120 : 40)),
         });
+        if (ctx.detach) {
+          if (saved?.misses) saveMisses();
+          throw park();
+        }
       }
     }
 
@@ -349,8 +387,10 @@ export async function runSaas(ctx: SaasCtx, model: string, job: ProviderJob): Pr
     ctx.log(ctx.tl(`${label} 完成，按目录价计 $${usd.toFixed(3)}`, `${label} done, $${usd.toFixed(3)} at the catalog price`));
     return { files: [out], meta: { source: model, vendor: info.vendor, model: info.label, costUsd: usd } };
   } finally {
-    release();
-    await cleanup();
+    if (!parked) {
+      release();
+      await cleanup();
+    }
   }
 }
 
