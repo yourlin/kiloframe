@@ -10,6 +10,16 @@ export const SESSION_COOKIE = 'kf_sid';
 export const LEGACY_SESSION_COOKIE = 'yue2_sid';
 export const sessionToken = (req: FastifyRequest) => req.cookies[SESSION_COOKIE] ?? req.cookies[LEGACY_SESSION_COOKIE];
 const SESSION_TTL = 7 * 24 * 3600 * 1000;
+/** The session cookie: HttpOnly, SameSite=Strict, 7 days; `secure` behind HTTPS (cloud, CloudFront) */
+export const sessionCookieOptions = (secure = false) => ({
+  path: '/',
+  httpOnly: true,
+  sameSite: 'strict' as const,
+  maxAge: SESSION_TTL / 1000,
+  ...(secure ? { secure: true } : {}),
+});
+/** Returned by the local-account endpoints (password sign-in and changes, creating users, roles) when Cognito owns accounts */
+export const MANAGED_BY_COGNITO = 'managed_by_cognito';
 
 export interface User {
   id: string;

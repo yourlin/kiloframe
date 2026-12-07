@@ -99,6 +99,11 @@ export interface Repo {
      * demotes or disables: then nothing changes and 'last_admin' comes back.
      */
     setRoleDisabled(id: string, change: { role?: 'admin' | 'user'; disabled?: number }): Promise<'ok' | 'last_admin' | 'not_found'>;
+    /**
+     * Set the role with no last-admin check, for an identity provider that owns roles (Cognito groups): its answer
+     * stands even when it leaves no admin. Nothing happens to a missing user.
+     */
+    setRole(id: string, role: 'admin' | 'user'): Promise<void>;
     /** With everything the user owns: sessions, projects (and all in them), chats, notifications, tokens, characters, templates, covers */
     delete(id: string): Promise<void>;
   };

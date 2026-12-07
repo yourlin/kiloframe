@@ -18,8 +18,8 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 用 CDK context（`-c key=value`）或环境变量 `KILOFRAME_CDK_<大写下划线形式>`（如 `mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`）传入。缺少或格式不对时 synth 失败，并一次列出所有问题。完整说明见 [README.md](README.md#parameters)。
 
-必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`mediaPublicKeyPem`、`s3PrefixListId`。
-选填：`webAclArn`、`agentImageUri`、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoDomainPrefix`、`cognitoCallbackUrls`、`cognitoLogoutUrls`、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
+必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
+选填：`webAclArn`、`agentImageUri`、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`。
 
 ## 部署步骤（由你执行）
 
@@ -59,8 +59,33 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
     不用做缓存失效：`/*` 的缓存策略遵守 `no-cache`（`index.html` 最多缓存最小 TTL 一秒）。前端桶没有 VPC 条件，可以从本机上传
     （主桶和表从 VPC 外只接受 `opsRoleArn`）。
 11. **DNS**：把 `domainName` 指向输出 `DistributionDomainName`。
+12. **第一个管理员**：见下面「登录（Cognito）」。
 
 发布新的 API 版本：用新 tag 重做第 2、3、9 步；发布新的前端：第 10 步。
+
+### 登录（Cognito）
+
+云上没有本地账号，也不建默认的 `admin` / `password`。用户经 Cognito Hosted UI 登录（授权码 + PKCE），API 校验后发 Studio
+自己的会话 Cookie（`kf_sid`，HttpOnly、Secure、SameSite=Strict，7 天，存在表里带 TTL），后面的请求和本机一样。
+
+- App Client 是机密客户端：换 token 在 API 里做，部署时由自定义资源把 secret 写进 Secrets Manager（只有 API 角色能读，API 环境变量里只有它的 ARN），
+  同时带 PKCE（S256）。授权码被截获也换不了 token。
+- ID token 用 jose 校验签名（用户池 JWKS，RS256）、`iss`、`aud`、`exp`、`token_use`=`id` 和本次登录的 `nonce`；`state` 先和
+  10 分钟有效的 `__Host-` Cookie 比对。回调和登出地址从配置读，不用请求的 `Host`。
+- 首次登录按用户池 + `sub` 建 Studio 用户；每次登录按是否在 `cognitoAdminGroup` 组同步角色（Cognito 里的改动下次登录生效）。
+- Studio 里仍可停用、删除用户；密码登录、改密码、建用户、改角色返回 `403 managed_by_cognito`。登出先清 Studio 会话再跳 Cognito `/logout`。
+- API 经 NAT 访问 `<prefix>.auth.<region>.amazoncognito.com`（换 token）和 `cognito-idp.<region>.amazonaws.com`（JWKS），请加进 `egressAllowedDomains`。
+- 外部 Agent 令牌和 MCP 工具令牌是独立的 Bearer 令牌，不经过 Cognito。
+
+**第一个管理员（部署后由你执行）**：用户池不开放自助注册，先建用户，再加进管理员组。`<UserPoolId>`、`<CognitoAdminGroup>` 是栈输出：
+
+```
+aws cognito-idp admin-create-user --region <region> --user-pool-id <UserPoolId> --username <name> \
+  --user-attributes Name=email,Value=<email> Name=email_verified,Value=true
+aws cognito-idp admin-add-user-to-group --region <region> --user-pool-id <UserPoolId> --username <name> --group-name <CognitoAdminGroup>
+```
+
+Cognito 会把临时密码发到邮箱；打开 Studio 点「登录」，在 Hosted UI 设新密码即可。也可以在控制台（Amazon Cognito → 用户池 → 用户 / 组）操作。其他用户同样创建，不加组。
 
 ### 请求怎样到达 API
 
