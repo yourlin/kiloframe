@@ -2,6 +2,7 @@ import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { repo, now, uid } from './repo/index.ts';
+import { MODE } from './mode.ts';
 
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -9,7 +10,19 @@ export const SESSION_COOKIE = 'kf_sid';
 /** Cookie name used before the rename; still accepted so existing sign-ins keep working */
 export const LEGACY_SESSION_COOKIE = 'yue2_sid';
 export const sessionToken = (req: FastifyRequest) => req.cookies[SESSION_COOKIE] ?? req.cookies[LEGACY_SESSION_COOKIE];
-const SESSION_TTL = 7 * 24 * 3600 * 1000;
+// Cloud sessions are short: a role change or deactivation in Cognito only reaches Studio at the next sign-in, and the
+// studio is reachable from the internet there. Locally (loopback only) a week.
+const SESSION_TTL = (MODE === 'cloud' ? 12 : 7 * 24) * 3600 * 1000;
+/** The session cookie: HttpOnly, SameSite=Strict, SESSION_TTL long; `secure` behind HTTPS (cloud, CloudFront) */
+export const sessionCookieOptions = (secure = false) => ({
+  path: '/',
+  httpOnly: true,
+  sameSite: 'strict' as const,
+  maxAge: SESSION_TTL / 1000,
+  ...(secure ? { secure: true } : {}),
+});
+/** Returned by the local-account endpoints (password sign-in and changes, creating users, roles) when Cognito owns accounts */
+export const MANAGED_BY_COGNITO = 'managed_by_cognito';
 
 export interface User {
   id: string;

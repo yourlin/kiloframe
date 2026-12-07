@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { App as AntApp, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag } from 'antd';
+import { Alert, App as AntApp, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag } from 'antd';
 import { DeleteOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, type User } from '../../lib/api';
-import { useMe } from '../../lib/hooks';
+import { useCognitoAccounts, useMe } from '../../lib/hooks';
 import { useErrorText } from './errors';
 
 export function SettingsUsers() {
@@ -14,6 +14,8 @@ export function SettingsUsers() {
   const { message } = AntApp.useApp();
   const errText = useErrorText();
   const { data: me } = useMe();
+  // Cloud: accounts, passwords and roles (the admin group) are managed in Cognito; disabling and deleting stay here
+  const cognitoAccounts = useCognitoAccounts();
   const { data: users = [], isLoading } = useQuery({
     queryKey: ['users'],
     queryFn: () => api<{ users: User[] }>('/api/users').then((r) => r.users),
@@ -30,17 +32,21 @@ export function SettingsUsers() {
 
   return (
     <>
-      <Button
-        type="primary"
-        icon={<PlusOutlined />}
-        onClick={() => {
-          addForm.resetFields();
-          setAdding(true);
-        }}
-        style={{ marginBottom: 14 }}
-      >
-        {t('ui.settings.addUser')}
-      </Button>
+      {cognitoAccounts ? (
+        <Alert type="info" showIcon style={{ marginBottom: 14 }} message={t('ui.mg.managedInCognito')} />
+      ) : (
+        <Button
+          type="primary"
+          icon={<PlusOutlined />}
+          onClick={() => {
+            addForm.resetFields();
+            setAdding(true);
+          }}
+          style={{ marginBottom: 14 }}
+        >
+          {t('ui.settings.addUser')}
+        </Button>
+      )}
       <Table
         rowKey="id"
         loading={isLoading}
@@ -63,18 +69,21 @@ export function SettingsUsers() {
             title: t('ui.settings.role'),
             dataIndex: 'role',
             width: 150,
-            render: (v: string, r: User) => (
-              <Select
-                size="small"
-                value={v}
-                style={{ width: 120 }}
-                onChange={(role) => patch(r.id, { role })}
-                options={[
-                  { value: 'admin', label: t('ui.settings.admin') },
-                  { value: 'user', label: t('ui.settings.user') },
-                ]}
-              />
-            ),
+            render: (v: string, r: User) =>
+              cognitoAccounts ? (
+                <Tag>{t(`ui.settings.${v}`)}</Tag>
+              ) : (
+                <Select
+                  size="small"
+                  value={v}
+                  style={{ width: 120 }}
+                  onChange={(role) => patch(r.id, { role })}
+                  options={[
+                    { value: 'admin', label: t('ui.settings.admin') },
+                    { value: 'user', label: t('ui.settings.user') },
+                  ]}
+                />
+              ),
           },
           {
             title: t('ui.mg.enabled'),
@@ -95,16 +104,18 @@ export function SettingsUsers() {
             width: 100,
             render: (_: unknown, r: User) => (
               <Space size={0}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<KeyOutlined />}
-                  aria-label={t('ui.settings.resetPassword')}
-                  onClick={() => {
-                    pwForm.resetFields();
-                    setResetting(r);
-                  }}
-                />
+                {!cognitoAccounts && (
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<KeyOutlined />}
+                    aria-label={t('ui.settings.resetPassword')}
+                    onClick={() => {
+                      pwForm.resetFields();
+                      setResetting(r);
+                    }}
+                  />
+                )}
                 <Popconfirm
                   title={`${t('ui.common.delete')} ${r.username}?`}
                   disabled={r.id === me?.id}

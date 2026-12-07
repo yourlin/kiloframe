@@ -162,6 +162,9 @@ importers:
       fastify:
         specifier: 5.12.7
         version: 5.12.7
+      jose:
+        specifier: 6.2.15
+        version: 6.2.15
       linkedom:
         specifier: 0.18.15
         version: 0.18.15
