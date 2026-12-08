@@ -31,6 +31,7 @@ const params = (extra: Record<string, string> = {}): Lookup => {
     agentImageUri: `${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/kiloframe-agent:test`,
     mediaPublicKeyPem: PEM,
     s3PrefixListId: 'pl-0123456789abcdef0',
+    cloudFrontPrefixListId: 'pl-0fedcba9876543210',
     cognitoDomainPrefix: 'kiloframe-test',
     opsRoleArn: OPS_ROLE,
     ...extra,
@@ -465,6 +466,15 @@ test('internal ALB: idle timeout of at least 120 s; the API target group health-
     HealthCheckEnabled: true,
     HealthCheckPath: '/api/health',
     Matcher: { HttpCode: '200' },
+  });
+  // CloudFront VPC origin traffic comes in through the origin-facing prefix list (a CIDR rule alone timed out on deploy)
+  const albSg = refOf('ComputeAlbSg', 'AWS::EC2::SecurityGroup');
+  t.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+    GroupId: { 'Fn::GetAtt': [albSg, 'GroupId'] },
+    SourcePrefixListId: 'pl-0fedcba9876543210',
+    IpProtocol: 'tcp',
+    FromPort: 80,
+    ToPort: 80,
   });
 });
 
@@ -1075,6 +1085,7 @@ test('missing or malformed parameters fail with one message naming each', () => 
         'renderImageUri',
         'mediaPublicKeyPem',
         's3PrefixListId',
+        'cloudFrontPrefixListId',
         'cognitoDomainPrefix',
       ].every((k) => e.message.includes(k)),
   );

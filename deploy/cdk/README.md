@@ -42,6 +42,7 @@ that lists them all.
 | `agentImageUri`                            | no                 | ECR image of the agent for AgentCore Runtime, arm64; no runtime is declared without it                                                                                                                 |
 | `mediaPublicKeyPem`                        | yes                | PEM public key of the key pair that signs the `/media/*` cookies (literal `\n` is accepted)                                                                                                            |
 | `s3PrefixListId`                           | yes                | ID of the AWS-managed S3 prefix list of the deployment Region (render security group)                                                                                                                  |
+| `cloudFrontPrefixListId`                   | yes                | ID of the AWS-managed prefix list `com.amazonaws.global.cloudfront.origin-facing` in the deployment Region; the ALB security group admits CloudFront VPC origin traffic through it                     |
 | `domainName` + `certificateArn`            | no, together       | Custom domain of the distribution and an ACM certificate CloudFront accepts (it must be issued in the same Region as the WebACL)                                                                       |
 | `cognitoDomainPrefix`                      | yes                | Cognito Hosted UI domain prefix (`<prefix>.auth.<region>.amazoncognito.com`, unique in the Region); cloud sign-in goes through it                                                                      |
 | `cognitoAdminGroup`                        | no                 | Cognito group whose members are studio admins; default `kiloframe-admin`                                                                                                                               |
@@ -102,6 +103,7 @@ here assumes one.
    `MediaSigningKeySecretArn`; it starts with a random placeholder): `aws secretsmanager put-secret-value --secret-id <arn>
 --secret-string file://media.key`. The API signs cookies and upload URLs with it; never commit it.
 5. **S3 prefix list ID.** `aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`.
+   The CloudFront one (`cloudFrontPrefixListId`) the same way with `Values=com.amazonaws.global.cloudfront.origin-facing`.
 6. **Certificate (custom domain only).** Request or import it in ACM in the CloudFront Region, then validate it.
 7. **Bootstrap** both Regions once: `pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`.
 8. **Review**: `pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... -c apiImageUri=... ...` (or set the `KILOFRAME_CDK_*` variables).

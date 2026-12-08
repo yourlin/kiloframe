@@ -18,7 +18,7 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
 
 用 CDK context（`-c key=value`）或环境变量 `KILOFRAME_CDK_<大写下划线形式>`（如 `mediaPublicKeyPem` → `KILOFRAME_CDK_MEDIA_PUBLIC_KEY_PEM`）传入。缺少或格式不对时 synth 失败，并一次列出所有问题。完整说明见 [README.md](README.md#parameters)。
 
-必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`renderImageUri`（代码动画渲染镜像，[`render/Dockerfile`](../../render/Dockerfile)，渲染 Lambda 和 Fargate 渲染任务共用）、`mediaPublicKeyPem`、`s3PrefixListId`、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
+必填：`account`、`region`、`wafRegion`（给了 `webAclArn` 时不用）、`apiImageUri`、`tasksImageUri`、`mediaImageUri`（媒体 Lambda 镜像，[`media/Dockerfile`](../../media/Dockerfile)）、`renderImageUri`（代码动画渲染镜像，[`render/Dockerfile`](../../render/Dockerfile)，渲染 Lambda 和 Fargate 渲染任务共用）、`mediaPublicKeyPem`、`s3PrefixListId`、`cloudFrontPrefixListId`（部署区域里 AWS 托管前缀列表 `com.amazonaws.global.cloudfront.origin-facing` 的 ID，ALB 安全组靠它放行 CloudFront VPC origin 的流量）、`cognitoDomainPrefix`（Hosted UI 域名前缀，云上登录要用）。
 选填：`webAclArn`、`agentImageUri`、`mediaPrivateKeySecretName`（签名私钥的 Secrets Manager 名字，默认 `kiloframe/media/cloudfront-private-key`，由 stack 创建）、`mediaCookieHours`（签名 Cookie 有效小时数，1–24，默认 4）、`domainName` + `certificateArn`（成对，证书要和 WebACL 在同一区域签发）、`cognitoAdminGroup`（管理员组名，默认 `kiloframe-admin`）、`cognitoCallbackUrls`、`cognitoLogoutUrls`（API 用各自的第一个）、`opsRoleArn`、`interfaceEndpoints`（逗号分隔或 `none`；缺 `ecr.api`、`ecr.dkr`、`logs` 中任何一个就不建 Fargate 渲染任务）、`availabilityZones`、`maxAzs`、`natGateways`、`wafRateLimit`、`scheduleExpression`、`egressAllowedDomains`（逗号分隔的出站域名白名单；设了就会建 Network Firewall，按小时收费，见下文 [NAT 出站域名白名单](#nat-出站域名白名单)；默认空，不建，出站不受限）。
 
 ## 部署步骤（由你执行）
@@ -60,7 +60,7 @@ Stack：`Kiloframe`（全部资源）和 `KiloframeWaf`（WebACL）。CloudFront
    ```
 
 4. **签名密钥对**：`openssl genrsa -out media.key 2048 && openssl rsa -in media.key -pubout -out media.pub`。`media.pub` 的内容就是 `mediaPublicKeyPem`。第一次部署后把 `media.key` 写进 stack 建好的 secret（输出 `MediaSigningKeySecretArn`，初始是随机占位值）：`aws secretsmanager put-secret-value --secret-id <arn> --secret-string file://media.key`。API 用它签 Cookie 和上传 URL，不要提交到仓库。
-5. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。
+5. **S3 前缀列表 ID**：`aws ec2 describe-managed-prefix-lists --region <region> --filters Name=prefix-list-name,Values=com.amazonaws.<region>.s3 --query 'PrefixLists[0].PrefixListId'`。CloudFront 的那个（`cloudFrontPrefixListId`）用同样的命令，把过滤值换成 `Values=com.amazonaws.global.cloudfront.origin-facing`。
 6. **证书**（只在用自定义域名时）：在 CloudFront 所需区域的 ACM 申请或导入并完成验证。
 7. **Bootstrap** 两个区域各一次：`pnpm --filter @kiloframe/cdk exec cdk bootstrap aws://<account>/<region> aws://<account>/<wafRegion>`。
 8. **检查改动**：`pnpm --filter @kiloframe/cdk exec cdk diff -c account=... -c region=... -c apiImageUri=... ...`（或设置 `KILOFRAME_CDK_*` 环境变量）。

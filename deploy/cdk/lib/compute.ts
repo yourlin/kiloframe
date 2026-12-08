@@ -478,7 +478,11 @@ export class Compute extends Construct {
 
     // ---- Internal ALB -> API Lambda. CloudFront VPC origin ENIs sit in this VPC, so the VPC CIDR is the only source.
     const albSg = new ec2.SecurityGroup(this, 'AlbSg', { vpc, description: 'Kiloframe internal ALB', allowAllOutbound: false });
-    albSg.addIngressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(80), 'CloudFront VPC origin');
+    // CloudFront VPC origin: its traffic is admitted by the CloudFront origin-facing prefix list, not by a VPC CIDR rule
+    // (the first real deploy timed out on every /api request with only the CIDR rule). The CIDR rule stays for callers
+    // inside the VPC (the AgentCore container's MCP bridge, KILOFRAME_AGENT_API_URL).
+    albSg.addIngressRule(ec2.Peer.prefixList(cfg.cloudFrontPrefixListId), ec2.Port.tcp(80), 'CloudFront VPC origin');
+    albSg.addIngressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(80), 'Callers inside the VPC');
     this.alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
       vpc,
       internetFacing: false,

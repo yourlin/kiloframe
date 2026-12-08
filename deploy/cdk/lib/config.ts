@@ -65,6 +65,11 @@ export interface KiloframeConfig {
   mediaCookieHours: number;
   /** ID of the AWS-managed S3 prefix list in the deployment Region (render subnet egress). */
   s3PrefixListId: string;
+  /**
+   * ID of the AWS-managed prefix list com.amazonaws.global.cloudfront.origin-facing in the deployment Region. CloudFront
+   * VPC origin traffic is not matched by a VPC CIDR rule: the ALB security group admits this prefix list instead.
+   */
+  cloudFrontPrefixListId: string;
   /** Cognito Hosted UI domain prefix (<prefix>.auth.<region>.amazoncognito.com): cloud sign-in goes through it. */
   cognitoDomainPrefix: string;
   /** Cognito group whose members are studio admins (synced on every sign-in). */
@@ -169,6 +174,9 @@ export function loadConfig(get: Lookup): KiloframeConfig {
 
   const s3PrefixListId = need('s3PrefixListId');
   if (s3PrefixListId && !/^pl-[0-9a-f]+$/.test(s3PrefixListId)) errors.push('s3PrefixListId must look like pl-xxxxxxxx');
+  const cloudFrontPrefixListId = need('cloudFrontPrefixListId');
+  if (cloudFrontPrefixListId && !/^pl-[0-9a-f]+$/.test(cloudFrontPrefixListId))
+    errors.push('cloudFrontPrefixListId must look like pl-xxxxxxxx');
 
   const endpointsRaw = get('interfaceEndpoints');
   const interfaceEndpoints = (
@@ -219,6 +227,7 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     mediaPrivateKeySecretName: get('mediaPrivateKeySecretName') ?? 'kiloframe/media/cloudfront-private-key',
     mediaCookieHours: int(get, 'mediaCookieHours', 4, 1, 24, errors),
     s3PrefixListId,
+    cloudFrontPrefixListId,
     cognitoDomainPrefix,
     cognitoAdminGroup,
     cognitoCallbackUrls: get('cognitoCallbackUrls') ? list(get('cognitoCallbackUrls')) : undefined,
