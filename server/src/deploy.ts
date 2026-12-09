@@ -3,12 +3,19 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { DescribeEndpointCommand, DescribeEndpointConfigCommand, ListEndpointsCommand } from '@aws-sdk/client-sagemaker';
+import {
+  DescribeEndpointCommand,
+  DescribeEndpointConfigCommand,
+  DescribeModelCommand,
+  ListEndpointsCommand,
+} from '@aws-sdk/client-sagemaker';
 import { MODE } from './mode.ts';
 import {
   MODEL_VARIANTS,
   ENDPOINT_PROFILES,
   deployCaps,
+  capsOf,
+  type Capability,
   defaultProfile,
   deployPlan,
   profileAllowsVariant,
@@ -728,6 +735,56 @@ export function startAdopt(
  * its S3 prefix comes from the config's S3OutputPath (s3://<bucket>/<prefix>/...), which the stack's
  * sagemakerPrefixes must cover. Its scaling policy is left as it was set where it was deployed.
  */
+/** Video runtimes in the video-plus image also upscale, lip-sync, speak, transcribe and separate (profile video-wan) */
+const VIDEO_PLUS_EXTRAS: Capability[] = ['upscale', 'lipsync', 'tts', 'asr', 'separate'];
+/**
+ * Profile, capabilities and built-in model version of an Endpoint from its container, as the deploy scripts set it up
+ * (sagemaker/video/deploy_video.py MUSE_VIDEO_MODEL / WAN_GGUF_QUANT, image IMAGE_DEFAULT_MODEL / IMAGE_QUANT, music
+ * ACESTEP_DIT_MODEL / ACESTEP_LM_MODEL). A model from a local studio's own config (config/models.local.yaml, e.g. H3 or a
+ * Wan Q4 build) has no built-in version here: its variantId stays empty and its capabilities follow the runtime.
+ */
+export function inferEndpoint(
+  module: ModuleKind,
+  image: string,
+  env: Record<string, string>,
+): { profile: string; variantId: string; capabilities: Capability[] } {
+  const argsMatch = (args: string[], pairs: Record<string, string | undefined>) =>
+    Object.entries(pairs).every(([flag, v]) => {
+      const i = args.indexOf(flag);
+      return v !== undefined && i >= 0 && args[i + 1]?.toLowerCase() === v.toLowerCase();
+    });
+  const variant = (pairs: Record<string, string | undefined>) =>
+    MODEL_VARIANTS.find((v) => v.module === module && v.source !== 'local' && argsMatch(v.deployArgs, pairs))?.id ?? '';
+  if (module === 'image')
+    return {
+      profile: 'image',
+      variantId: variant({ '--default-model': env.IMAGE_DEFAULT_MODEL, '--quant': env.IMAGE_QUANT }),
+      capabilities: capsOf('image'),
+    };
+  if (module === 'music')
+    return {
+      profile: 'music',
+      variantId: variant({ '--dit-model': env.ACESTEP_DIT_MODEL, '--lm-model': env.ACESTEP_LM_MODEL }),
+      capabilities: capsOf('music'),
+    };
+  const runner = (env.MUSE_VIDEO_MODEL ?? env.KILOFRAME_VIDEO_MODEL ?? '').toLowerCase();
+  const repoName = image.split('/').pop()?.split(/[:@]/)[0] ?? '';
+  if (runner === 'infinitetalk' || /avatar/.test(repoName))
+    return { profile: 'video-avatar', variantId: variant({ '--runtime': 'avatar' }), capabilities: capsOf('video-avatar') };
+  if (runner === 'wan22' || runner === '')
+    return {
+      profile: 'video-wan',
+      variantId: variant({ '--video-model': 'wan22', '--gguf-quant': env.WAN_GGUF_QUANT ?? 'Q8_0' }),
+      capabilities: capsOf('video-wan'),
+    };
+  // Another generator in the video image (an extension such as H3): generic video generation, plus the video-plus extras
+  return {
+    profile: `video-${runner}`,
+    variantId: '',
+    capabilities: ['generate', ...(/video-plus/.test(repoName) ? VIDEO_PLUS_EXTRAS : [])],
+  };
+}
+
 async function adoptInCloud(
   module: ModuleKind,
   opts: { endpointName: string; variantId?: string; instanceType?: string; profile?: string },
@@ -740,14 +797,21 @@ async function adoptInCloud(
   const out = c.AsyncInferenceConfig?.OutputConfig?.S3OutputPath ?? '';
   if (!out) throw Object.assign(new Error(`Endpoint ${name} is not an asynchronous Endpoint`), { statusCode: 400 });
   const prefix = out.replace(/^s3:\/\/[^/]+\/?/, '').split('/')[0] || undefined;
+  // What the Endpoint runs (the container's image and the variables the deploy scripts set) decides its profile,
+  // capabilities and model version; only those names are read, never other values of the environment (it may hold tokens)
+  const modelName = c.ProductionVariants?.[0]?.ModelName;
+  const model = modelName ? await smClient().send(new DescribeModelCommand({ ModelName: modelName })) : undefined;
+  const container = model?.PrimaryContainer ?? model?.Containers?.[0];
+  const guess = inferEndpoint(module, container?.Image ?? '', container?.Environment ?? {});
   const cur = getSettings();
   const list = moduleEndpoints(module, cur).filter((x) => x.endpointName !== name);
   const entry = {
     endpointName: name,
-    profile: opts.profile || defaultProfile(module),
-    variantId: opts.variantId ?? cur.modules[module].variantId ?? '',
+    profile: opts.profile || guess.profile,
+    variantId: opts.variantId ?? guess.variantId,
     instanceType: c.ProductionVariants?.[0]?.InstanceType ?? opts.instanceType ?? '',
     createdAt: Date.now(),
+    capabilities: opts.profile ? capsOf(opts.profile) : guess.capabilities,
     prefix,
   };
   await updateSettings({
@@ -905,6 +969,37 @@ export async function endpointStatus() {
       };
     }),
   );
+  // Cloud: every Kiloframe Endpoint of a module that is not connected yet can be adopted (models are deployed from a
+  // local studio, often several per module), not only the newest one while the module has none
+  if (MODE === 'cloud')
+    await Promise.all(
+      (Object.keys(s.modules) as ModuleKind[]).map(async (m) => {
+        const known = new Set(moduleEndpoints(m, s).map((e) => e.endpointName));
+        try {
+          // kiloframe-* only: the older muse-* Endpoints belong to another studio (other role, bucket and topics)
+          const found = (
+            await Promise.all(
+              MODULE_PREFIXES[m].map((prefix) =>
+                smClient().send(new ListEndpointsCommand({ NameContains: `kiloframe-${prefix}-`, MaxResults: 100 })),
+              ),
+            )
+          ).flatMap((r) => r.Endpoints ?? []);
+          const seen = new Set<string>();
+          const candidates = found
+            .filter((e) => {
+              const n = e.EndpointName ?? '';
+              if (seen.has(n) || known.has(n) || moduleOfEndpoint(n) !== m) return false;
+              seen.add(n);
+              return e.EndpointStatus === 'InService' || e.EndpointStatus === 'Updating';
+            })
+            .sort((a, b) => (b.CreationTime?.getTime() ?? 0) - (a.CreationTime?.getTime() ?? 0))
+            .map((e) => ({ name: e.EndpointName!, status: e.EndpointStatus! }));
+          out[m] = { ...(out[m] as object), candidates };
+        } catch {
+          out[m] = { ...(out[m] as object), candidates: [] };
+        }
+      }),
+    );
   return out;
 }
 

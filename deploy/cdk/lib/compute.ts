@@ -363,8 +363,13 @@ export class Compute extends Construct {
     // (deploy.ts endpointStatus, adoptInCloud), the capacity and quota hints
     this.api.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['sagemaker:DescribeEndpoint', 'sagemaker:DescribeEndpointConfig'],
-        resources: [endpoints, Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint-config', resourceName: '*' })],
+        // DescribeModel: which runtime and model an Endpoint runs, for its profile and capabilities (deploy.ts inferEndpoint)
+        actions: ['sagemaker:DescribeEndpoint', 'sagemaker:DescribeEndpointConfig', 'sagemaker:DescribeModel'],
+        resources: [
+          endpoints,
+          Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint-config', resourceName: '*' }),
+          Stack.of(this).formatArn({ service: 'sagemaker', resource: 'model', resourceName: '*' }),
+        ],
       }),
     );
     this.api.addToRolePolicy(
