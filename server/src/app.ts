@@ -55,7 +55,8 @@ export function allowedHosts(mode: Mode, port: number, configured: string[]): Se
     throw new Error('KILOFRAME_MODE=cloud needs KILOFRAME_ALLOWED_HOSTS (the public host CloudFront forwards)');
   const loopback = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
   const dev = mode === 'local' ? [`localhost:${DEV_PORT}`, `127.0.0.1:${DEV_PORT}`] : [];
-  return new Set([...loopback, ...dev, ...configured]);
+  // Host names are case-insensitive: an ELB DNS name is configured as AWS returns it (mixed case) and arrives lower-cased
+  return new Set([...loopback, ...dev, ...configured].map((h) => h.toLowerCase()));
 }
 
 export interface AppOptions {
@@ -79,10 +80,10 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     // The health route answers whatever the Host: ALB health checks to a Lambda target need not carry the public host,
     // and the response says nothing beyond "up"
     if (mode === 'cloud' && pathname === HEALTH_PATH && (req.method === 'GET' || req.method === 'HEAD')) return;
-    if (!hosts.has(String(req.headers.host))) return reply.code(421).send({ error: 'host not allowed' });
+    if (!hosts.has(String(req.headers.host).toLowerCase())) return reply.code(421).send({ error: 'host not allowed' });
     // CSRF hardening on top of SameSite=strict: state-changing browser requests must be same-origin.
     const origin = req.headers.origin;
-    if (req.method !== 'GET' && req.method !== 'HEAD' && origin && !hosts.has(origin.replace(/^https?:\/\//, ''))) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && origin && !hosts.has(origin.replace(/^https?:\/\//, '').toLowerCase())) {
       return reply.code(403).send({ error: 'cross-origin request blocked' });
     }
     // CloudFront serves /media/* from S3 (signed cookies); the API never hands out files itself

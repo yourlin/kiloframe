@@ -496,6 +496,18 @@ export class Compute extends Construct {
       }),
     );
     this.scheduled.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudwatch:GetMetricStatistics'], resources: ['*'] }));
+
+    // SaaS provider keys (server/src/secrets.ts: one secret per name under kiloframe/saas/, which the owner creates).
+    // Read by the API (source lists, status, submissions) and the steps that call the vendors. Without the grant a
+    // missing key is AccessDenied instead of "not configured", and every request that looks one up fails
+    const saasSecrets = Stack.of(this).formatArn({
+      service: 'secretsmanager',
+      resource: 'secret',
+      resourceName: 'kiloframe/saas/*',
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+    });
+    for (const fn of [this.api, this.step, this.mediaStep, this.scheduled])
+      fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['secretsmanager:GetSecretValue'], resources: [saasSecrets] }));
     new scheduler.Schedule(this, 'Tick', {
       schedule: scheduler.ScheduleExpression.expression(cfg.scheduleExpression),
       target: new schedulerTargets.LambdaInvoke(this.scheduled),
