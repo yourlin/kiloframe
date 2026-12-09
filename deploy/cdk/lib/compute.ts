@@ -359,6 +359,26 @@ export class Compute extends Construct {
     data.table.grantReadWriteData(this.api);
     data.mainBucket.grantReadWrite(this.api);
     grantSageMakerOutputs(this.api); // a running job's timing reads its async output (providers/sagemaker.ts cloudTiming)
+    // Model deployments page (read-only): Endpoint status, finding and adopting an Endpoint deployed from a local studio
+    // (deploy.ts endpointStatus, adoptInCloud), the capacity and quota hints
+    this.api.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sagemaker:DescribeEndpoint', 'sagemaker:DescribeEndpointConfig'],
+        resources: [endpoints, Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint-config', resourceName: '*' })],
+      }),
+    );
+    this.api.addToRolePolicy(
+      new iam.PolicyStatement({
+        // These have no resource-level permissions
+        actions: [
+          'sagemaker:ListEndpoints',
+          'application-autoscaling:DescribeScalingActivities',
+          'cloudwatch:GetMetricStatistics',
+          'servicequotas:ListServiceQuotas',
+        ],
+        resources: ['*'],
+      }),
+    );
     this.stateMachine.grantStartExecution(this.api);
     this.stateMachine.grantRead(this.api);
     this.stateMachine.grantExecution(this.api, 'states:StopExecution'); // cancel

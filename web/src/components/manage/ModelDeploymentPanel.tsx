@@ -178,7 +178,8 @@ const stepInfo = (j: Job) => {
   return { n: Math.min(idx >= 0 ? idx + 1 : done, total), total };
 };
 
-export function ModelDeploymentPanel({ prepared }: { form?: FormInstance; prepared: boolean }) {
+/** deployable = false (cloud): new deploys and redeploys are made from a local studio; adopting an Endpoint still works */
+export function ModelDeploymentPanel({ prepared, deployable = true }: { form?: FormInstance; prepared: boolean; deployable?: boolean }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const { message } = AntApp.useApp();
@@ -329,7 +330,7 @@ export function ModelDeploymentPanel({ prepared }: { form?: FormInstance; prepar
                 </span>
               </Tooltip>
               <Dropdown
-                disabled={!prepared}
+                disabled={!prepared || !deployable}
                 menu={{
                   items: addable.map((p) => ({
                     key: p.id,
@@ -344,7 +345,12 @@ export function ModelDeploymentPanel({ prepared }: { form?: FormInstance; prepar
                   onClick: ({ key }) => navigate(`/settings/deploy/${m}?profile=${key}`),
                 }}
               >
-                <Button size="small" icon={<PlusOutlined />} title={!prepared ? t('ui.cloudmanage.prerequisite') : t('ui.dp.addTip')}>
+                <Button
+                  size="small"
+                  icon={<PlusOutlined />}
+                  disabled={!deployable}
+                  title={!deployable ? t('ui.cs.cloudDeployLocal') : !prepared ? t('ui.cloudmanage.prerequisite') : t('ui.dp.addTip')}
+                >
                   {t('ui.dp.add')}
                 </Button>
               </Dropdown>
@@ -384,6 +390,7 @@ export function ModelDeploymentPanel({ prepared }: { form?: FormInstance; prepar
                       card={c}
                       quota={c.endpoint ? quotas[c.endpoint.instanceType] : undefined}
                       prepared={prepared}
+                      deployable={deployable}
                       busy={anyRunning(m)}
                       onDelete={(name) => {
                         setConfirm('');
@@ -470,6 +477,7 @@ function EndpointCard({
   card,
   quota,
   prepared,
+  deployable,
   busy,
   onDelete,
   onDeploy,
@@ -477,6 +485,7 @@ function EndpointCard({
   card: CardModel;
   quota: number | null | undefined;
   prepared: boolean;
+  deployable: boolean;
   busy: boolean;
   onDelete: (name: string) => void;
   onDeploy: () => void;
@@ -601,8 +610,8 @@ function EndpointCard({
         <Button
           size="small"
           icon={e ? <RocketOutlined /> : <RedoOutlined />}
-          disabled={busy || !prepared || !prof?.available}
-          title={!prepared ? t('ui.cloudmanage.prerequisite') : undefined}
+          disabled={busy || !prepared || !deployable || !prof?.available}
+          title={!deployable ? t('ui.cs.cloudDeployLocal') : !prepared ? t('ui.cloudmanage.prerequisite') : undefined}
           onClick={onDeploy}
         >
           {e ? t('ui.dp.redeploy') : t('ui.dp.retry')}
@@ -614,7 +623,7 @@ function EndpointCard({
               type="text"
               danger
               icon={<DeleteOutlined />}
-              disabled={busy}
+              disabled={busy || !deployable}
               aria-label={`${t('ui.dp.del')} · ${e.endpointName}`}
               onClick={() => onDelete(e.endpointName)}
             />

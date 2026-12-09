@@ -8,6 +8,9 @@ registerStrings({
       step1Desc: '自动读取本机凭证（Profile / SSO / IAM Role），一般无需任何填写。',
       step2: '第 2 步 · 准备基础资源',
       step2Desc: '一次即可：创建存放输入输出的 S3 桶、权限最小化的 SageMaker 执行角色、完成通知（SNS → SQS）。',
+      step2DescCloud: '云上的 S3 桶、SageMaker 执行角色和完成通知都由部署栈提供，这里不需要准备。',
+      stackManaged: '由部署栈提供',
+      cloudDeployLocal: '云上 studio 不能部署或删除模型：请在本机 studio 部署，再在这里接入已有的 Endpoint。',
       step3: '第 3 步 · 部署模块',
       step3Desc: '需要哪个模块就部署哪个。部署后自动切换为云端执行；开启「空闲缩到 0」后不用时几乎不产生实例费用。',
       bucket: 'S3 桶',
@@ -81,6 +84,10 @@ registerStrings({
       step2: 'Step 2 · Base resources',
       step2Desc:
         'One time: an S3 bucket for inputs/outputs, a least-privilege SageMaker execution role, and completion notifications (SNS → SQS).',
+      step2DescCloud:
+        'In the cloud the S3 bucket, the SageMaker execution role and the completion notifications come from the deployment stack; there is nothing to prepare here.',
+      stackManaged: 'From the stack',
+      cloudDeployLocal: 'The cloud studio does not deploy or delete models: deploy them from a local studio, then adopt the Endpoint here.',
       step3: 'Step 3 · Deploy modules',
       step3Desc:
         'Deploy only what you need. Deployed modules switch to cloud automatically; with scale-to-zero they cost almost nothing when idle.',

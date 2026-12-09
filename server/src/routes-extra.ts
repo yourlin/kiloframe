@@ -200,7 +200,7 @@ export async function registerExtraRoutes(app: FastifyInstance) {
       profile?: string;
     };
     return {
-      job: startAdopt(module, {
+      job: await startAdopt(module, {
         endpointName: String(b.endpointName ?? ''),
         autoscaleToZero: b.autoscaleToZero !== false,
         keepWarm: keepWarmOf(b.keepWarm),

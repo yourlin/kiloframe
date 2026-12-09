@@ -40,7 +40,9 @@ export function CloudTab({ form, autoDiscover, hfDetected }: { form: FormInstanc
   const bucketManaged = !!Form.useWatch('bucketManaged', { form, preserve: true });
   const roleArn = Form.useWatch(['aws', 'roleArn'], { form, preserve: true });
   const queueUrl = Form.useWatch(['notifications', 'queueUrl'], { form, preserve: true });
-  const prepared = !!bucket && !!roleArn && !!queueUrl;
+  // Cloud: role and notifications come from the deployment stack; there is nothing to prepare here
+  const infraManaged = !!Form.useWatch('infraManaged', { form, preserve: true });
+  const prepared = infraManaged || (!!bucket && !!roleArn && !!queueUrl);
   const prepareJob = jobs.find((job) => job.kind === 'prepare');
   async function run(fn: () => Promise<unknown>) {
     try {
@@ -57,6 +59,11 @@ export function CloudTab({ form, autoDiscover, hfDetected }: { form: FormInstanc
     ) : (
       <Tag icon={<MinusCircleOutlined />}>{t('ui.cs.missing')}</Tag>
     );
+  const stackTag = (
+    <Tag color="success" icon={<CheckCircleFilled />}>
+      {t('ui.cs.stackManaged')}
+    </Tag>
+  );
   return (
     <div className="aws-resource-settings">
       {/* Step 1 */}
@@ -85,39 +92,43 @@ export function CloudTab({ form, autoDiscover, hfDetected }: { form: FormInstanc
         style={{ marginTop: 16 }}
         title={t('ui.cloudmanage.infrastructure')}
         extra={
-          <Button
-            type={prepared ? 'default' : 'primary'}
-            icon={<ToolOutlined />}
-            loading={prepareJob?.status === 'running'}
-            onClick={() =>
-              Modal.confirm({
-                title: t('ui.cs.prepare'),
-                content: t('ui.cs.prepareConfirm'),
-                okText: t('ui.common.confirm'),
-                onOk: () =>
-                  run(() => api('/api/deploy/prepare', { method: 'POST' }).then(() => qc.invalidateQueries({ queryKey: ['deployJobs'] }))),
-              })
-            }
-          >
-            {prepared ? t('ui.cs.prepareAgain') : t('ui.cs.prepare')}
-          </Button>
+          infraManaged ? undefined : (
+            <Button
+              type={prepared ? 'default' : 'primary'}
+              icon={<ToolOutlined />}
+              loading={prepareJob?.status === 'running'}
+              onClick={() =>
+                Modal.confirm({
+                  title: t('ui.cs.prepare'),
+                  content: t('ui.cs.prepareConfirm'),
+                  okText: t('ui.common.confirm'),
+                  onOk: () =>
+                    run(() =>
+                      api('/api/deploy/prepare', { method: 'POST' }).then(() => qc.invalidateQueries({ queryKey: ['deployJobs'] })),
+                    ),
+                })
+              }
+            >
+              {prepared ? t('ui.cs.prepareAgain') : t('ui.cs.prepare')}
+            </Button>
+          )
         }
       >
         <Typography.Paragraph type="secondary" style={{ marginTop: -4 }}>
-          {t('ui.cs.step2Desc')}
+          {t(infraManaged ? 'ui.cs.step2DescCloud' : 'ui.cs.step2Desc')}
         </Typography.Paragraph>
         <Space size="large" wrap>
           <span>
             {t('ui.cs.bucket')} {check(!!bucket)} <span className="mono">{bucket}</span>
           </span>
           <span>
-            {t('ui.cs.role')} {check(!!roleArn)}
+            {t('ui.cs.role')} {infraManaged ? stackTag : check(!!roleArn)}
           </span>
           <span>
-            {t('ui.cs.notify')} {check(!!queueUrl)}
+            {t('ui.cs.notify')} {infraManaged ? stackTag : check(!!queueUrl)}
           </span>
         </Space>
-        {prepareJob && <JobProgress job={prepareJob} compact={prepareJob.status === 'succeeded'} />}
+        {prepareJob && !infraManaged && <JobProgress job={prepareJob} compact={prepareJob.status === 'succeeded'} />}
       </Card>
 
       {/* Execution and model resources: concurrency limit, Hugging Face token (shared by all modules) */}

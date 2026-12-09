@@ -1229,3 +1229,15 @@ test('reusing existing SageMaker Endpoints: role prefixes on the main bucket, ou
   assert.ok(!plain.some((s) => s.Sid === 'SageMakerEndpointsObjects' || s.Sid === 'DenySageMakerRolesOutsidePrefixes'));
   assert.throws(() => synth({ sagemakerPrefixes: 'media' }), /sagemakerPrefixes/);
 });
+
+test('API Lambda: read-only SageMaker access for the model deployments page (adopting an Endpoint), nothing that changes one', () => {
+  const sts = statementsOfRole(t, refOf('ComputeApiServiceRole', 'AWS::IAM::Role'));
+  const actions = sts.flatMap((s: any) => [s.Action].flat()).filter((a: string) => a.startsWith('sagemaker:'));
+  for (const a of ['sagemaker:DescribeEndpoint', 'sagemaker:DescribeEndpointConfig', 'sagemaker:ListEndpoints'])
+    assert.ok(actions.includes(a), `${a} in ${actions}`);
+  assert.deepEqual(
+    actions.filter((a: string) => !/^sagemaker:(Describe|List)/.test(a)),
+    [],
+    'the API never creates, updates or invokes an Endpoint',
+  );
+});

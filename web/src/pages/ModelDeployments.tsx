@@ -52,7 +52,9 @@ export default function ModelDeployments({ embedded = false }: { embedded?: bool
         extra={<Button onClick={() => refetch()}>{t('ui.common.retry')}</Button>}
       />
     );
-  const prepared = !!data?.aws?.bucket && !!data?.aws?.roleArn && !!data?.notifications?.queueUrl;
+  // Cloud: the stack provides the base resources, and models are deployed from a local studio then adopted here
+  const infraManaged = !!data?.infraManaged;
+  const prepared = infraManaged || (!!data?.aws?.bucket && !!data?.aws?.roleArn && !!data?.notifications?.queueUrl);
   async function save() {
     const values = await form
       .validateFields()
@@ -107,6 +109,7 @@ export default function ModelDeployments({ embedded = false }: { embedded?: bool
         <Skeleton active />
       ) : (
         <>
+          {infraManaged && <Alert className="deployment-prerequisite" type="info" showIcon title={t('ui.cs.cloudDeployLocal')} />}
           {!prepared && (
             <Alert
               className="deployment-prerequisite"
@@ -118,7 +121,7 @@ export default function ModelDeployments({ embedded = false }: { embedded?: bool
             />
           )}
           <Form form={form} layout="vertical" requiredMark={false} onValuesChange={scheduleSave}>
-            <ModelDeploymentPanel form={form} prepared={prepared} />
+            <ModelDeploymentPanel form={form} prepared={prepared} deployable={!infraManaged} />
           </Form>
         </>
       )}
