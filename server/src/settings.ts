@@ -281,6 +281,9 @@ export function publicSettings() {
   s.hfTokenFileDetected = fs.existsSync(path.join(os.homedir(), '.cache', 'huggingface', 'token'));
   // Cloud: aws.bucket is the deployment's main bucket; the settings page shows it read-only
   s.bucketManaged = MODE === 'cloud';
+  // Cloud: the execution role and the completion notifications come from the stack; models are deployed from a local
+  // studio and adopted here (deploy.ts localOnly, adoptInCloud)
+  s.infraManaged = MODE === 'cloud';
   return s;
 }
 

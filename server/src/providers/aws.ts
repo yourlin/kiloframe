@@ -3,6 +3,7 @@ import { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
 import { SageMakerClient } from '@aws-sdk/client-sagemaker';
 import { fromIni } from '@aws-sdk/credential-providers';
 import { getSetting } from '../settings.ts';
+import { MODE } from '../mode.ts';
 
 /**
  * Credentials: temporary keys entered in the settings (access key + secret + session token, stored in local SQLite) >
@@ -11,6 +12,9 @@ import { getSetting } from '../settings.ts';
  */
 export function awsClientConfig() {
   const aws = getSetting('aws');
+  // Cloud: the function's own role in its own Region; a profile or keys typed into the settings page would not exist
+  // in a Lambda (and must not replace the role)
+  if (MODE === 'cloud') return { region: process.env.AWS_REGION ?? aws.region };
   const base: Record<string, unknown> = { region: aws.region };
   if (aws.accessKeyId && aws.secretAccessKey && aws.sessionToken) {
     base.credentials = { accessKeyId: aws.accessKeyId, secretAccessKey: aws.secretAccessKey, sessionToken: aws.sessionToken };

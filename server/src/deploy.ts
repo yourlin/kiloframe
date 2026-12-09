@@ -3,7 +3,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { DescribeEndpointCommand, ListEndpointsCommand } from '@aws-sdk/client-sagemaker';
+import { DescribeEndpointCommand, DescribeEndpointConfigCommand, ListEndpointsCommand } from '@aws-sdk/client-sagemaker';
+import { MODE } from './mode.ts';
 import {
   MODEL_VARIANTS,
   ENDPOINT_PROFILES,
@@ -364,8 +365,24 @@ async function runPrepare(log: (l: string) => void) {
   return result;
 }
 
+/**
+ * Cloud: the base resources (bucket, notifications) come from the CDK stack and the API image has no Python, so the
+ * jobs that run the sagemaker/ scripts (prepare, deploy, delete, weight staging) are refused with a message saying
+ * where to do them. Adopting an existing Endpoint works (adoptInCloud).
+ */
+function localOnly() {
+  if (MODE === 'cloud')
+    throw Object.assign(
+      new Error(
+        'Not available in the cloud studio: deploy, delete and stage SageMaker models from a local studio, then adopt the Endpoint here',
+      ),
+      { statusCode: 409 },
+    );
+}
+
 /** Prepare base resources: S3 bucket + least-privilege execution role + SNS/SQS completion notifications. */
 export function startPrepare() {
+  localOnly();
   return startJob('prepare', undefined, ['python', 'prepare'], {}, async (_job, step, log) => {
     const a = step('python');
     await ensurePython(log);
@@ -397,6 +414,7 @@ export function startDeploy(
     fallbackInstanceTypes?: string[];
   },
 ) {
+  localOnly();
   const variant = MODEL_VARIANTS.find((v) => v.id === opts.variantId && v.module === module);
   if (!variant) throw Object.assign(new Error('Unknown model version'), { statusCode: 400 });
   const fit = fitInstances(variant).find((f) => f.instance.type === opts.instanceType);
@@ -653,6 +671,7 @@ export function startAdopt(
 ) {
   if (moduleOfEndpoint(opts.endpointName) !== module)
     throw Object.assign(new Error('Only Endpoints created by Kiloframe can be adopted'), { statusCode: 400 });
+  if (MODE === 'cloud') return adoptInCloud(module, opts);
   return startJob('adopt', module, ['python', 'deploy', 'apply'], { ...opts }, async (_job, step, log) => {
     const a = step('python');
     const py = await ensurePython(log);
@@ -703,6 +722,69 @@ export function startAdopt(
   });
 }
 
+/**
+ * Cloud adopt: no Python and no background job (an API Lambda instance may be frozen or gone once the request ends),
+ * so it is done inside the request with read-only calls: the Endpoint must be InService (or Updating) and asynchronous;
+ * its S3 prefix comes from the config's S3OutputPath (s3://<bucket>/<prefix>/...), which the stack's
+ * sagemakerPrefixes must cover. Its scaling policy is left as it was set where it was deployed.
+ */
+async function adoptInCloud(
+  module: ModuleKind,
+  opts: { endpointName: string; variantId?: string; instanceType?: string; profile?: string },
+) {
+  const name = opts.endpointName;
+  const d = await smClient().send(new DescribeEndpointCommand({ EndpointName: name }));
+  if (d.EndpointStatus !== 'InService' && d.EndpointStatus !== 'Updating')
+    throw Object.assign(new Error(`Endpoint ${name} is ${d.EndpointStatus}; adopt it once it is InService`), { statusCode: 409 });
+  const c = await smClient().send(new DescribeEndpointConfigCommand({ EndpointConfigName: d.EndpointConfigName }));
+  const out = c.AsyncInferenceConfig?.OutputConfig?.S3OutputPath ?? '';
+  if (!out) throw Object.assign(new Error(`Endpoint ${name} is not an asynchronous Endpoint`), { statusCode: 400 });
+  const prefix = out.replace(/^s3:\/\/[^/]+\/?/, '').split('/')[0] || undefined;
+  const cur = getSettings();
+  const list = moduleEndpoints(module, cur).filter((x) => x.endpointName !== name);
+  const entry = {
+    endpointName: name,
+    profile: opts.profile || defaultProfile(module),
+    variantId: opts.variantId ?? cur.modules[module].variantId ?? '',
+    instanceType: c.ProductionVariants?.[0]?.InstanceType ?? opts.instanceType ?? '',
+    createdAt: Date.now(),
+    prefix,
+  };
+  await updateSettings({
+    modules: {
+      ...cur.modules,
+      [module]: {
+        ...endpointsPatch(module, stampPrefix([...list, entry], cur.modules[module].prefix), cur),
+        prefix: prefix ?? cur.modules[module].prefix,
+      },
+    },
+  } as any);
+  emit({ type: 'settings', data: {} });
+  const at = Date.now();
+  const stamp = new Date(at).toLocaleTimeString('zh-CN', { hour12: false });
+  const job: DeployJob = {
+    id: randomUUID(),
+    kind: 'adopt',
+    module,
+    status: 'succeeded',
+    steps: [
+      { key: 'deploy', status: 'done' },
+      { key: 'apply', status: 'done' },
+    ],
+    logs: [
+      `${stamp}  ${name}: ${d.EndpointStatus}, ${entry.instanceType || 'instance type unknown'}, prefix ${prefix ?? '(module default)'}`,
+      `${stamp}  Switched to cloud: ${name} (its scaling policy is kept as configured where it was deployed)`,
+    ],
+    result: { endpoint_name: name, s3_prefix: prefix, instance_type: entry.instanceType },
+    startedAt: at,
+    finishedAt: at,
+    params: { ...opts },
+  };
+  jobs.set(job.id, job);
+  push(job, true);
+  return job;
+}
+
 /** On startup: adopt and finish deploys that were interrupted by a restart and already have an Endpoint name. */
 export function resumeInterruptedDeploys() {
   for (const j of jobs.values()) {
@@ -727,6 +809,7 @@ export function resumeInterruptedDeploys() {
 }
 
 export function startDelete(module: ModuleKind, endpointName?: string) {
+  localOnly();
   const name = endpointName || getSettings().modules[module].endpointName;
   if (endpointName && !moduleEndpoints(module).some((e) => e.endpointName === endpointName))
     throw Object.assign(new Error('This Endpoint does not belong to this module'), { statusCode: 400 });
@@ -922,6 +1005,7 @@ export async function listCache(force = false): Promise<CacheItem[]> {
 
 /** Stage / re-sync a weight key (a catalog key or a custom Hugging Face repo). */
 export function startStage(key: string, custom?: { repo: string; module: ModuleKind }) {
+  localOnly();
   const s = getSettings();
   if (!s.aws.bucket) throw Object.assign(new Error('Please complete "Prepare base resources" first'), { statusCode: 400 });
   const known = cacheCatalog().find((c) => c.key === key);
@@ -956,6 +1040,7 @@ export function startStage(key: string, custom?: { repo: string; module: ModuleK
 
 /** Delete a weight cache (refused while a deployed Endpoint uses it). */
 export function startPurge(key: string) {
+  localOnly();
   const used = cacheUsage()[key];
   if (used?.length)
     throw Object.assign(new Error(`This model is in use by ${used.map((u) => u.endpointName).join(', ')}; delete those Endpoints first`), {
