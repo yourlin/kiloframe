@@ -185,6 +185,7 @@ export function ModelDeploymentPanel({ prepared, deployable = true }: { form?: F
   const { message } = AntApp.useApp();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
+  const [adopting, setAdopting] = useState('');
   const [filter, setFilter] = useState<'all' | Mod>('all');
   const [del, setDel] = useState<{ module: Mod; name: string } | null>(null);
   const [confirm, setConfirm] = useState('');
@@ -356,31 +357,42 @@ export function ModelDeploymentPanel({ prepared, deployable = true }: { form?: F
               </Dropdown>
             </div>
 
-            {st?.state === 'found' && !anyRunning(m) && (
-              <Alert
-                className="dp-adopt"
-                type="info"
-                showIcon
-                title={t('ui.cs.found', { name: st.name, status: st.status })}
-                description={t('ui.cs.adoptHint')}
-                action={
-                  <Button
-                    size="small"
-                    type="primary"
-                    onClick={async () => {
-                      try {
-                        await api(`/api/deploy/${m}/adopt`, { body: { endpointName: st.name, autoscaleToZero: true } });
-                        await qc.invalidateQueries({ queryKey: ['deployJobs'] });
-                      } catch (e) {
-                        message.error((e as Error).message);
-                      }
-                    }}
-                  >
-                    {t('ui.cs.adopt')}
-                  </Button>
-                }
-              />
-            )}
+            {!anyRunning(m) &&
+              // Cloud lists every Endpoint not connected yet; locally the newest one while the module has none
+              (st?.candidates ?? (st?.state === 'found' && st.name ? [{ name: st.name, status: st.status ?? '' }] : [])).map((c) => (
+                <Alert
+                  key={c.name}
+                  className="dp-adopt"
+                  type="info"
+                  showIcon
+                  title={t('ui.cs.found', { name: c.name, status: c.status })}
+                  description={t('ui.cs.adoptHint')}
+                  action={
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={adopting === c.name}
+                      onClick={async () => {
+                        setAdopting(c.name);
+                        try {
+                          await api(`/api/deploy/${m}/adopt`, { body: { endpointName: c.name, autoscaleToZero: true } });
+                          await Promise.all([
+                            qc.invalidateQueries({ queryKey: ['deployJobs'] }),
+                            qc.invalidateQueries({ queryKey: ['deployStatus'] }),
+                            qc.invalidateQueries({ queryKey: ['settings'] }),
+                          ]);
+                        } catch (e) {
+                          message.error((e as Error).message);
+                        } finally {
+                          setAdopting('');
+                        }
+                      }}
+                    >
+                      {t('ui.cs.adopt')}
+                    </Button>
+                  }
+                />
+              ))}
 
             {shown.length ? (
               <div className="dp-grid">

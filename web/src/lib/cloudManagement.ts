@@ -25,6 +25,8 @@ export interface DeploymentStatus {
   instances?: number;
   failureReason?: string;
   error?: string;
+  /** Cloud: every Kiloframe Endpoint of the module that is not connected yet, each adoptable */
+  candidates?: { name: string; status: string }[];
 }
 
 export function useCloudJobs() {

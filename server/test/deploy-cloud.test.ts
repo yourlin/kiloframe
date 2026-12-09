@@ -45,12 +45,28 @@ SageMakerClient.prototype.send = (async (cmd: any) => {
     return { EndpointName: cmd.input.EndpointName, EndpointStatus: status, EndpointConfigName: 'cfg-1', ProductionVariants: [] };
   if (name === 'DescribeEndpointConfigCommand')
     return {
-      ProductionVariants: [{ InstanceType: 'ml.g7.2xlarge' }],
+      ProductionVariants: [{ InstanceType: 'ml.g7.2xlarge', ModelName: 'model-1' }],
       AsyncInferenceConfig: { OutputConfig: { S3OutputPath: 's3://other-bucket/image/async/output' } },
+    };
+  if (name === 'DescribeModelCommand')
+    return {
+      PrimaryContainer: {
+        Image: '111111111111.dkr.ecr.xx-test-1.amazonaws.com/kiloframe-image:src-1',
+        Environment: { IMAGE_DEFAULT_MODEL: 'Tongyi-MAI/Z-Image-Turbo', IMAGE_QUANT: 'fp8', HF_TOKEN: 'hf_secret' },
+      },
+    };
+  if (name === 'ListEndpointsCommand')
+    return {
+      Endpoints: [
+        { EndpointName: 'kiloframe-image-20261130-143124', EndpointStatus: 'InService', CreationTime: new Date(1) },
+        { EndpointName: 'kiloframe-image-20261201-000000', EndpointStatus: 'InService', CreationTime: new Date(2) },
+        { EndpointName: 'kiloframe-image-20261202-000000', EndpointStatus: 'Failed', CreationTime: new Date(3) },
+      ],
     };
   throw new Error(`unexpected ${name}`);
 }) as any;
-const { startAdopt, startPrepare, startDeploy, startDelete, startStage, startPurge } = await import('../src/deploy.ts');
+const { startAdopt, startPrepare, startDeploy, startDelete, startStage, startPurge, endpointStatus, inferEndpoint } =
+  await import('../src/deploy.ts');
 const { getSettings, publicSettings } = await import('../src/settings.ts');
 
 test('cloud: the jobs that need the Python scripts are refused with 409', () => {
@@ -67,12 +83,23 @@ test('cloud: adopting an existing Endpoint writes its entry from DescribeEndpoin
   const name = 'kiloframe-image-20261130-143124';
   const job = (await startAdopt('image', { endpointName: name, autoscaleToZero: true })) as any;
   assert.equal(job.status, 'succeeded');
-  assert.deepEqual(calls, ['DescribeEndpointCommand', 'DescribeEndpointConfigCommand']);
+  assert.deepEqual(calls, ['DescribeEndpointCommand', 'DescribeEndpointConfigCommand', 'DescribeModelCommand']);
   const mod = getSettings().modules.image as any;
   assert.equal(mod.endpointName, name);
   const entry = mod.endpoints.find((e: any) => e.endpointName === name);
   assert.equal(entry.prefix, 'image');
   assert.equal(entry.instanceType, 'ml.g7.2xlarge');
+  // Profile, version and capabilities from the container; nothing else of its environment (a token) is stored
+  assert.equal(entry.profile, 'image');
+  assert.equal(entry.variantId, 'zimage-fp8');
+  assert.ok(entry.capabilities.includes('generate'));
+  assert.ok(!JSON.stringify(getSettings()).includes('hf_secret'));
+  // The other InService Endpoint of the module is still offered; the adopted and the failed ones are not
+  const st = (await endpointStatus()) as any;
+  assert.deepEqual(
+    st.image.candidates.map((c: any) => c.name),
+    ['kiloframe-image-20261201-000000'],
+  );
   // An Endpoint that is not ready is not adopted
   status = 'Creating';
   await assert.rejects(
@@ -80,6 +107,27 @@ test('cloud: adopting an existing Endpoint writes its entry from DescribeEndpoin
     (e: any) => e.statusCode === 409,
   );
   status = 'InService';
+});
+
+test('inferEndpoint: video runners and quantisations, music versions, models from a local config', () => {
+  const plus = 'acct.dkr.ecr.r.amazonaws.com/kiloframe-video-plus:src-1';
+  const wanQ8 = inferEndpoint('video', plus, { MUSE_VIDEO_MODEL: 'wan22', WAN_GGUF_QUANT: 'Q8_0' });
+  assert.deepEqual([wanQ8.profile, wanQ8.variantId], ['video-wan', 'wan22-a14b-q8']);
+  assert.ok(wanQ8.capabilities.includes('wan') && wanQ8.capabilities.includes('lipsync'));
+  // A Wan build from the local config: same profile and capabilities, no built-in version
+  const wanQ4 = inferEndpoint('video', plus, { MUSE_VIDEO_MODEL: 'wan22', WAN_GGUF_QUANT: 'Q4_K_M' });
+  assert.deepEqual([wanQ4.profile, wanQ4.variantId], ['video-wan', '']);
+  // H3 (an extension) on the video-plus image: generic generation plus the image's extras, never 'wan'
+  const h3 = inferEndpoint('video', plus, { MUSE_VIDEO_MODEL: 'h3', H3_GGUF_QUANT: 'Q8_0' });
+  assert.equal(h3.profile, 'video-h3');
+  assert.ok(h3.capabilities.includes('generate') && h3.capabilities.includes('upscale') && !h3.capabilities.includes('wan'));
+  const avatar = inferEndpoint('video', 'acct.dkr.ecr.r.amazonaws.com/kiloframe-avatar:src-1', {});
+  assert.equal(avatar.profile, 'video-avatar');
+  const music = inferEndpoint('music', 'kiloframe-music:x', {
+    ACESTEP_DIT_MODEL: 'acestep-v15-xl-sft',
+    ACESTEP_LM_MODEL: 'acestep-5Hz-lm-4B',
+  });
+  assert.deepEqual([music.profile, music.variantId], ['music', 'ace-step-15-xl-sft']);
 });
 
 test('cloud: the settings say the bucket and the infrastructure come from the stack', () => {
