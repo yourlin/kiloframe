@@ -74,6 +74,8 @@ export interface KiloframeConfig {
   cognitoDomainPrefix: string;
   /** Cognito group whose members are studio admins (synced on every sign-in). */
   cognitoAdminGroup: string;
+  /** Minimum length of Cognito passwords (no character-class rules), 8–128, default 12. */
+  passwordMinLength: number;
   /** OAuth callback / logout URLs; default https://<distribution domain>/api/auth/callback and / */
   cognitoCallbackUrls?: string[];
   cognitoLogoutUrls?: string[];
@@ -230,6 +232,7 @@ export function loadConfig(get: Lookup): KiloframeConfig {
     cloudFrontPrefixListId,
     cognitoDomainPrefix,
     cognitoAdminGroup,
+    passwordMinLength: int(get, 'passwordMinLength', 12, 8, 128, errors),
     cognitoCallbackUrls: get('cognitoCallbackUrls') ? list(get('cognitoCallbackUrls')) : undefined,
     cognitoLogoutUrls: get('cognitoLogoutUrls') ? list(get('cognitoLogoutUrls')) : undefined,
     opsRoleArn: get('opsRoleArn'),

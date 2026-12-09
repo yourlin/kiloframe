@@ -1253,3 +1253,12 @@ test('SaaS provider keys: the API, the steps, and the scheduled Lambda may read 
     );
   }
 });
+
+test('Cognito password policy: minimum length from passwordMinLength (default 12), no character-class rules', () => {
+  t.hasResourceProperties('AWS::Cognito::UserPool', { Policies: { PasswordPolicy: Match.objectLike({ MinimumLength: 12 }) } });
+  const { t: ten } = synth({ passwordMinLength: '10' });
+  ten.hasResourceProperties('AWS::Cognito::UserPool', {
+    Policies: { PasswordPolicy: Match.objectLike({ MinimumLength: 10, RequireSymbols: false }) },
+  });
+  assert.throws(() => synth({ passwordMinLength: '6' }), /passwordMinLength/);
+});
