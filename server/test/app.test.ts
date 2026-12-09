@@ -59,6 +59,16 @@ test('cloud: Host must be an allowed host; state-changing requests must come fro
   assert.equal((await me('evil.test')).statusCode, 421);
   assert.equal((await me('localhost:5173')).statusCode, 421);
   for (const h of [PUBLIC, ALB, '127.0.0.1:8080']) assert.notEqual((await me(h)).statusCode, 421, h);
+  // Host names compare case-insensitively: an ELB DNS name configured as AWS returns it (mixed case) arrives lower-cased
+  const mixed = await buildApp({
+    mode: 'cloud',
+    hosts: allowedHosts('cloud', 8080, ['Internal-KF-123.ELB.example.test']),
+    webDist: WEB,
+    logger: false,
+  });
+  const r = await mixed.inject({ method: 'GET', url: '/api/auth/me', headers: { host: 'internal-kf-123.elb.example.test' } });
+  assert.notEqual(r.statusCode, 421);
+  await mixed.close();
 
   const login = (origin: string) =>
     cloud.inject({

@@ -1241,3 +1241,15 @@ test('API Lambda: read-only SageMaker access for the model deployments page (ado
     'the API never creates, updates or invokes an Endpoint',
   );
 });
+
+test('SaaS provider keys: the API, the steps, and the scheduled Lambda may read kiloframe/saas/* (agent tools go through the API)', () => {
+  for (const prefix of ['ComputeApiServiceRole', 'ComputeStepServiceRole', 'ComputeMediaStepServiceRole', 'ComputeScheduledServiceRole']) {
+    const sts = statementsOfRole(t, refOf(prefix, 'AWS::IAM::Role')).filter((s: any) =>
+      [s.Action].flat().includes('secretsmanager:GetSecretValue'),
+    );
+    assert.ok(
+      sts.some((s: any) => JSON.stringify(s.Resource).includes(':secret:kiloframe/saas/*')),
+      `${prefix}: ${JSON.stringify(sts.map((s: any) => s.Resource))}`,
+    );
+  }
+});
