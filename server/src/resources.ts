@@ -30,6 +30,7 @@ import {
   type Capability,
   type EndpointEntry,
   type ModuleKind,
+  type NodeRunState,
   type RoutePlan,
   type WorkflowGraph,
 } from '@kiloframe/shared';
@@ -38,6 +39,7 @@ import path from 'node:path';
 import { DATA_DIR } from './config.ts';
 import { scheduler } from './scheduler.ts';
 import { MODE } from './mode.ts';
+import { json, repo } from './repo/index.ts';
 import { getSettings, moduleEndpoints } from './settings.ts';
 import { awsClientConfig, smClient } from './providers/aws.ts';
 import { ll, taskLang, type Lang } from './lang.ts';
@@ -259,6 +261,9 @@ async function recentBacklog(name: string, since = Date.now() - 5 * 60_000): Pro
     );
     // Only minutes that started after the Endpoint went idle: the minute the last job ran in still shows it
     const pts = (r.Datapoints ?? []).filter((p) => +p.Timestamp! >= since);
+    // Cloud: the metric arrives minutes late, so a short window often has no point yet; none is "unknown", not "zero"
+    // (the scheduled sweep scaled Endpoints with queued jobs to 0 on an empty window)
+    if (MODE === 'cloud' && !pts.length) return null;
     return pts.reduce((m, p) => Math.max(m, p.Maximum ?? 0), 0);
   } catch {
     return null;
@@ -291,6 +296,8 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
   if (sweeping) return;
   const run = async () => {
     const s = getSettings();
+    let busy: Promise<Set<string>> | undefined;
+    const waiting = () => (busy ??= endpointsWithWaitingJobs());
     for (const m of MODULES) {
       // a deploy / adopt of this module is in progress: leave its Endpoints alone
       if (!((s.modules[m].scaleDownAfterMin ?? 1) > 0) || deploying(m)) continue;
@@ -298,8 +305,9 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
       for (const e of moduleEndpoints(m, s)) {
         const name = e.endpointName;
         if (MODE === 'cloud') {
-          // Idle = no backlog over the last scaleDownAfterMin minutes (scaleToZero reads it), whoever submitted
-          if (!name) continue;
+          // Idle = no backlog over the last scaleDownAfterMin minutes (scaleToZero reads it), whoever submitted, and
+          // no studio job still waiting on it (the backlog metric lags: a job just submitted is not in it yet)
+          if (!name || (await waiting()).has(name)) continue;
           const msg = await scaleToZero(name, 'en', Date.now() - min * 60_000);
           if (msg && msg !== 'retry') log(msg);
           continue;
@@ -318,6 +326,28 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
   sweeping = true;
   scheduler.register('resources.idleSweep', 30_000, run);
   if (MODE !== 'cloud') void run().catch(() => {});
+}
+
+/**
+ * Cloud: Endpoints a studio job is still waiting on, from the task tokens of submitted inferences (repo.taskCallbacks)
+ * and the route stored on each node. On a read error every Endpoint counts as busy: then nothing is scaled down.
+ */
+export async function endpointsWithWaitingJobs(): Promise<Set<string>> {
+  const busy = new Set<string>();
+  try {
+    const at = Date.now();
+    const tokens = await repo.taskCallbacks.listCreatedBefore(at + 1, at, 1000);
+    const tasks = new Map<string, Record<string, NodeRunState>>();
+    for (const cb of tokens) {
+      if (!tasks.has(cb.task_id)) tasks.set(cb.task_id, json((await repo.tasks.get(cb.task_id))?.node_states_json, {}));
+      const st = tasks.get(cb.task_id)![cb.node_id];
+      if (st?.status === 'running' && st.route?.endpointName) busy.add(st.route.endpointName);
+    }
+  } catch (e) {
+    console.error(`[resources] waiting jobs unknown, no scale-down this round: ${(e as Error).message}`);
+    for (const m of MODULES) for (const e of moduleEndpoints(m)) busy.add(e.endpointName);
+  }
+  return busy;
 }
 
 /** Returns a message; 'retry' = cannot scale down yet (backlog / Endpoint updating), try later; null = nothing to do. */

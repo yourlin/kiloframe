@@ -130,6 +130,42 @@ test('inferEndpoint: video runners and quantisations, music versions, models fro
   assert.deepEqual([music.profile, music.variantId], ['music', 'ace-step-15-xl-sft']);
 });
 
+test('cloud idle sweep: an Endpoint a running node still waits on (stored token + route) is busy', async () => {
+  const { endpointsWithWaitingJobs } = await import('../src/resources.ts');
+  const at = Date.now();
+  const task = (id: string, endpointName: string, status: string) =>
+    repo.tasks.create({
+      id,
+      project_id: 'p1',
+      workflow_id: null,
+      chat_id: null,
+      title: id,
+      status: 'running',
+      progress: 0,
+      graph_json: '{"nodes":[],"edges":[]}',
+      node_states_json: JSON.stringify({ gen: { status, route: { module: 'video', endpointName } } }),
+      provider: null,
+      created_by: null,
+      created_at: at,
+      batch_id: null,
+      source: 'workflow',
+      module: 'video',
+    } as any);
+  await task('t-wait', 'kiloframe-video-20261130-144404', 'running');
+  await task('t-done', 'kiloframe-video-20261130-151548', 'succeeded');
+  for (const id of ['t-wait', 't-done'])
+    await repo.taskCallbacks.put({
+      inference_id: `${id}.gen`,
+      task_id: id,
+      node_id: 'gen',
+      token: 'tok',
+      created_at: at - 1000,
+      expires_at: at + 3600_000,
+    });
+  const busy = await endpointsWithWaitingJobs();
+  assert.deepEqual([...busy], ['kiloframe-video-20261130-144404']);
+});
+
 test('cloud: the settings say the bucket and the infrastructure come from the stack', () => {
   const s = publicSettings() as any;
   assert.equal(s.bucketManaged, true);
