@@ -44,7 +44,7 @@ import { getSettings, updateSettings, resolveHfToken, moduleEndpoints, endpoints
 import { instanceQuota } from './resources.ts';
 import { emit } from './events.ts';
 import { scheduler } from './scheduler.ts';
-import { smClient } from './providers/aws.ts';
+import { smClient, variantInstanceType } from './providers/aws.ts';
 import { repo } from './repo/index.ts';
 import { localBlobs } from './blob.ts';
 
@@ -809,7 +809,7 @@ async function adoptInCloud(
     endpointName: name,
     profile: opts.profile || guess.profile,
     variantId: opts.variantId ?? guess.variantId,
-    instanceType: c.ProductionVariants?.[0]?.InstanceType ?? opts.instanceType ?? '',
+    instanceType: variantInstanceType(c.ProductionVariants?.[0]) || opts.instanceType || '',
     createdAt: Date.now(),
     capabilities: opts.profile ? capsOf(opts.profile) : guess.capabilities,
     prefix,

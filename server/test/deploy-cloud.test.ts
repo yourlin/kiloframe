@@ -38,6 +38,8 @@ await repo.init();
 const { SageMakerClient } = await import('@aws-sdk/client-sagemaker');
 const calls: string[] = [];
 let status = 'InService';
+// Set: the Endpoint config has instance pools (fallback types) and no InstanceType
+let pools: { InstanceType: string; Priority: number }[] | null = null;
 SageMakerClient.prototype.send = (async (cmd: any) => {
   const name = cmd.constructor.name as string;
   calls.push(name);
@@ -45,7 +47,9 @@ SageMakerClient.prototype.send = (async (cmd: any) => {
     return { EndpointName: cmd.input.EndpointName, EndpointStatus: status, EndpointConfigName: 'cfg-1', ProductionVariants: [] };
   if (name === 'DescribeEndpointConfigCommand')
     return {
-      ProductionVariants: [{ InstanceType: 'ml.g7.2xlarge', ModelName: 'model-1' }],
+      ProductionVariants: [
+        pools ? { InstancePools: pools, ModelName: 'model-1' } : { InstanceType: 'ml.g7.2xlarge', ModelName: 'model-1' },
+      ],
       AsyncInferenceConfig: { OutputConfig: { S3OutputPath: 's3://other-bucket/image/async/output' } },
     };
   if (name === 'DescribeModelCommand')
@@ -164,6 +168,43 @@ test('cloud idle sweep: an Endpoint a running node still waits on (stored token 
     });
   const busy = await endpointsWithWaitingJobs();
   assert.deepEqual([...busy], ['kiloframe-video-20261130-144404']);
+});
+
+test('an Endpoint with instance pools is priced at its priority-1 type (adopt, and entries stored without a type)', async () => {
+  const { estimateCost } = await import('../src/cost.ts');
+  const { backfillInstanceTypes } = await import('../src/resources.ts');
+  const { updateSettings, moduleEndpoints, endpointsPatch } = await import('../src/settings.ts');
+  const name = 'kiloframe-image-20261201-000000';
+  pools = [
+    { InstanceType: 'ml.g6e.2xlarge', Priority: 2 },
+    { InstanceType: 'ml.g7e.2xlarge', Priority: 1 },
+  ];
+  try {
+    await startAdopt('image', { endpointName: name, autoscaleToZero: true });
+    const entry = () => moduleEndpoints('image', getSettings()).find((e) => e.endpointName === name)!;
+    assert.equal(entry().instanceType, 'ml.g7e.2xlarge');
+    // An entry adopted before the fix has no type: free in the estimate, until the sweep's backfill reads it
+    const cur = getSettings();
+    const blank = moduleEndpoints('image', cur).map((e) => ({ ...e, instanceType: '' }));
+    await updateSettings({ modules: { ...cur.modules, image: endpointsPatch('image', blank, cur) } } as any);
+    assert.equal(estimateCost('image').pricePerHour, 0);
+    calls.length = 0;
+    await backfillInstanceTypes();
+    // Both entries were blank and (in this stub) both configs have pools; the module's mirror field follows the first
+    assert.deepEqual(
+      moduleEndpoints('image', getSettings()).map((x) => x.instanceType),
+      ['ml.g7e.2xlarge', 'ml.g7e.2xlarge'],
+    );
+    assert.equal(getSettings().modules.image.instanceType, 'ml.g7e.2xlarge');
+    const e = estimateCost('image');
+    assert.ok(e.pricePerHour > 0 && e.usd > 0, JSON.stringify(e));
+    // Once every entry has its type, the backfill calls nothing
+    calls.length = 0;
+    await backfillInstanceTypes();
+    assert.deepEqual(calls, []);
+  } finally {
+    pools = null;
+  }
 });
 
 test('cloud: the settings say the bucket and the infrastructure come from the stack', () => {

@@ -42,6 +42,16 @@ export const s3Client = () => cached('s3', (c) => new S3Client(c));
 export const smRuntimeClient = () => cached('smr', (c) => new SageMakerRuntimeClient(c));
 export const smClient = () => cached('sm', (c) => new SageMakerClient(c));
 
+/**
+ * The instance type of an Endpoint config's production variant: InstanceType, or with instance pools (fallback types,
+ * where InstanceType is absent) the priority-1 pool, the type the deploy asked for first. '' when neither is set.
+ */
+export function variantInstanceType(v?: { InstanceType?: string; InstancePools?: { InstanceType?: string; Priority?: number }[] }): string {
+  if (v?.InstanceType) return v.InstanceType;
+  const pools = [...(v?.InstancePools ?? [])].sort((a, b) => (a.Priority ?? 0) - (b.Priority ?? 0));
+  return pools.find((p) => p.InstanceType)?.InstanceType ?? '';
+}
+
 export function parseS3Uri(uri: string): { bucket: string; key: string } {
   const u = new URL(uri);
   if (u.protocol === 's3:') return { bucket: u.host, key: decodeURIComponent(u.pathname.slice(1)) };
