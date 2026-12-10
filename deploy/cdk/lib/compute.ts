@@ -294,6 +294,15 @@ export class Compute extends Construct {
           resources: cfg.sagemakerOutputBuckets.map((b) => `arn:${Stack.of(this).partition}:s3:::${b}/*`),
         }),
       );
+      // Without ListBucket S3 answers 403 instead of 404 for an output that is not there yet, and the sweep's
+      // HeadObject fails ("UnknownError") instead of seeing "still running"; limited to the Endpoints' prefixes
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['s3:ListBucket'],
+          resources: cfg.sagemakerOutputBuckets.map((b) => `arn:${Stack.of(this).partition}:s3:::${b}`),
+          conditions: { StringLike: { 's3:prefix': cfg.sagemakerPrefixes.map((p) => `${p}/*`) } },
+        }),
+      );
     };
     for (const fn of [this.step, this.mediaStep]) {
       // Answer this one machine's tokens, and start queued tasks into a freed slot (sfn/runner.ts pump)

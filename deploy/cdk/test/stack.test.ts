@@ -1224,6 +1224,14 @@ test('reusing existing SageMaker Endpoints: role prefixes on the main bucket, ou
     JSON.stringify(p.Properties.PolicyDocument).includes('existing-sagemaker-bucket/*'),
   );
   assert.equal(readers.length, 4, readers.map(([id]) => id).join(','));
+  // ...and may list it under the Endpoints' prefixes (a missing output is then 404, not 403)
+  for (const [id, p] of readers as [string, any][]) {
+    const list = statements(p.Properties.PolicyDocument).find(
+      (s: any) => [s.Action].flat().includes('s3:ListBucket') && JSON.stringify(s.Resource).includes('existing-sagemaker-bucket'),
+    );
+    assert.ok(list, `${id}: ListBucket`);
+    assert.deepEqual(list.Condition, { StringLike: { 's3:prefix': ['image/*', 'video/*'] } });
+  }
   // Without the parameters none of it is there
   const plain = (Object.values(resources('AWS::S3::BucketPolicy')) as any[]).flatMap((p) => statements(p.Properties.PolicyDocument));
   assert.ok(!plain.some((s) => s.Sid === 'SageMakerEndpointsObjects' || s.Sid === 'DenySageMakerRolesOutsidePrefixes'));
