@@ -5,6 +5,7 @@ import { SageMakerClient, ListEndpointsCommand, DescribeEndpointCommand, Describ
 import { S3Client, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { SQSClient, ListQueuesCommand } from '@aws-sdk/client-sqs';
 import { moduleOfPrefix, type ModuleKind } from '@kiloframe/shared';
+import { variantInstanceType } from './aws.ts';
 
 /**
  * Auto-detect the local AWS environment to fill in "Settings → Cloud inference / Completion notifications" in one click.
@@ -136,7 +137,7 @@ export async function discoverAws(opts: { profile?: string; region?: string }): 
             bucket: m[1],
             prefix,
             createdAt: ep.CreationTime?.toISOString(),
-            instanceType: c.ProductionVariants?.[0]?.InstanceType,
+            instanceType: variantInstanceType(c.ProductionVariants?.[0]) || undefined,
             successTopicArn: out?.NotificationConfig?.SuccessTopic,
             errorTopicArn: out?.NotificationConfig?.ErrorTopic,
           };

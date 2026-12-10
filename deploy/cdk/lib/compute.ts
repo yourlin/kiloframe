@@ -504,6 +504,13 @@ export class Compute extends Construct {
         resources: [endpoints],
       }),
     );
+    // An Endpoint entry stored without its instance type gets it from the config (resources.ts backfillInstanceTypes)
+    this.scheduled.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sagemaker:DescribeEndpointConfig'],
+        resources: [Stack.of(this).formatArn({ service: 'sagemaker', resource: 'endpoint-config', resourceName: '*' })],
+      }),
+    );
     this.scheduled.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudwatch:GetMetricStatistics'], resources: ['*'] }));
 
     // SaaS provider keys (server/src/secrets.ts: one secret per name under kiloframe/saas/, which the owner creates).

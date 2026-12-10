@@ -21,7 +21,11 @@
 import { ApplicationAutoScalingClient, DescribeScalingActivitiesCommand } from '@aws-sdk/client-application-auto-scaling';
 import { ListServiceQuotasCommand, ServiceQuotasClient } from '@aws-sdk/client-service-quotas';
 import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
-import { DescribeEndpointCommand, UpdateEndpointWeightsAndCapacitiesCommand } from '@aws-sdk/client-sagemaker';
+import {
+  DescribeEndpointCommand,
+  DescribeEndpointConfigCommand,
+  UpdateEndpointWeightsAndCapacitiesCommand,
+} from '@aws-sdk/client-sagemaker';
 import {
   INSTANCE_MAP,
   NODE_CAPS,
@@ -40,8 +44,8 @@ import { DATA_DIR } from './config.ts';
 import { scheduler } from './scheduler.ts';
 import { MODE } from './mode.ts';
 import { json, repo } from './repo/index.ts';
-import { getSettings, moduleEndpoints } from './settings.ts';
-import { awsClientConfig, smClient } from './providers/aws.ts';
+import { endpointsPatch, getSettings, moduleEndpoints, updateSettings } from './settings.ts';
+import { awsClientConfig, smClient, variantInstanceType } from './providers/aws.ts';
 import { ll, taskLang, type Lang } from './lang.ts';
 
 const MODULES: ModuleKind[] = ['image', 'video', 'music'];
@@ -295,6 +299,7 @@ let sweeping = false;
 export function startIdleSweep(log: (message: string) => void, deploying: (m: ModuleKind) => unknown = () => false) {
   if (sweeping) return;
   const run = async () => {
+    await backfillInstanceTypes().catch((e) => log(`instance type backfill: ${(e as Error).message}`));
     const s = getSettings();
     let busy: Promise<Set<string>> | undefined;
     const waiting = () => (busy ??= endpointsWithWaitingJobs());
@@ -326,6 +331,40 @@ export function startIdleSweep(log: (message: string) => void, deploying: (m: Mo
   sweeping = true;
   scheduler.register('resources.idleSweep', 30_000, run);
   if (MODE !== 'cloud') void run().catch(() => {});
+}
+
+/**
+ * Endpoint entries stored without an instance type (adopted before instance pools were read: their config has
+ * InstancePools and no InstanceType) price at $0, so estimates say "free" and no cost is recorded. Read the type from
+ * the Endpoint config once and store it. Costs no SageMaker call when every entry has its type.
+ */
+const backfillTried = new Set<string>();
+export async function backfillInstanceTypes() {
+  const s = getSettings();
+  const found = new Map<string, string>();
+  for (const m of MODULES)
+    for (const e of moduleEndpoints(m, s)) {
+      const name = e.endpointName;
+      if (!name || e.instanceType || backfillTried.has(name)) continue;
+      backfillTried.add(name);
+      const d = await smClient().send(new DescribeEndpointCommand({ EndpointName: name }));
+      const c = await smClient().send(new DescribeEndpointConfigCommand({ EndpointConfigName: d.EndpointConfigName }));
+      const type = variantInstanceType(c.ProductionVariants?.[0]);
+      if (type) found.set(name, type);
+    }
+  if (!found.size) return;
+  const cur = getSettings();
+  const modules = { ...cur.modules };
+  for (const m of MODULES) {
+    const list = moduleEndpoints(m, cur);
+    if (!list.some((e) => found.has(e.endpointName))) continue;
+    modules[m] = endpointsPatch(
+      m,
+      list.map((e) => (found.has(e.endpointName) && !e.instanceType ? { ...e, instanceType: found.get(e.endpointName)! } : e)),
+      cur,
+    ) as any;
+  }
+  await updateSettings({ modules } as any);
 }
 
 /**
