@@ -316,6 +316,12 @@ test('the API calls the media Lambda with the op as JSON and maps its errors bac
   assert.equal(frame.width, 64);
   const f = (await repo.assets.get(frame.assetId))!;
   assert.ok(s3.objects.has(`media/${blobs.keyOf(f.file_path!)}`), 'the frame is stored in S3');
+  // view_asset: the cloud API has no ffmpeg, so the frames the agent sees are made in the media Lambda
+  const shots = await lambda.view(videoId, 2);
+  assert.equal(shots.length, 2);
+  assert.ok(shots.every((s) => s.mime === 'image/jpeg' && Buffer.from(s.base64, 'base64').subarray(0, 2).toString('hex') === 'ffd8'));
+  const still = await lambda.view(frame.assetId);
+  assert.equal(still.length, 1);
   await assert.rejects(lambda.thumb('nope'), (e: any) => e.statusCode === 404);
   await assert.rejects(lambda.poster('img1', { time: 1 }), (e: any) => e.statusCode === 400);
   assert.deepEqual(sent[0], { op: 'media-info', assetId: videoId });

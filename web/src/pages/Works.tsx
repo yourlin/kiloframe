@@ -94,10 +94,11 @@ export default function Works() {
   const openId = params.get('work');
   // Works and runs are one list: in progress / finished / failed / everything (the old task list); ?status= keeps it in the URL
   const qStatus = params.get('status') as StatusFilter | null;
-  const status: StatusFilter = qStatus && STATUS_FILTERS.includes(qStatus) ? qStatus : 'done';
+  // Default: everything (in progress, waiting for approval and failed runs too), so a work just started is not hidden
+  const status: StatusFilter = qStatus && STATUS_FILTERS.includes(qStatus) ? qStatus : 'all';
   const setStatus = (v: StatusFilter) => {
     const next = new URLSearchParams(params);
-    if (v === 'done') next.delete('status');
+    if (v === 'all') next.delete('status');
     else next.set('status', v);
     setParams(next, { replace: true });
   };

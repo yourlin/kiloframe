@@ -2,19 +2,25 @@
 // (DirectMediaOps); the cloud API image has no ffmpeg, so there they are a synchronous call of the media Lambda
 // (KILOFRAME_MEDIA_FUNCTION), which runs the same DirectMediaOps next to the S3 store. Each op names an asset; access
 // is checked by the API route before it calls in.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { repo, json } from './repo/index.ts';
 import { readablePath } from './blob.ts';
-import { ensureThumb, setVideoPoster, statStored } from './media.ts';
-import { extractFrame, probeMedia, type FrameAt, type MediaInfo } from './videotools.ts';
+import { ensureThumb, ffmpeg, setVideoPoster, statStored } from './media.ts';
+import { extractFrame, probeMedia, probeSeconds, type FrameAt, type MediaInfo } from './videotools.ts';
 import { optionalCloudSetting } from './mode.ts';
 
 export type MediaOp =
   | { op: 'media-info'; assetId: string }
   | { op: 'thumb'; assetId: string }
   | { op: 'poster'; assetId: string; time?: number; upload?: string }
-  | { op: 'frame'; assetId: string; at: FrameAt; name: string };
+  | { op: 'frame'; assetId: string; at: FrameAt; name: string }
+  | { op: 'view'; assetId: string; frames?: number };
+
+/** What the agent sees of an image or video: JPEGs scaled to fit 1024 px (an image: one; a video: frames spread through it) */
+export type ViewImage = { mime: 'image/jpeg'; base64: string };
 
 export interface MediaOps {
   /** Codecs and bit rates of a video / audio asset (probed once, kept in its meta); null when it has no media file */
@@ -25,6 +31,8 @@ export interface MediaOps {
   poster(assetId: string, opts: { time?: number; upload?: string }): Promise<number>;
   /** Grab a frame of a video asset into a new image asset of the same project and task */
   frame(assetId: string, at: FrameAt, name: string): Promise<{ assetId: string; width: number; height: number }>;
+  /** The image (or up to 4 frames of the video) the agent's view_asset shows; [] when the file is gone or not visual */
+  view(assetId: string, frames?: number): Promise<ViewImage[]>;
 }
 
 const notFound = () => Object.assign(new Error('asset not found'), { statusCode: 404 });
@@ -73,6 +81,34 @@ export class DirectMediaOps implements MediaOps {
     return { assetId: id, width: f.width, height: f.height };
   }
 
+  async view(assetId: string, frames?: number) {
+    const a = await asset(assetId);
+    if (!['image', 'video'].includes(a.kind) || !a.file_path || !(await statStored(a.file_path))) return [];
+    const src = await readablePath(a.file_path);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-view-'));
+    try {
+      const shots: string[] = [];
+      const scale = 'scale=w=1024:h=1024:force_original_aspect_ratio=decrease';
+      if (a.kind === 'image') {
+        const out = path.join(dir, 'v.jpg');
+        await ffmpeg(['-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '4', out], 30_000);
+        shots.push(out);
+      } else {
+        // Uploaded videos have no seconds in their meta: read the length from the file (frames past the end come out empty)
+        const secs = Number(json<Record<string, unknown>>(a.meta_json, {}).seconds) || probeSeconds(src) || 4;
+        const n = Math.min(4, Math.max(1, Math.round(Number(frames) || 4)));
+        for (let i = 0; i < n; i++) {
+          const out = path.join(dir, `f${i}.jpg`);
+          await ffmpeg(['-ss', (((i + 0.5) / n) * secs).toFixed(2), '-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '5', out], 30_000);
+          if (fs.existsSync(out)) shots.push(out);
+        }
+      }
+      return shots.map((f) => ({ mime: 'image/jpeg' as const, base64: fs.readFileSync(f).toString('base64') }));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   /** Run one op (the media Lambda's synchronous entry) */
   run(e: MediaOp): Promise<unknown> {
     switch (e.op) {
@@ -84,6 +120,8 @@ export class DirectMediaOps implements MediaOps {
         return this.poster(e.assetId, { time: e.time, upload: e.upload });
       case 'frame':
         return this.frame(e.assetId, e.at, e.name);
+      case 'view':
+        return this.view(e.assetId, e.frames);
       default:
         return Promise.reject(Object.assign(new Error('unknown media op'), { statusCode: 400 }));
     }
@@ -133,6 +171,9 @@ export class LambdaMediaOps implements MediaOps {
   }
   frame(assetId: string, at: FrameAt, name: string) {
     return this.call<{ assetId: string; width: number; height: number }>({ op: 'frame', assetId, at, name });
+  }
+  view(assetId: string, frames?: number) {
+    return this.call<ViewImage[]>({ op: 'view', assetId, frames });
   }
 }
 

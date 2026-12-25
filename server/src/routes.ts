@@ -1,6 +1,5 @@
 import { reusable } from './reuse.ts';
 import fs from 'node:fs';
-import os from 'node:os';
 import { projectPerf, taskPerf } from './perf.ts';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
@@ -156,8 +155,8 @@ import {
   type JyKind,
 } from './jianying.ts';
 import { fetchPageText } from './webpage.ts';
-import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, ffmpeg, statStored } from './media.ts';
-import { readableStored, readableStoredAsset, storeOutput, storeTree } from './task-outputs.ts';
+import { assetMediaUrls, thumbUrlOf, purgeAsset, curate, statStored } from './media.ts';
+import { readableStoredAsset, storeOutput, storeTree } from './task-outputs.ts';
 
 /** Header of a tool call that waits again on an open dialog (see the cost gate in /api/agent-tools) */
 const APPROVAL_HEADER = 'x-kiloframe-approval';
@@ -1944,39 +1943,19 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps = {})
           seconds: meta.seconds,
           description: meta.description ?? meta.desc,
         };
-        const src = ['image', 'video'].includes(x.kind) ? await readableStored(x.file_path) : null;
-        if (!src)
+        // ffmpeg: in this process locally, in the media Lambda in the cloud (the API image has none)
+        const images = ['image', 'video'].includes(x.kind) ? await mediaOps.view(x.id, Number(a.frames) || undefined) : [];
+        if (!images.length)
           return {
             ...info,
             images: [],
             note: x.kind === 'audio' ? "Audio cannot be shown; go by its name, length and the user's note" : 'Nothing to show',
           };
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-view-'));
-        try {
-          const shots: string[] = [];
-          const scale = 'scale=w=1024:h=1024:force_original_aspect_ratio=decrease';
-          if (x.kind === 'image') {
-            const out = path.join(dir, 'v.jpg');
-            await ffmpeg(['-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '4', out], 30_000);
-            shots.push(out);
-          } else {
-            const secs = Number(meta.seconds) || 4;
-            const n = Math.min(4, Math.max(1, Math.round(Number(a.frames) || 4)));
-            for (let i = 0; i < n; i++) {
-              const at = ((i + 0.5) / n) * secs;
-              const out = path.join(dir, `f${i}.jpg`);
-              await ffmpeg(['-ss', at.toFixed(2), '-i', src, '-vf', scale, '-frames:v', '1', '-q:v', '5', out], 30_000);
-              if (fs.existsSync(out)) shots.push(out);
-            }
-          }
-          return {
-            ...info,
-            images: shots.map((f) => ({ mime: 'image/jpeg', base64: fs.readFileSync(f).toString('base64') })),
-            note: x.kind === 'video' ? `${shots.length} frames, evenly spaced through the clip` : undefined,
-          };
-        } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
-        }
+        return {
+          ...info,
+          images,
+          note: x.kind === 'video' ? `${images.length} frames, evenly spaced through the clip` : undefined,
+        };
       }
       case 'list_recent_assets':
         return {

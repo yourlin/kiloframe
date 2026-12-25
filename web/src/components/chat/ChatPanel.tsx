@@ -33,6 +33,7 @@ import { useProject } from '../../lib/project';
 import { useStudioEvent } from '../../lib/events';
 import { TaskProgressCard } from '../TaskProgressCard';
 import { ChatCollab } from './ChatCollab';
+import { MessageAttachments, splitAttachments } from './MessageAttachments';
 import '../../i18n/chat';
 import './chat.css';
 import { splitOptions } from './options';
@@ -361,6 +362,8 @@ export function ChatPanel({
         avatar: <span className="muse-avatar">{t('ui.chatx.you').slice(0, 1)}</span>,
         contentRender: (m: ChatMessage) => {
           const mode = m.content.match(MODE_PREFIX);
+          // The materials block the composer appends for the agent shows as thumbnails, not as its asset_id lines
+          const { body, items } = splitAttachments(mode ? m.content.slice(mode[0].length) : m.content);
           return (
             <div style={{ whiteSpace: 'pre-wrap' }}>
               {mode && (
@@ -368,7 +371,8 @@ export function ChatPanel({
                   {mode[1]}
                 </Tag>
               )}
-              {mode ? m.content.slice(mode[0].length) : m.content}
+              {body}
+              <MessageAttachments items={items} />
             </div>
           );
         },
