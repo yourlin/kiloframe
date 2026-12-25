@@ -59,6 +59,16 @@ const CODEC_NAMES: Record<string, string> = {
 };
 export const codecName = (c: string) => CODEC_NAMES[c] ?? c.toUpperCase();
 /** Codecs and bit rates (for the work's facts) */
+/** A media file's length in seconds, or 0 when ffprobe cannot tell */
+export function probeSeconds(file: string): number {
+  const r = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  const s = Number((r.stdout || '').trim());
+  return Number.isFinite(s) && s > 0 ? s : 0;
+}
+
 export function probeMedia(file: string): MediaInfo {
   const r = spawnSync(
     'ffprobe',
