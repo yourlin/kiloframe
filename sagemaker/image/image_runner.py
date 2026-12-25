@@ -61,6 +61,17 @@ REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 DEFAULT_PIPELINE = os.environ.get("IMAGE_DEFAULT_PIPELINE") or None
 
 
+def accepts(pipe, name):
+    """Whether the pipeline's __call__ takes `name` (or **kwargs); True when its signature cannot be read."""
+    import inspect
+
+    try:
+        params = inspect.signature(pipe.__call__).parameters
+    except (TypeError, ValueError):
+        return True
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def preset_for(model_id, hint=None):
     """Built-in preset, else the request's pipeline hint (a diffusers *Pipeline class name), else DiffusionPipeline."""
     if model_id in PRESETS:
@@ -421,7 +432,10 @@ def run_job(payload: dict, storage: rt.Storage, reporter: rt.ProgressReporter | 
             "generator": _generator(r["seed"]),
         }
         if r["negative_prompt"]:
-            call["negative_prompt"] = r["negative_prompt"]
+            if accepts(pipe, "negative_prompt"):
+                call["negative_prompt"] = r["negative_prompt"]
+            else:  # e.g. Flux2KleinPipeline: passing it fails the whole call
+                print(f"[image] {type(pipe).__name__} takes no negative_prompt; ignored", flush=True)
         if r["guidance_scale"] is not None:
             call["guidance_scale"] = float(r["guidance_scale"])
         if r["image"]:
