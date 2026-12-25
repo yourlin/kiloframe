@@ -106,6 +106,47 @@ class ImageRunnerTests(unittest.TestCase):
         self.assertEqual(prog, sorted(prog))
         self.assertEqual(self.events[-1]["model"], "image")
 
+    def test_negative_prompt_only_where_the_pipeline_takes_it(self):
+        # FakePipe takes **kw: the negative prompt is passed
+        res = image_runner.run_job(
+            self.payload(negative_prompt="blurry"), local_storage(self.tmp, self.events), loader=self.loader
+        )
+        self.assertEqual(res["status"], "succeeded", res["error"])
+        self.assertEqual(self.pipe.calls[0]["negative_prompt"], "blurry")
+
+        # A pipeline without the argument (Flux2KleinPipeline): dropped, the image is still made
+        class NoNegative(FakePipe):
+            def __call__(
+                self,
+                prompt,
+                width=512,
+                height=512,
+                num_inference_steps=4,
+                num_images_per_prompt=1,
+                generator=None,
+                guidance_scale=None,
+                image=None,
+                callback_on_step_end=None,
+            ):
+                return FakePipe.__call__(
+                    self,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    num_inference_steps=num_inference_steps,
+                    num_images_per_prompt=num_images_per_prompt,
+                    callback_on_step_end=callback_on_step_end,
+                )
+
+        self.pipe = NoNegative()
+        res = image_runner.run_job(
+            self.payload(model_id="black-forest-labs/FLUX.2-klein-4B", negative_prompt="blurry"),
+            local_storage(self.tmp, self.events),
+            loader=self.loader,
+        )
+        self.assertEqual(res["status"], "succeeded", res["error"])
+        self.assertNotIn("negative_prompt", self.pipe.calls[0])
+
     def test_cancel_interrupts(self):
         cancel = threading.Event()
         storage = local_storage(self.tmp, self.events, cancel)

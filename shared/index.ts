@@ -1020,6 +1020,8 @@ export interface ImageModelPreset {
   guidance: number | null;
   maxEdge: number;
   supportsEdit: boolean;
+  /** false: the model's pipeline takes no negative prompt, so none is sent (default: it does) */
+  negativePrompt?: boolean;
   note: { zh: string; en: string };
   /** For models without a built-in runtime preset: which diffusers pipeline class to use; modular = ModularPipeline */
   pipeline?: string;
@@ -1044,6 +1046,8 @@ export const IMAGE_MODELS: ImageModelPreset[] = [
     guidance: null,
     maxEdge: 1536,
     supportsEdit: false,
+    // Flux2KleinPipeline has no negative_prompt argument: sending one fails the whole inference
+    negativePrompt: false,
     note: { zh: '轻量 FLUX.2，少步数高质量。', en: 'Compact FLUX.2, few-step quality.' },
   },
 ];

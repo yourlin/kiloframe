@@ -1999,13 +1999,15 @@ async function imageNode(ctx: ExecCtx) {
       tl(ctx.taskId, `${preset.name} 不支持图像编辑，将忽略输入图`, `${preset.name} doesn't support image editing; input image ignored`),
       'warn',
     );
+  if (preset.negativePrompt === false && str(p.negative_prompt).trim())
+    ctx.log(tl(ctx.taskId, `${preset.name} 不支持反向提示词，已忽略`, `${preset.name} takes no negative prompt; it is ignored`), 'warn');
   const request = {
     model_id: str(p.model_id, preset.id),
     ...(preset.pipeline || preset.modular
       ? { pipeline: { pipeline: preset.pipeline, modular: preset.modular, steps: preset.steps, max_side: preset.maxEdge } }
       : {}),
     prompt,
-    negative_prompt: str(p.negative_prompt) || null,
+    negative_prompt: preset.negativePrompt === false ? null : str(p.negative_prompt) || null,
     width,
     height,
     steps: Number(p.steps) > 0 ? Number(p.steps) : preset.steps,
